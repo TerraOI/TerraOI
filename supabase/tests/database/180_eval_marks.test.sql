@@ -1,5 +1,5 @@
--- T-312 (#548 part 2, provisional on #1009): the lead's marks, and the publication gate that reads them.
--- Migration: 20261226110000_eval_marks.sql. Slot 180. Written first.
+-- T-312 (#548 part 2, #1009): the lead's marks, and the publication gate that reads them.
+-- Migration: 20261227070000_eval_marks.sql. Slot 180. Written first.
 -- a1 (Site A, evals.review admin) and a2 (outside Site A, write) mark; a4 has no evals.review; a3 is suspended;
 -- b1 is company2's reviewer. Fixture: a synthetic expert with 40 approved cases. All text is synthetic (AGENTS.md §4.7).
 begin;
@@ -161,7 +161,7 @@ insert into t_obs select 'result', pg_temp.link_exec('ctl', $q$
   insert into public.eval_results (organisation_id, run_id, case_id, score) values
     ('11111111-1111-4111-8111-111111111111', 'd1800000-0000-4000-8000-0000000000f1', 'c1800000-0000-4000-8000-0000000000f1', 1)
 $q$);
--- 20261226130000 (#1009): a mark needs an answer that the lead can read. Runs f2 and f3 are for 5a and 5b.
+-- 20261227080000 (#1009): a mark needs an answer that the lead can read. Runs f2 and f3 are for 5a and 5b.
 insert into t_obs select 'answers', pg_temp.link_exec('ctl', $q$
   do $d$
   begin
@@ -231,7 +231,7 @@ select is(pg_temp.obs('commit-2') || ' ' || pg_temp.obs('result-2') || ' '
   'COMMIT error 23514 a release was published with this eval run 1',
   '5 and is then refused: the run keeps the marks it was published with');
 
--- #1009: the answer is checked after the wait, so a release that was published or withdrawn meanwhile counts.
+-- #1009: publishing a release with another run, or withdrawing it, ends no answer, so it stops no mark either.
 create function pg_temp.mark_after_wait(p_run text, p_version text, p_status text) returns text language plpgsql as $$
 declare
   v_mark text := format($q$
@@ -239,7 +239,7 @@ declare
       %L, 'c1800000-0000-4000-8000-0000000000f1', null, 0)::text $q$, 'd1800000-0000-4000-8000-0000000000' || p_run);
   v text;
 begin
-  -- A refused mark leaves the end of its result on the link, and it must be read before the next query.
+  -- A mark sent earlier leaves the end of its result on the link, and it must be read before the next query.
   perform pg_temp.link_result('w1');
   v := pg_temp.link_text('w1', v_mark) || ' ' || pg_temp.link_exec('ctl', 'begin') || ' '
     || pg_temp.link_exec('ctl', format($q$ update public.expert_definitions set status = %L
@@ -249,11 +249,11 @@ begin
 end;
 $$;
 select is(pg_temp.mark_after_wait('f2', '1.0.0', 'published'),
-  'marked BEGIN UPDATE 1 sent waiting COMMIT error 42501 not permitted to record eval marks',
-  '5a a run takes a mark, and none once a publication with another run commits while the mark waits');
+  'marked BEGIN UPDATE 1 sent waiting COMMIT marked',
+  '5a a mark that waits for a publication with another run is recorded once that commits');
 select is(pg_temp.mark_after_wait('f3', '1.0.1', 'withdrawn'),
-  'marked BEGIN UPDATE 1 sent waiting COMMIT error 42501 not permitted to record eval marks',
-  '5b nor once a withdrawal does');
+  'marked BEGIN UPDATE 1 sent waiting COMMIT marked',
+  '5b and so is one that waits for a withdrawal');
 
 insert into t_obs select 'clean', pg_temp.clean();
 insert into t_obs
@@ -415,7 +415,7 @@ insert into public.eval_results (organisation_id, run_id, case_id, score) values
   ('11111111-1111-4111-8111-111111111111', pg_temp.run(8), pg_temp.k(41), 1),
   ('22222222-2222-4222-8222-222222222222', pg_temp.run(9), pg_temp.k(51), 1);
 
--- 20261226130000 (#1009): a mark needs an answer that the lead can read. These were composed from no source.
+-- 20261227080000 (#1009): a mark needs an answer that the lead can read. These were composed from no source.
 insert into public.eval_answers (result_id, organisation_id, answer, data_class, input_version_ids)
 select res.id, res.organisation_id, '{"summary": "Synthetic answer."}', 'public', '{}'
   from public.eval_results res join public.eval_runs r on r.id = res.run_id
@@ -553,9 +553,6 @@ select is(pg_temp.gate_after('select pg_temp.store(1, 40, true, 0); select pg_te
 
 -- ---------------------------------------------------------------- 44-47 after publication
 select pg_temp.store(1, 40, true, 0) is null as marked;
-select pg_temp.as_user('00000000-0000-4000-8000-0000000000a2');
-create temporary table t_before on commit drop as select pg_temp.mark(7, 1, true, 0) as mark;
-reset role;
 create temporary table t_pub on commit drop as
   select * from toi_control.publish_expert_release_v1('11111111-1111-4111-8111-111111111111', 'pub180-expert', '1.0.0',
     pg_temp.run(1), 'Synthetic Owner', 'https://example.test/approvals/180');
@@ -564,10 +561,8 @@ select is((select eval_run_id from t_pub), pg_temp.run(1),
 select pg_temp.as_user('00000000-0000-4000-8000-0000000000a2');
 select is(pg_temp.mark(1, 1, false, 1), '23514: a release was published with this eval run',
   '45 that run then takes no more marks');
-create temporary table t_after on commit drop as select pg_temp.mark(7, 1, false, 1) as mark;
+select is(pg_temp.mark(7, 1, false, 1), 'ok', '46 control: another run of the same release still does');
 reset role;
-select is((select mark from t_before) || ' ' || (select mark from t_after), 'ok 42501: not permitted to record eval marks',
-  '46 so does every other run of that release: it took a mark before, and its answers ended with the publication (#1009)');
 select is_empty(
   $$ select p.proname || ':' || a.grantee::text
        from pg_proc p

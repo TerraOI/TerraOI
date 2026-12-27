@@ -1,6 +1,6 @@
 -- T-312 (#548 part 2): the answers of a pipeline run are kept, so that the UAV or GPR lead can mark them.
--- The user chose option 1 of https://github.com/TerraOI/TerraOI/issues/1009. The ruling is not recorded there
--- yet, so this is provisional. ADR-0027 has the decision and its reasons.
+-- Ruling: https://github.com/TerraOI/TerraOI/issues/1009 (owner, 2026-12-27), option 1, kept for 90 days.
+-- ADR-0027 has the decision and its reasons.
 --
 --   * eval_answers: one row for each result whose answer was observed. No request role can read the table.
 --   * record_eval_run_v1 writes the rows with the run. Its body is the one in eval_scoring plus one block.
@@ -35,7 +35,7 @@ create table public.eval_answers (
     references public.eval_results (id, organisation_id) on delete cascade
 );
 comment on table public.eval_answers is
-  'The verified answer of one pipeline eval result, for the lead who marks it (#1009, ADR-0027). Read only through get_eval_answer_v1. Deleted when the release is published or withdrawn, or after 90 days.';
+  'The verified answer of one pipeline eval result, for the lead who marks it (#1009, ADR-0027). Read only through get_eval_answer_v1. Deleted after 90 days.';
 comment on column public.eval_answers.input_version_ids is
   'Every source version the answer was composed from, cited or not. For the read check only, never returned.';
 comment on column public.eval_answers.data_class is
@@ -44,25 +44,18 @@ alter table public.eval_answers enable row level security;
 revoke all on table public.eval_answers from public, anon, authenticated, service_role;
 
 -- ---------------------------------------------------------------- how long an answer is kept
-create function public.eval_answer_is_kept(p_created_at timestamptz, p_expert_key text, p_expert_version text)
-returns boolean language sql stable security definer set search_path = pg_catalog, pg_temp as $$
+create function public.eval_answer_is_kept(p_created_at timestamptz)
+returns boolean language sql stable set search_path = pg_catalog, pg_temp as $$
   select p_created_at > now() - interval '90 days'
-     and not exists (
-       select 1
-         from public.expert_definitions ed
-        where ed.expert_key = p_expert_key
-          and ed.version = p_expert_version
-          and ed.status in ('published', 'withdrawn')
-     )
 $$;
-comment on function public.eval_answer_is_kept(timestamptz, text, text) is
-  'The one rule for how long an eval answer lives (#1009): until its release is published or withdrawn, or 90 days. The write, the read and the clean-up all ask it. Granted to nobody.';
+comment on function public.eval_answer_is_kept(timestamptz) is
+  'The one rule for how long an eval answer lives (#1009): 90 days from its run, also after its release is published or withdrawn. The read and the clean-up both ask it. Granted to nobody.';
 
 -- ---------------------------------------------------------------- the write
 /**
  * Stores the answer of one new result, called by record_eval_run_v1 in its transaction. The class is the
  * highest of what the answer declares, its case, and what its sources have now. A cited version is always
- * counted among the inputs. An answer that would already be past its time is not stored.
+ * counted among the inputs.
  */
 create function public.store_eval_answer(p_result_id uuid, p_answer jsonb, p_input_version_ids jsonb)
 returns void language plpgsql volatile security definer set search_path = public, pg_temp as $$
@@ -115,9 +108,7 @@ begin
     insert into public.eval_answers (result_id, organisation_id, answer, data_class, input_version_ids)
     select res.id, res.organisation_id, jsonb_set(p_answer, '{dataClass}', to_jsonb(v_class)), v_class, v_inputs
       from public.eval_results res
-      join public.eval_runs r on r.id = res.run_id and r.organisation_id = res.organisation_id
-     where res.id = p_result_id
-       and public.eval_answer_is_kept(now(), r.expert_key, r.expert_version);
+     where res.id = p_result_id;
   exception when check_violation then
     raise exception 'eval result answer is malformed' using errcode = '22023';
   end;
@@ -456,7 +447,6 @@ returns uuid language sql stable security definer set search_path = public, pg_t
   select a.result_id
     from public.eval_answers a
     join public.eval_results res on res.id = a.result_id and res.organisation_id = a.organisation_id
-    join public.eval_runs r on r.id = res.run_id and r.organisation_id = res.organisation_id
    where res.run_id = p_run_id
      and res.case_id = p_case_id
      and res.organisation_id = public.current_organisation_id()
@@ -464,7 +454,7 @@ returns uuid language sql stable security definer set search_path = public, pg_t
      and public.member_has_evals_review(res.organisation_id, 'write')
      -- The rule eval_results has: the case is readable (ADR-0016) and its sources are current.
      and public.eval_case_source_state(res.case_id) in ('none', 'current')
-     and public.eval_answer_is_kept(a.created_at, r.expert_key, r.expert_version)
+     and public.eval_answer_is_kept(a.created_at)
      -- Chat's rule for a stored answer (#555): one source the reader may not open withholds it whole.
      -- A source raised above the stored class hides it too, as it does an approved note (#938).
      and not exists (
@@ -562,8 +552,8 @@ begin
     raise exception 'a release was published with this eval run' using errcode = '23514';
   end if;
 
-  -- #1009: only someone who can read the answer now may mark it. After the lock, so a release that was published
-  -- or withdrawn while this waited is seen. An answer the caller may not read is refused as an unknown one is.
+  -- #1009: only someone who can read the answer now may mark it. Last, so access that ended while this waited is
+  -- seen. An answer the caller may not read is refused as an unknown one is.
   if public.readable_eval_answer(p_run_id, p_case_id) is null then
     raise exception 'not permitted to record eval marks' using errcode = '42501';
   end if;
@@ -691,23 +681,20 @@ create function eval_maintenance.prune_eval_answers() returns integer
 language sql volatile security definer set search_path = pg_catalog, pg_temp as $$
   with gone as (
     delete from public.eval_answers a
-     using public.eval_results res, public.eval_runs r
-     where res.id = a.result_id
-       and r.id = res.run_id
-       and not public.eval_answer_is_kept(a.created_at, r.expert_key, r.expert_version)
+     where not public.eval_answer_is_kept(a.created_at)
     returning 1
   )
   select count(*)::integer from gone;
 $$;
 comment on function eval_maintenance.prune_eval_answers() is
-  'Deletes eval answers whose release was published or withdrawn, or that are 90 days old, across tenants; returns how many. The results and the marks stay. Owner only; pg_cron runs it daily (#1009).';
+  'Deletes eval answers that are 90 days old, across tenants; returns how many. The results and the marks stay. Owner only; pg_cron runs it daily (#1009).';
 
 create extension if not exists pg_cron;
 select cron.schedule('prune-eval-answers', '29 3 * * *', 'select eval_maintenance.prune_eval_answers()');
 
 -- ---------------------------------------------------------------- privileges (FAQ-0010)
 revoke all on function
-  public.eval_answer_is_kept(timestamptz, text, text),
+  public.eval_answer_is_kept(timestamptz),
   public.store_eval_answer(uuid, jsonb, jsonb),
   public.readable_eval_answer(uuid, uuid),
   public.get_eval_answer_v1(uuid, uuid, uuid),

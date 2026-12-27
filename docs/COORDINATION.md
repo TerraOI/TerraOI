@@ -217,9 +217,12 @@ One file per packet under `supabase/tests/database/`. Claim a new number in the 
 | 171 | `171_note_earlier_copy` | T-302 ([#683](https://github.com/TerraOI/TerraOI/issues/683); the submission queue names an identical note or document that was rejected or revoked before) |
 | 172 | `172_own_display_name` | T-201 ([#878](https://github.com/TerraOI/TerraOI/issues/878); a member reads and saves their own display name, and nobody else's) |
 | 173 | `173_review_missing_text` | T-205 with T-213 ([#971](https://github.com/TerraOI/TerraOI/issues/971); the review queue says that text or other content of a document is or may be missing, by the full-text read's rule) |
+| 174 | `174_review_queue_reads` | T-302b with T-213 ([#983](https://github.com/TerraOI/TerraOI/issues/983); the review queue and its names check each cited source once per query, and every person reads the same notes as before) |
 | 178 | `178_eval_scoring` | T-312 ([#548](https://github.com/TerraOI/TerraOI/issues/548) part 2; which asker produced a run, the ranks of the expected passages, and the gate on both) |
-| 180 | `180_eval_marks` | T-312 ([#548](https://github.com/TerraOI/TerraOI/issues/548) part 2, provisional on [#1009](https://github.com/TerraOI/TerraOI/issues/1009); the lead's marks and the gate that reads them; two sessions at once: a mark beside a publication or a withdrawal) |
-| 183 | `183_eval_answers` | T-312 ([#548](https://github.com/TerraOI/TerraOI/issues/548) part 2, provisional on [#1009](https://github.com/TerraOI/TerraOI/issues/1009); the stored answers of a run, who may read and mark one, how long they are kept, and the lists of what is left to mark) |
+| 179 | `179_eval_release_read` | T-312 with T-311 ([#548](https://github.com/TerraOI/TerraOI/issues/548); an eval run reads one release that is not published yet, and chat does not) |
+| 180 | `180_eval_marks` | T-312 ([#548](https://github.com/TerraOI/TerraOI/issues/548) part 2, [#1009](https://github.com/TerraOI/TerraOI/issues/1009); the lead's marks and the gate that reads them; two sessions at once: a mark beside a publication or a withdrawal) |
+| 181 | `181_search_access_checks` | T-114 with T-302 ([#1010](https://github.com/TerraOI/TerraOI/pull/1010); a search checks access once per document, whatever join order Postgres picks) |
+| 183 | `183_eval_answers` | T-312 ([#548](https://github.com/TerraOI/TerraOI/issues/548) part 2, [#1009](https://github.com/TerraOI/TerraOI/issues/1009); the stored answers of a run, who may read and mark one, how long they are kept, and the lists of what is left to mark) |
 
 Five pgTAP traps, the first two of which each cost [#149](https://github.com/TerraOI/TerraOI/pull/149) a full CI round, written down so they stop being tribal knowledge:
 

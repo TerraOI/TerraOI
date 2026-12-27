@@ -219,6 +219,11 @@ select is_empty($$
            ('public.exact_lookup_v1(uuid, text[], uuid, uuid[], text, integer)'::regprocedure),
            ('public.save_form_draft_v1(uuid, uuid, text, jsonb, uuid)'::regprocedure),
            ('public.submit_form_v1(uuid, uuid)'::regprocedure),
+           -- T-301 #677 (`20261226140000_form_draft_update.sql`): saving over a draft, submitting one
+           -- revision, and the list that returns it. 080 tests 181-200.
+           ('public.update_form_draft_v1(uuid, uuid, integer, jsonb)'::regprocedure),
+           ('public.submit_form_v2(uuid, uuid, integer)'::regprocedure),
+           ('public.list_form_drafts_v2(uuid, uuid)'::regprocedure),
            -- T-301 #220 N1/N2 (`20261204110000_forms_draft_read.sql`): the caller's own drafts and a
            -- readable submitted row's values. SECURITY INVOKER under the form_submissions RLS,
            -- `p_organisation_id` first, scope set inside (FAQ-0011); 080 tests 130-154.
@@ -329,6 +334,10 @@ select is_empty($$
            -- T-302 / #673 (`20261224130000_approved_note_class.sql`): whether the caller can read every
            -- cited version. SECURITY INVOKER; the reviewer policy on knowledge_submissions calls it. 138.
            ('public.cited_sources_are_readable(uuid[])'::regprocedure),
+           -- T-302b / #983 (`20261226081000_review_queue_reads.sql`): the open notes the caller may review, which
+           -- the reviewer policy calls once per query, and their authors' display names. 174.
+           ('public.reviewable_submission_ids()'::regprocedure),
+           ('public.submission_author_names()'::regprocedure),
            -- T-302 (`20261203216000_submission_audience_containment.sql`): FAQ-0018 audience read for
            -- the save form. SECURITY INVOKER, `p_organisation_id` first, scope set inside.
            -- `20261203219000_submission_derived_citations.sql` (FAQ-0025) replaced it with this
@@ -341,13 +350,16 @@ select is_empty($$
            ('public.review_reclass_v1(uuid, uuid, text)'::regprocedure),
            -- T-312 PR-5 (`20261126140000_eval_run_writers.sql`): append-only F35 run writer.
            ('public.record_eval_run_v1(uuid, jsonb, jsonb)'::regprocedure),
-           -- T-312 (`20261226130000_eval_answers.sql`, #1009, ADR-0027): the stored answer of one eval result,
+           -- T-312, #548 (`20261226100000_eval_release_read.sql`): checks evals.review and returns a one-time
+           -- ticket for one registered release, and nothing of the release. 179.
+           ('public.open_eval_expert_release_v1(uuid, text, text)'::regprocedure),
+           -- T-312 (`20261227080000_eval_answers.sql`, #1009, ADR-0027): the stored answer of one eval result,
            -- for the lead who marks it. `p_organisation_id` first. Its helpers are granted to nobody. 183.
            ('public.get_eval_answer_v1(uuid, uuid, uuid)'::regprocedure),
            -- The same file: what there is to mark, without any answer. 183.
            ('public.list_eval_marking_cases_v1(uuid, uuid)'::regprocedure),
            ('public.list_eval_marking_runs_v1(uuid)'::regprocedure),
-           -- T-312 (`20261226110000_eval_marks.sql`, #548): the lead marks one answer of a run. 180.
+           -- T-312 (`20261227070000_eval_marks.sql`, #548): the lead marks one answer of a run. 180.
            ('public.record_eval_mark_v1(uuid, uuid, uuid, boolean, integer)'::regprocedure),
            -- T-312 PR-9 (`20261126170000_draft_eval_case_from_feedback.sql`): #102 pilot loop.
            ('public.draft_eval_case_from_feedback_v1(uuid, jsonb)'::regprocedure),

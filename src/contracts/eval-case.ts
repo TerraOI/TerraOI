@@ -7,8 +7,8 @@ import { ExpertKey, OpaqueId } from "./keys";
 /**
  * Eval case file contract (plan §14.1, §6.1 Evaluation group; ADR-0010 / #84 / #137).
  *
- * Committed JSON under `evals/<expertKey>/` (approved) and `evals/<expertKey>/drafts/` (drafted)
- * is validated by this schema. F35 scores only approved files; drafts are ignored by the runner.
+ * It validates the draft files under `evals/<expertKey>/drafts/` and the approved cases that
+ * `export_approved_eval_cases_v1` returns. F35 scores only the approved ones, and no file holds them (#963).
  */
 
 export const CaseType = z.enum(["answerable", "needs_clarification", "must_refuse", "out_of_scope"]);
@@ -78,7 +78,8 @@ const EvalCaseBase = z.strictObject({
   isolationBait: z.boolean(),
   adversarialClass: AdversarialClass.nullable(),
   expectedSource: z.string().min(1).max(2000),
-  expectedFixtures: z.array(z.string().regex(/^SYNTH-[A-Z0-9-]+$/)).min(1),
+  /** Empty for a case written for real documents. The export leaves out a case that names any (#999, ADR-0023). */
+  expectedFixtures: z.array(z.string().regex(/^SYNTH-[A-Z0-9-]+$/)),
   expectedEvidence: z.array(EvalChunkEvidence),
   /** Required exactly when expectedAnswerStatus is refused or unavailable (ADR-0010). */
   expectedRefusalKey: RefusalKey.optional(),

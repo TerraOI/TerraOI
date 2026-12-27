@@ -45,7 +45,7 @@ Mockup: approved by the supervisor on 2026-11-05: nav, hero with the core taglin
 
 **`POST /api/pilot-inquiry`**, checks in this order (cheapest first):
 1. Host is a platform host, else `404`. `Origin` exactly equals `https://<that host>`, else `403`.
-2. `Content-Type: application/json` and body ≤ 8 KB, else `415` / `413`.
+2. `Content-Type: application/json` and body ≤ 8 KB, else `415` / `413`. A body that breaks off is a `400` with an `error` sentence ([#996](https://github.com/TerraOI/TerraOI/issues/996)).
 3. Strict schema parse, else `400` with field-level messages only.
 4. Turnstile `siteverify` with `TURNSTILE_SECRET`, else `400` "Verification failed. Try again."
 5. Workers rate-limit binding, key = HMAC-SHA256(`INQUIRY_IP_HMAC_KEY`, `CF-Connecting-IP`), limit 3 per 60 seconds (the binding only supports 10 s or 60 s periods; verify against the current Cloudflare docs when implementing), else `429` "Too many requests. Try again later."
