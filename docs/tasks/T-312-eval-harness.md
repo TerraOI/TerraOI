@@ -46,7 +46,8 @@ These supersede anything below that disagrees.
 - **The PR that wires the live asker** replaces `exportApproved` in `scripts/eval-nightly.mjs` with a real
   export. Its account must belong to every project that the cases cite, because the export leaves out,
   without a warning, the cases that the account may not read (ADR-0016).
-- **Open:** no exported case can pass the `EvalCase` schema today. See "Needs a contract" in the
+- **Settled** ([#999 ruling](https://github.com/TerraOI/TerraOI/issues/999), 2026-12-26): `expectedFixtures` may be empty, so an exported case can pass
+  the `EvalCase` schema. The cases for real documents still have to be written. See "Needs a contract" in the
   [case format](../contracts/eval-case-format.md#needs-a-contract).
 
 ## Goal

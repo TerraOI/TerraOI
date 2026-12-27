@@ -334,6 +334,10 @@ select is_empty($$
            -- T-302 / #673 (`20261224130000_approved_note_class.sql`): whether the caller can read every
            -- cited version. SECURITY INVOKER; the reviewer policy on knowledge_submissions calls it. 138.
            ('public.cited_sources_are_readable(uuid[])'::regprocedure),
+           -- T-302b / #983 (`20261226081000_review_queue_reads.sql`): the open notes the caller may review, which
+           -- the reviewer policy calls once per query, and their authors' display names. 174.
+           ('public.reviewable_submission_ids()'::regprocedure),
+           ('public.submission_author_names()'::regprocedure),
            -- T-302 (`20261203216000_submission_audience_containment.sql`): FAQ-0018 audience read for
            -- the save form. SECURITY INVOKER, `p_organisation_id` first, scope set inside.
            -- `20261203219000_submission_derived_citations.sql` (FAQ-0025) replaced it with this
