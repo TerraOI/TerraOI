@@ -27,6 +27,7 @@ import styles from "./evidence-picker.module.css";
 
 export interface EvidencePickerCase {
   id: string;
+  revision: number;
   question: string;
   answerPoints: ReadonlyArray<string>;
   expectedSource: string;

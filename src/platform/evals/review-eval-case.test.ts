@@ -4,7 +4,7 @@ import { createTenantContext } from "@/contracts/tenant-context";
 
 import { SAFE_TENANT_RPC_MESSAGE, type FetchImpl } from "@/platform/tenancy/tenant-rpc";
 
-import { reviewEvalCase, SOURCE_NOT_CURRENT_MESSAGE } from "./review-eval-case";
+import { DECISION_NOT_ACCEPTED_MESSAGE, reviewEvalCase, SOURCE_NOT_CURRENT_MESSAGE, STALE_CASE_MESSAGE } from "./review-eval-case";
 
 const ORG = "11111111-1111-4111-8111-111111111111";
 const OTHER_ORG = "22222222-2222-4222-8222-222222222222";
@@ -41,19 +41,19 @@ function transport(answer: () => Response) {
 }
 
 describe("reviewEvalCase", () => {
-  it("succeeds on a void 204 from review_eval_case_v1", async () => {
+  it("succeeds on a void 204 from review_eval_case_v2", async () => {
     const { sent, fetchImpl } = transport(() => new Response(null, { status: 204 }));
 
     const outcome = await reviewEvalCase(
       CTX,
       TOKEN,
-      { caseId: CASE_ID, decision: "approve", edits: {} },
+      { caseId: CASE_ID, revision: 3, decision: "approve", edits: {} },
       { postgrestBaseUrl: "http://127.0.0.1:1", publishableKey: PUBLISHABLE_KEY, fetchImpl },
     );
 
     expect(outcome).toEqual({ ok: true });
     expect(sent).toHaveLength(1);
-    expect(sent[0]?.url).toMatch(/\/rpc\/review_eval_case_v1$/);
+    expect(sent[0]?.url).toMatch(/\/rpc\/review_eval_case_v2$/);
     // FAQ-0027 (#366): the configured publishable key travels as `apikey` (#384).
     expect(sent[0]?.apikey).toBe(PUBLISHABLE_KEY);
   });
@@ -70,7 +70,7 @@ describe("reviewEvalCase", () => {
     const outcome = await reviewEvalCase(
       CTX,
       TOKEN,
-      { caseId: CASE_ID, decision: "reject" },
+      { caseId: CASE_ID, revision: 3, decision: "reject" },
       { postgrestBaseUrl: "http://127.0.0.1:1", publishableKey: PUBLISHABLE_KEY, fetchImpl },
     );
 
@@ -83,13 +83,13 @@ describe("reviewEvalCase", () => {
     await reviewEvalCase(
       CTX,
       TOKEN,
-      { caseId: CASE_ID, decision: "edit", edits: { question: "restated" } },
+      { caseId: CASE_ID, revision: 3, decision: "edit", edits: { question: "restated" } },
       { postgrestBaseUrl: "http://127.0.0.1:1", publishableKey: PUBLISHABLE_KEY, fetchImpl },
     );
     await reviewEvalCase(
       CTX,
       TOKEN,
-      { caseId: CASE_ID, decision: "approve", edits: null },
+      { caseId: CASE_ID, revision: 3, decision: "approve", edits: null },
       { postgrestBaseUrl: "http://127.0.0.1:1", publishableKey: PUBLISHABLE_KEY, fetchImpl },
     );
 
@@ -99,6 +99,7 @@ describe("reviewEvalCase", () => {
     expect(editBody).toEqual({
       p_organisation_id: ORG,
       p_case_id: CASE_ID,
+      p_revision: 3,
       p_decision: "edit",
       p_edits: { question: "restated" },
     });
@@ -110,6 +111,7 @@ describe("reviewEvalCase", () => {
       "p_decision",
       "p_edits",
       "p_organisation_id",
+      "p_revision",
     ]);
   });
 
@@ -125,7 +127,7 @@ describe("reviewEvalCase", () => {
     const outcome = await reviewEvalCase(
       CTX,
       TOKEN,
-      { caseId: CASE_ID, decision: "approve" },
+      { caseId: CASE_ID, revision: 3, decision: "approve" },
       { postgrestBaseUrl: "http://127.0.0.1:1", publishableKey: PUBLISHABLE_KEY, fetchImpl },
     );
 
@@ -152,11 +154,29 @@ describe("reviewEvalCase", () => {
     const outcome = await reviewEvalCase(
       CTX,
       TOKEN,
-      { caseId: CASE_ID, decision },
+      { caseId: CASE_ID, revision: 3, decision },
       { postgrestBaseUrl: "http://127.0.0.1:1", publishableKey: PUBLISHABLE_KEY, fetchImpl },
     );
 
     expect(outcome).toEqual({ ok: false, reason, employeeMessage });
+  });
+
+  it.each([
+    ["stale_case", "stale_case", STALE_CASE_MESSAGE],
+    [null, "not_accepted", DECISION_NOT_ACCEPTED_MESSAGE],
+  ])("tells a 22023 with the detail %s apart: %s", async (details, reason, employeeMessage) => {
+    for (const decision of ["approve", "edit", "reject"] as const) {
+      const { fetchImpl } = transport(
+        () => new Response(JSON.stringify({ code: "22023", message: "relation eval_cases", details }), { status: 400 }),
+      );
+      const outcome = await reviewEvalCase(
+        CTX,
+        TOKEN,
+        { caseId: CASE_ID, revision: 3, decision },
+        { postgrestBaseUrl: "http://127.0.0.1:1", publishableKey: PUBLISHABLE_KEY, fetchImpl },
+      );
+      expect(outcome).toEqual({ ok: false, reason, employeeMessage });
+    }
   });
 
   it("treats a non-null void RPC payload as backend_failure", async () => {
@@ -171,7 +191,7 @@ describe("reviewEvalCase", () => {
     const outcome = await reviewEvalCase(
       CTX,
       TOKEN,
-      { caseId: CASE_ID, decision: "approve" },
+      { caseId: CASE_ID, revision: 3, decision: "approve" },
       { postgrestBaseUrl: "http://127.0.0.1:1", publishableKey: PUBLISHABLE_KEY, fetchImpl },
     );
 

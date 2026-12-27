@@ -84,7 +84,7 @@ const chunkRow = (index: number) => ({
 function setup(replies: Record<string, Reply> = {}, session?: ChatSessionRead) {
   const calls: { rpc: string; body: Record<string, unknown>; authorization: string | undefined }[] = [];
   const all: Record<string, Reply> = {
-    get_eval_case_review_v1: { body: [detailRow()] },
+    get_eval_case_review_v2: { body: [detailRow()] },
     list_authorized_experts_v1: { body: [expert()] },
     exact_lookup_v1: { body: [hit()] },
     search_corpus_v1: { body: noWords },
@@ -170,13 +170,13 @@ describe("POST /evals/[caseId]/evidence/passages, search", () => {
     ["both searches fail", { exact_lookup_v1: { status: 500, body: null }, search_corpus_v1: { status: 500, body: null } }],
     ["the phrase search fails and the words find nothing", { exact_lookup_v1: { status: 500, body: null } }],
     ["the word search fails", { exact_lookup_v1: { body: [] }, search_corpus_v1: { status: 500, body: null } }],
-    ["the case read fails", { get_eval_case_review_v1: { status: 500, body: null } }],
+    ["the case read fails", { get_eval_case_review_v2: { status: 500, body: null } }],
   ])("never reports an outage as nothing found: %s", async (_what, replies: Record<string, Reply>) => {
     expect(await setup(replies).post(SEARCH)).toMatchObject({ status: 503, body: { ok: false, error: "unavailable" } });
   });
 
   it("does not search for a case this member cannot review", async () => {
-    const h = setup({ get_eval_case_review_v1: { body: [] } });
+    const h = setup({ get_eval_case_review_v2: { body: [] } });
     expect(await h.post(SEARCH)).toMatchObject({ status: 404, body: { error: "not_available" } });
     expect(h.sent("exact_lookup_v1")).toEqual([]);
     expect(await h.post(SEARCH, { caseId: "nope" })).toMatchObject({ status: 404, body: { error: "not_available" } });

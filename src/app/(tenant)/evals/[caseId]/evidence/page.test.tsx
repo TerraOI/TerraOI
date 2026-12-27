@@ -58,7 +58,7 @@ describe("/evals/[caseId]/evidence", () => {
     expect(screen.getByRole("heading", { name: "Choose evidence" })).toBeTruthy();
     expect(screen.getByText("Two passes.")).toBeTruthy();
     const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
-    expect(url).toMatch(/\/rpc\/get_eval_case_review_v1$/);
+    expect(url).toMatch(/\/rpc\/get_eval_case_review_v2$/);
     expect(JSON.parse(String(init.body))).toEqual({ p_organisation_id: ORG, p_case_id: CASE_ID });
   });
 
@@ -72,7 +72,7 @@ describe("/evals/[caseId]/evidence", () => {
 
   it.each([
     ["the reviewer's own draft", { created_by: REVIEWER }, /You drafted this case/],
-    ["a decided case", { status: "approved", approved_by: AUTHOR, approved_at: "2026-12-01T10:00:00+00:00", ...EARLIER_APPROVAL }, /already has a decision/],
+    ["a decided case", { status: "approved", approved_by: AUTHOR, approved_at: "2026-12-01T10:00:00+00:00", ...EARLIER_APPROVAL }, /already approved/],
     ["a revoked source", { source_state: "revoked" }, /was revoked/],
     ["a pilot case", { origin: "pilot" }, /pilot feedback/],
     ["a case to refuse", { case_type: "must_refuse" }, /expects no answer/],

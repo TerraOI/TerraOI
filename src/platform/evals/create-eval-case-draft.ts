@@ -44,7 +44,7 @@ export type CreateEvalCaseDraftOutcome =
 
 /**
  * Scoped draft insert via `create_eval_case_draft_v1`. Tenant comes only from `TenantContext`
- * through `withTenantRpc`. Status is always `drafted` in SQL; approval is `review_eval_case_v1`.
+ * through `withTenantRpc`. Status is always `drafted` in SQL; approval is `review_eval_case_v2`.
  */
 export async function createEvalCaseDraft(
   context: TenantContext,

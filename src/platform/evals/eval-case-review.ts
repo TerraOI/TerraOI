@@ -16,7 +16,7 @@ import {
 
 /**
  * The review reads for T-303 (#306, ADR-0016): the queue (`list_eval_cases_v1`, every column) and one
- * case with its reviewed payload and latest review (`get_eval_case_review_v1`). SQL returns only cases
+ * case with its reviewed payload and latest review (`get_eval_case_review_v2`). SQL returns only cases
  * whose expected source the caller may read. These clients never say why a case is missing. A case whose
  * source was revoked or superseded, or whose evidence no longer holds, is returned as drafted, and
  * `sourceState` says why.
@@ -57,7 +57,7 @@ const Timestamp = z.iso.datetime({ offset: true });
  * Whether the source versions a case names are still current, and its stored evidence still holds.
  * `none`: the case names no source. `evidence_outdated`: every source is current but the evidence does
  * not hold, normally because a source's data class was raised above the case's (ADR-0018).
- * `review_eval_case_v1` approves, and the export includes, only `none` and `current`.
+ * `review_eval_case_v2` approves, and the export includes, only `none` and `current`.
  */
 export const EvalCaseSourceState = z.enum(["none", "current", "superseded", "revoked", "evidence_outdated"]);
 export type EvalCaseSourceState = z.infer<typeof EvalCaseSourceState>;
@@ -89,6 +89,7 @@ const detailColumns = {
   // Parsed on its own, so a stored payload we do not recognise is not reported as an outage.
   payload: z.record(z.string(), z.unknown()),
   expected_source_version_ids: z.array(z.uuid()),
+  revision: z.number().int().positive(),
 };
 /** The four review columns are all set or all null; a mix is a malformed row. */
 const DetailRow = z.union([
@@ -122,6 +123,8 @@ export type EvalCaseQueueItem = ReturnType<typeof toQueueItem>;
 
 export interface EvalCaseReview extends EvalCaseQueueItem {
   payload: ReviewedEvalCasePayload;
+  /** Goes up by 1 with every decision. A decision names the one its reviewer read (#674). */
+  revision: number;
   /** Every source version the case names, as SQL read them. Empty when it names none. */
   expectedSourceVersionIds: string[];
   latestReview: {
@@ -189,7 +192,7 @@ export async function getEvalCaseReview(
 ): Promise<EvalCaseReviewOutcome> {
   if (!z.uuid().safeParse(caseId).success) return { ok: true, case: null };
 
-  const read = await readRows(context, accessToken, "get_eval_case_review_v1", { p_case_id: caseId }, DetailRow, deps);
+  const read = await readRows(context, accessToken, "get_eval_case_review_v2", { p_case_id: caseId }, DetailRow, deps);
   if (!read.ok) return read;
   const row = read.rows[0];
   if (row === undefined) return { ok: true, case: null };
@@ -204,6 +207,7 @@ export async function getEvalCaseReview(
     case: {
       ...toQueueItem(row),
       payload: payload.data,
+      revision: row.revision,
       expectedSourceVersionIds: row.expected_source_version_ids,
       latestReview:
         row.last_review_decision === null

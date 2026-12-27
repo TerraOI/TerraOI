@@ -96,11 +96,11 @@ async function setup(options: { read?: Reply; decide?: Reply; passage?: Reply; a
       authorization: (init?.headers as Record<string, string>).authorization,
     });
     const reply =
-      rpc === "get_eval_case_review_v1"
+      rpc === "get_eval_case_review_v2"
         ? (options.read ?? { body: [detailRow(NO_CITATION)] })
         : rpc === "read_eval_source_chunks_v1"
           ? (options.passage ?? { body: [passageRow()] })
-          : rpc === "approve_eval_case_with_evidence_v1"
+          : rpc === "approve_eval_case_with_evidence_v2"
             ? (options.approve ?? { body: null })
             : (options.decide ?? { body: null });
     return new Response(JSON.stringify(reply.body), { status: reply.status ?? 200 });
@@ -129,12 +129,12 @@ async function setup(options: { read?: Reply; decide?: Reply; passage?: Reply; a
     );
     return { status: response.status, body: (await response.json()) as { ok: boolean; error?: string; message?: string } };
   };
-  const decided = () => calls.filter((call) => call.rpc === "review_eval_case_v1");
-  const approved = () => calls.filter((call) => call.rpc === "approve_eval_case_with_evidence_v1");
+  const decided = () => calls.filter((call) => call.rpc === "review_eval_case_v2");
+  const approved = () => calls.filter((call) => call.rpc === "approve_eval_case_with_evidence_v2");
   return { post, cookie, calls, decided, approved, accessToken };
 }
 
-const APPROVE = { caseId: CASE_ID, decision: "approve" };
+const APPROVE = { caseId: CASE_ID, revision: 3, decision: "approve" };
 
 describe("POST /evals/decide", () => {
   it("approves as the signed-in user in the host's organisation, and sends no reviewer or time", async () => {
@@ -142,8 +142,8 @@ describe("POST /evals/decide", () => {
     expect(await h.post(APPROVE)).toEqual({ status: 200, body: { ok: true } });
     expect(h.decided()).toEqual([
       {
-        rpc: "review_eval_case_v1",
-        body: { p_organisation_id: ORG, p_case_id: CASE_ID, p_decision: "approve", p_edits: {} },
+        rpc: "review_eval_case_v2",
+        body: { p_organisation_id: ORG, p_case_id: CASE_ID, p_revision: 3, p_decision: "approve", p_edits: {} },
         authorization: `Bearer ${h.accessToken}`,
       },
     ]);
@@ -199,6 +199,8 @@ describe("POST /evals/decide", () => {
     ["a forged organisation", { organisationId: OTHER_ORG }],
     ["a case type", { caseType: "invented" }],
     ["an answer-point list", { expectedAnswerPoints: ["No source"] }],
+    ["no revision", { revision: undefined }],
+    ["a revision that is not a count", { revision: 0 }],
     ["an unknown decision", { decision: "publish" }],
     ["a case id that is not an id", { caseId: "UAV-E012" }],
     ["a rejection without a reason", { decision: "reject", reason: "   " }],
@@ -312,7 +314,7 @@ describe("POST /evals/decide", () => {
     expect(h.decided()).toHaveLength(1);
   });
 
-  it.each(["revoked", "superseded", "evidence_outdated"])("lets a case with an unapplied edit be rejected, not approved, once its source state is %s", async (source_state) => {
+  it.each(["revoked", "superseded", "evidence_outdated"])("lets a case edited earlier be rejected, not approved, once its source state is %s", async (source_state) => {
     const h = await setup({ read: { body: [detailRow({ ...EARLIER_APPROVAL, last_review_decision: "edit", source_state })] } });
     const refused = await h.post(APPROVE);
     expect([refused.status, refused.body.error]).toEqual([422, "source_not_current"]);
@@ -321,15 +323,14 @@ describe("POST /evals/decide", () => {
     expect(h.decided()).toHaveLength(1);
   });
 
-  it("keeps every other decided case blocked, whatever its source state (#674)", async () => {
+  it("keeps a rejection final whatever the source state, and an approval closed while it counts (#674)", async () => {
     const rejected = { ...EARLIER_APPROVAL, last_review_decision: "reject" };
     const cases = [
       { ...rejected, source_state: "revoked" },
       { ...rejected, source_state: "superseded" },
       { ...rejected, source_state: "evidence_outdated" },
       { ...rejected, source_state: "current" },
-      { ...EARLIER_APPROVAL, source_state: "current" },
-      { ...EARLIER_APPROVAL, source_state: "none" },
+      { ...EARLIER_APPROVAL, status: "approved", approved_by: AUTHOR, approved_at: "2026-12-01T10:00:00+00:00" },
     ];
     for (const row of cases) {
       const h = await setup({ read: { body: [detailRow(row)] } });
@@ -347,13 +348,39 @@ describe("POST /evals/decide", () => {
     expect(refused.body.message).not.toMatch(/temporarily|eval_cases/);
   });
 
-  it("does not call an unapplied edit a decision, and still refuses one here (#674)", async () => {
-    const review = { last_review_edits: {}, last_reviewer_id: AUTHOR, last_reviewed_at: "2026-12-01T10:00:00+00:00" };
-    const h = await setup({ read: { body: [detailRow({ ...review, last_review_decision: "edit" })] } });
+  const EDITED = { ...EARLIER_APPROVAL, last_review_decision: "edit" };
+
+  it("takes a decision on a case after an edit: approving is a separate decision (#674)", async () => {
+    const plain = await setup({ read: { body: [detailRow({ ...NO_CITATION, ...EDITED })] } });
+    expect((await plain.post(APPROVE)).status).toBe(200);
+    expect(plain.decided()).toHaveLength(1);
+    const rejected = await setup({ read: { body: [detailRow(EDITED)] } });
+    expect((await rejected.post({ ...APPROVE, decision: "reject", reason: "Synthetic" })).status).toBe(200);
+  });
+
+  it("answers a conflict for a decision on an older version of the case, and sends nothing (#674)", async () => {
+    for (const body of [APPROVE, { ...APPROVE, decision: "reject", reason: "Synthetic" }, { ...APPROVE, evidence: [QUOTE] }]) {
+      const h = await setup({ read: { body: [detailRow({ ...EDITED, revision: 4 })] } });
+      const refused = await h.post(body);
+      expect([refused.status, refused.body.error]).toEqual([409, "stale_case"]);
+      expect(refused.body.message).toMatch(/decided or edited after you opened it\. Nothing was saved\..*reload/);
+      expect(h.calls.map((call) => call.rpc)).toEqual(["get_eval_case_review_v2"]);
+    }
+  });
+
+  it("sends the revision the page showed, and passes on the conflict SQL finds under its lock (#674)", async () => {
+    const h = await setup({ decide: { status: 400, body: { code: "22023", message: "relation eval_cases", details: "stale_case" } } });
     const refused = await h.post(APPROVE);
-    expect([refused.status, refused.body.error]).toEqual([409, "edit_not_applied"]);
-    expect(refused.body.message).not.toContain("already has a decision");
-    expect(h.decided()).toHaveLength(0);
+    expect(h.decided()[0]?.body.p_revision).toBe(3);
+    expect([refused.status, refused.body.error]).toEqual([409, "stale_case"]);
+    expect(refused.body.message).toMatch(/copy it first/);
+  });
+
+  it("does not call a decision SQL does not accept an outage", async () => {
+    const h = await setup({ decide: { status: 400, body: { code: "22023", message: "relation eval_cases", details: null } } });
+    const refused = await h.post(APPROVE);
+    expect([refused.status, refused.body.error]).toEqual([422, "not_accepted"]);
+    expect(refused.body.message).toMatch(/not accepted.*Nothing was saved/);
   });
 
   const QUOTE = { sourceVersionId: VERSION_ID, chunkId: CHUNK, quotedText: "flown in two passes.\r\nThe wind" };
@@ -365,8 +392,8 @@ describe("POST /evals/decide", () => {
     expect(await h.post(WITH_EVIDENCE)).toEqual({ status: 200, body: { ok: true } });
     expect(h.approved()).toEqual([
       {
-        rpc: "approve_eval_case_with_evidence_v1",
-        body: { p_organisation_id: ORG, p_case_id: CASE_ID, p_evidence: [QUOTE] },
+        rpc: "approve_eval_case_with_evidence_v2",
+        body: { p_organisation_id: ORG, p_case_id: CASE_ID, p_revision: 3, p_evidence: [QUOTE] },
         authorization: `Bearer ${h.accessToken}`,
       },
     ]);
@@ -423,7 +450,7 @@ describe("POST /evals/decide", () => {
     const h = await setup({ read: { body: [detailRow(overrides)] } });
     const refused = await h.post(WITH_EVIDENCE);
     expect([refused.status, refused.body.error]).toEqual([status, code]);
-    expect(h.calls.map((call) => call.rpc)).toEqual(["get_eval_case_review_v1"]);
+    expect(h.calls.map((call) => call.rpc)).toEqual(["get_eval_case_review_v2"]);
   });
 
   it("names the quote that is not in its passage, and sends no approval", async () => {
@@ -437,6 +464,7 @@ describe("POST /evals/decide", () => {
   it.each<[string, Reply, number, string, RegExp]>([
     ["no permission or a passage they may not cite", { status: 403, body: { code: "42501", message: "relation eval_cases" } }, 403, "not_permitted", /permission.*Nothing was saved/],
     ["a source revoked since the read", { status: 400, body: { code: "23514", message: "relation eval_cases" } }, 422, "source_revoked", /revoked.*Nothing was saved/],
+    ["a decision made since the read", { status: 400, body: { code: "22023", message: "relation eval_cases", details: "stale_case" } }, 409, "stale_case", /decided or edited.*Nothing was saved.*quotes again/],
     ["evidence that does not fit", { status: 400, body: { code: "22023", message: "relation eval_cases" } }, 422, "not_accepted", /not accepted.*Nothing was saved/],
     ["an outage", { status: 500, body: { message: "relation eval_cases" } }, 503, "unavailable", /quotes.*another tab/],
   ])("tells %s apart, with no database detail", async (_label, approve, status, code, message) => {

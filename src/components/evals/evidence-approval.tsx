@@ -37,6 +37,7 @@ export function EvidenceApproval({
         body: JSON.stringify({
           csrfToken,
           caseId: item.id,
+          revision: item.revision,
           decision: "approve",
           evidence: quotes.map(({ sourceVersionId, chunkId, quotedText }) => ({ sourceVersionId, chunkId, quotedText })),
         }),
