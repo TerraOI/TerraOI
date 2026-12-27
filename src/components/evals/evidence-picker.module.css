@@ -6,3 +6,5 @@
 .quote { margin: 0 0 6px; padding-left: 12px; border-left: 3px solid var(--border, #dce3e6); white-space: pre-wrap; overflow-wrap: anywhere; }
 .pageField { display: flex; flex-wrap: wrap; align-items: end; gap: 12px; margin-top: 12px; }
 .pageField input { width: 7rem; }
+.messages { position: sticky; bottom: 0; margin-top: 18px; }
+.messages p { margin-bottom: 8px; }

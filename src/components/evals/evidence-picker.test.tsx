@@ -146,9 +146,9 @@ describe("EvidencePicker, reading a document", () => {
     expect(sent(1)).toEqual({ action: "open", sourceVersionId: VERSION, start: { chunkId: id(4) } });
     await waitFor(() => expect(document.activeElement).toBe(heading));
     expect(heading.textContent).toContain("version 2");
-    expect(screen.getAllByRole<HTMLTextAreaElement>("textbox", { name: /^Passage/ }).map((box) => [box.value, box.readOnly])).toEqual([
-      [TEXT, true],
-      [TEXT, true],
+    expect(screen.getAllByRole<HTMLTextAreaElement>("textbox", { name: /^Passage/ }).map((box) => [box.value, box.getAttribute("aria-readonly")])).toEqual([
+      [TEXT, "true"],
+      [TEXT, "true"],
     ]);
   });
 
@@ -196,6 +196,20 @@ describe("EvidencePicker, reading a document", () => {
 });
 
 describe("EvidencePicker, choosing a quote", () => {
+  it("lets the keyboard select in a passage, and changes no text", async () => {
+    await openFirst();
+    const box = screen.getAllByRole<HTMLTextAreaElement>("textbox", { name: /^Passage/ })[0] as HTMLTextAreaElement;
+    // Chrome gives the keyboard no selection in a box marked readonly.
+    expect(box.readOnly).toBe(false);
+    for (const inputType of ["insertText", "deleteContentBackward", "insertFromPaste", "deleteByCut"]) {
+      const edit = new InputEvent("beforeinput", { inputType, bubbles: true, cancelable: true });
+      box.dispatchEvent(edit);
+      expect(edit.defaultPrevented).toBe(true);
+    }
+    fireEvent.change(box, { target: { value: "typed over" } });
+    expect(box.value).toBe(TEXT);
+  });
+
   it("takes the selected text exactly, with its place, and can remove it", async () => {
     await openFirst();
     select(0, 19, 61);

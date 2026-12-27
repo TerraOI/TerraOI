@@ -199,8 +199,6 @@ export function EvidencePicker({ item }: { item: EvidencePickerCase }) {
         <p className={styles.excerpt}>{item.expectedSource}</p>
       </section>
 
-      <LiveStatus>{notice === "" ? null : <p className={formStyles.statusBanner}>{notice}</p>}</LiveStatus>
-
       <section className={styles.section} aria-labelledby={`${id}-search`}>
         <h2 id={`${id}-search`} className={formStyles.cardTitle}>
           Find a passage
@@ -260,7 +258,7 @@ export function EvidencePicker({ item }: { item: EvidencePickerCase }) {
         </ul>
       </section>
 
-      {opened === null ? faultAt("document") : (
+      {opened === null ? null : (
         <section className={styles.section} aria-labelledby={`${id}-document`}>
           <h2 ref={documentHeading} id={`${id}-document`} className={formStyles.cardTitle} tabIndex={-1}>
             {nameOf(opened.answer)}
@@ -288,7 +286,6 @@ export function EvidencePicker({ item }: { item: EvidencePickerCase }) {
             </button>
           </form>
           {pending === "document" ? <p className={formStyles.helpText}>Reading…</p> : null}
-          {faultAt("document")}
           {opened.answer.passages.map((passage, index) => (
             <Passage
               key={passage.chunkId}
@@ -331,6 +328,12 @@ export function EvidencePicker({ item }: { item: EvidencePickerCase }) {
           ))}
         </ol>
       </section>
+
+      {/* Kept in view: a passage's buttons can be several screens away from either end of this page. */}
+      <div className={styles.messages}>
+        {faultAt("document")}
+        <LiveStatus>{notice === "" ? null : <p className={formStyles.statusBanner}>{notice}</p>}</LiveStatus>
+      </div>
     </div>
   );
 }
@@ -366,7 +369,11 @@ function DocumentSteps({
   );
 }
 
-/** A read-only text box, because a browser lets the keyboard select text in one and not in a paragraph. */
+/**
+ * A text box that takes no edits. It is not marked `readOnly`, because Chrome then gives the keyboard no way
+ * to select in it. Instead it refuses each edit before it happens, and React puts back one that cannot be
+ * refused, such as text composed with an input method.
+ */
 function Passage({
   number,
   passage,
@@ -377,6 +384,13 @@ function Passage({
   onUse: (quotedText: string) => void;
 }) {
   const box = useRef<HTMLTextAreaElement>(null);
+  // React's own onBeforeInput does not see a deletion.
+  useEffect(() => {
+    const element = box.current;
+    const refuse = (event: Event) => event.preventDefault();
+    element?.addEventListener("beforeinput", refuse);
+    return () => element?.removeEventListener("beforeinput", refuse);
+  }, []);
   const useSelection = () => {
     const { selectionStart, selectionEnd } = box.current ?? { selectionStart: 0, selectionEnd: 0 };
     onUse(rawSlice(passage.text, selectionStart, selectionEnd));
@@ -390,8 +404,11 @@ function Passage({
       <textarea
         ref={box}
         className={styles.passageText}
-        readOnly
+        aria-readonly="true"
+        inputMode="none"
+        spellCheck={false}
         value={passage.text}
+        onChange={() => {}}
         aria-label={`Passage ${number}, ${placeOf(passage)}`}
       />
       <div className={formStyles.actions}>
