@@ -177,6 +177,26 @@ Owner ruling, [#909](https://github.com/TerraOI/TerraOI/issues/909) (2026-12-24)
 - [ ] In the Cloudflare dashboard, check whether Workers Logs is on now for the app Worker, in each environment.
 - [ ] After [#396](https://github.com/TerraOI/TerraOI/issues/396), check once on staging that no request line and no query string is stored. Open one stored app line too, and look at its `$workers.event` field: Cloudflare's documentation does not say whether the app's own lines carry the request address there. If one does, it must have no query string.
 
+## What Cloudflare stores for the extraction Worker
+
+Owner ruling, [#648](https://github.com/TerraOI/TerraOI/issues/648) (2026-12-24). `workers/wrangler.jsonc` sets this in both `env.staging` and `env.production`, and `scripts/wrangler-configs.test.mjs` fails if either block lacks it or differs:
+
+```jsonc
+"observability": { "logs": { "enabled": true, "head_sampling_rate": 1, "invocation_logs": true }, "redact_query_string": true }
+```
+
+- **Stored:** every line the Worker writes, with no sampling, for up to 7 days. Cloudflare's own line per run is stored too. It shows that the cron is alive when the Worker writes nothing.
+- **An idle tick writes no line.** `outbox_dispatch` appears only when one of its counts is above zero, and an empty queue writes nothing.
+- **Every skip and failure is written, every minute, until it is fixed.** `index_embed_unwired` means that a setting for indexing is missing.
+- **Every line of the cron has a `stage`:** `outbox`, `extract`, `index` or `publish`. The same event can come from any of them (`job_db_unbound`, `lease_lost`, `aborted`), so filter on it first. An `object_url_unavailable` line comes from `mintObjectUrl`, not from the cron, and has no stage.
+- **What a line may hold:** closed words, counts, a data class, and job and source version ids. Never document text, a file name, an address, an object key, a credential or raw error text.
+
+This stores the lines only. The dashboard and alert product is still the open `OWNER` choice in the panel list above.
+
+**Open, for the owner** (the setting applies from the next deploy):
+
+- [ ] Check once on staging that the lines are stored, and that Cloudflare's own lines hold no object key and no signed URL. Include the lines for `mintObjectUrl` calls.
+
 ## What has to happen before this is more than definitions
 
 | Step | Blocked on | Who |
