@@ -173,6 +173,9 @@ select is_empty($$
            ('public.clear_tenant_scope()'::regprocedure),
            ('public.is_active_member(uuid)'::regprocedure),
            ('public.is_project_member(uuid)'::regprocedure),
+           -- T-214 / #630 (`20261226160000_archived_projects.sql`): asked by the policies that show a person
+           -- their own form and membership rows. 185.
+           ('public.project_is_active(uuid)'::regprocedure),
            ('public.resolve_tenant_host(text)'::regprocedure),
            ('public.current_membership_v1(uuid)'::regprocedure),
            ('public.current_policy_revision_v1(uuid)'::regprocedure),
@@ -219,6 +222,11 @@ select is_empty($$
            ('public.exact_lookup_v1(uuid, text[], uuid, uuid[], text, integer)'::regprocedure),
            ('public.save_form_draft_v1(uuid, uuid, text, jsonb, uuid)'::regprocedure),
            ('public.submit_form_v1(uuid, uuid)'::regprocedure),
+           -- T-301 #677 (`20261226140000_form_draft_update.sql`): saving over a draft, submitting one
+           -- revision, and the list that returns it. 080 tests 181-200.
+           ('public.update_form_draft_v1(uuid, uuid, integer, jsonb)'::regprocedure),
+           ('public.submit_form_v2(uuid, uuid, integer)'::regprocedure),
+           ('public.list_form_drafts_v2(uuid, uuid)'::regprocedure),
            -- T-301 #220 N1/N2 (`20261204110000_forms_draft_read.sql`): the caller's own drafts and a
            -- readable submitted row's values. SECURITY INVOKER under the form_submissions RLS,
            -- `p_organisation_id` first, scope set inside (FAQ-0011); 080 tests 130-154.
@@ -306,6 +314,11 @@ select is_empty($$
            -- T-312 (`20261223220000_eval_evidence_binding.sql`, #674, ADR-0018): approve a case with evidence
            -- (`p_organisation_id` first). Its three helpers are granted to nobody. 092.
            ('public.approve_eval_case_with_evidence_v1(uuid, uuid, jsonb)'::regprocedure),
+           -- T-312 (`20261226150000_eval_case_edit.sql`, #674): the same three calls, with the revision that the
+           -- reviewer read. Their helpers and the trigger are granted to nobody. 184.
+           ('public.review_eval_case_v2(uuid, uuid, integer, text, jsonb)'::regprocedure),
+           ('public.approve_eval_case_with_evidence_v2(uuid, uuid, integer, jsonb)'::regprocedure),
+           ('public.get_eval_case_review_v2(uuid, uuid)'::regprocedure),
            -- `20261223230000_eval_evidence_reads.sql`: a published document's chunks, for picking a quote. 093.
            ('public.read_eval_source_chunks_v1(uuid, uuid, integer, integer, uuid, integer)'::regprocedure),
            -- T-302b PR-1 (`20261126120000_knowledge_submissions.sql`): F15 submit / review / withdraw.
@@ -345,6 +358,9 @@ select is_empty($$
            ('public.review_reclass_v1(uuid, uuid, text)'::regprocedure),
            -- T-312 PR-5 (`20261126140000_eval_run_writers.sql`): append-only F35 run writer.
            ('public.record_eval_run_v1(uuid, jsonb, jsonb)'::regprocedure),
+           -- T-312, #548 (`20261226100000_eval_release_read.sql`): checks evals.review and returns a one-time
+           -- ticket for one registered release, and nothing of the release. 179.
+           ('public.open_eval_expert_release_v1(uuid, text, text)'::regprocedure),
            -- T-312 PR-9 (`20261126170000_draft_eval_case_from_feedback.sql`): #102 pilot loop.
            ('public.draft_eval_case_from_feedback_v1(uuid, jsonb)'::regprocedure),
            -- T-302 PR-1 (`20261203224000_chat_feedback.sql`): rate one's own delivered answer.

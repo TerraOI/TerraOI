@@ -311,7 +311,7 @@ The string is `postgresql://control_plane_login:<PASSWORD>@<DB_HOST>:5432/postgr
 
    A token is 43 base64url characters. The storage key is the project's service-role key from **Settings → API Keys**. **Unverified:** the code sends it only as `Authorization: Bearer`, so use the legacy `service_role` JWT. Supabase says `sb_secret_…` keys do not belong in that header.
 
-**Check.** `secret list` shows both names. The cron runs every minute, and within two minutes its log has an `outbox_dispatch` line and no `job_db_unbound`, `worker_token_missing` or `dispatch_refused`. An `index_embed_unwired` line is expected today.
+**Check.** `secret list` shows both names. The cron runs every minute. Within two minutes the tail shows a run, and no `job_db_unbound`, `worker_token_missing` or `dispatch_refused`. An idle run writes no `outbox_dispatch` line ([#648](https://github.com/TerraOI/TerraOI/issues/648)). An `index_embed_unwired` line is expected today.
 
 ```bash
 pnpm exec wrangler secret list --config workers/wrangler.jsonc --env staging

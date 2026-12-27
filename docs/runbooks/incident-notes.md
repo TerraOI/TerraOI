@@ -29,18 +29,34 @@ Every flip, a suspend or resume included, is recorded with its actor and reason 
 
 ## The embedding provider is failing and new documents are not being indexed
 
-Index jobs (T-113) tell two cases apart ([knowledge-and-jobs.md](../contracts/knowledge-and-jobs.md), [#552](https://github.com/TerraOI/TerraOI/issues/552)):
+Index jobs (T-113) tell these cases apart ([knowledge-and-jobs.md](../contracts/knowledge-and-jobs.md), [#552](https://github.com/TerraOI/TerraOI/issues/552)):
 
-- **`last_error = 'embedding_route_unavailable'`:** the jobs wait and use no attempts. The `embed_unavailable` log event gives the reason. Fix that cause: the key, the account id, a rate limit, an unreadable switch, or an `embedding_indexes` row that does not match. `budget_refused` concerns one organization: it is over a ceiling or its run cap, is suspended, or has no budget account. `budget_unavailable` means the ledger cannot be reached over `BUDGET_DB`, and stops everyone ([budget-ledger-hyperdrive.md](budget-ledger-hyperdrive.md)).
+- **`last_error = 'embedding_route_unavailable'`:** the jobs wait and use no attempts. The `embed_unavailable` log event gives the reason. Fix that cause: the key, the account id, a rate limit, an unreadable switch, or an `embedding_indexes` row that does not match. `budget_unavailable` means the ledger cannot be reached over `BUDGET_DB`, and stops everyone ([budget-ledger-hyperdrive.md](budget-ledger-hyperdrive.md)).
 - **`last_error = 'embedding_provider_error'`:** the provider failed after the try had booked spend: a `server_error`, a `connection` cut after the request was sent, or any outage part-way through a document. Each such try uses an attempt and the job waits longer: 15 minutes, 1 hour, 4 hours, 12 hours. The fifth ends it as `failed` with `retries_exhausted`, 17 hours 15 minutes after the first ([#703](https://github.com/TerraOI/TerraOI/issues/703) E2). **During a real provider outage every document tried ends this way, so switch the provider off (step 2) within those hours:** while it is off nothing is sent, nothing is booked and no attempt is used. A job that has ended does not start again by itself.
 - **`last_error = 'embedding_failed'`:** each try uses an attempt, and after five the job is `failed` with `retries_exhausted`. One such document is that document's problem. **Many at once, with the reason `timeout`, `request_rejected` or `empty_reply`, is an outage the Worker cannot recognize.** The first documents can fail for good after as little as 20 minutes, so act on this one quickly.
+- **`last_error = 'embedding_budget_refused'`:** not a provider failure. The budget refuses one organization, and its other index jobs and everyone else's go on. See [A document waits because of the budget](#a-document-waits-because-of-the-budget).
 - **`last_error = 'class_raised'`:** not a provider failure. A reviewer raised the data class during embedding, and the job tries again by itself after five minutes ([#941](https://github.com/TerraOI/TerraOI/issues/941)).
 
-1. `AGENT`: read the reasons in the extraction Worker's `embed_unavailable` log events. No ops view shows `last_error` for waiting jobs.
+1. `AGENT`: read the reasons in the extraction Worker's `embed_unavailable` log events. `ops_metrics.embedding_budget_wait` counts the jobs that wait for the budget. No view shows the other reasons for waiting jobs.
 2. `OWNER`: switch the provider off, as a login `IN ROLE toi_control_plane`: `select toi_control.set_lifecycle_switch_v1('provider', null, 'workers_ai', 'off', '<reason>', '<who>');`. While it is off, no index job is leased, so no new attempt is used; a request already sent can still use one. **This switch also stops every other gateway call to Workers AI, chat included.**
 3. `OWNER`, **if step 2 fails with `23503`:** nothing was switched off, because `workers_ai` has no row in `public.model_providers`. Stop indexing instead by removing the extraction Worker's secret: `wrangler secret delete TOI_WORKERS_AI_TOKEN --env production --config workers/wrangler.jsonc` (`--env staging` for staging). Without it no index job is leased (`index_embed_unwired` in the log).
 4. `OWNER`: when the provider works again, make the call in step 2 with `'on'`, or put the secret back. Waiting jobs continue by themselves.
 5. `OWNER` runs, `AGENT` records: list the documents that failed for good from `job_api.reconciler_findings`, where `stage = 'index'` and `last_error = 'retries_exhausted'`. It goes back seven days, and no request role may read it. **Nothing on `main` can put a failed job back in the queue**; replay is T-405's and deferred ([#99](https://github.com/TerraOI/TerraOI/issues/99)). Record them in the register as owed. Do not edit `ingestion_jobs` by hand.
+
+## A document waits because of the budget
+
+The alert `document_waiting_for_budget` fired, or `ops_metrics.embedding_budget_wait` shows a `waiting_count` above 0 ([#819](https://github.com/TerraOI/TerraOI/issues/819)). The view gives the organization, the number of documents and the age of the oldest, and no document name. The uploader sees "in progress". The job tries again every hour, uses no attempt and never fails by itself.
+
+A document is reserved whole before anything is sent, so one that does not fit costs nothing. The causes:
+
+- **The document needs more than the daily or the monthly limit.** It can never fit, so it waits until the limit is raised.
+- **The monthly budget is used up.** It waits for the next month, or for a higher limit.
+- **Too many runs at once.** The next tries normally get through.
+- **The organization is suspended.** It waits until the organization is active again.
+- **The organization has no budget account.** None of its documents is indexed until it has one.
+
+1. `OWNER` runs, `AGENT` records: read the organization's status and its row in `public.budget_accounts`, and name the cause from the list.
+2. `OWNER`: raise the limit, or create the account. **Do nothing to the job:** it continues by itself within the hour. Indexing and chat share the limit, so a large document can use budget that chat needs that day.
 
 ## An extract job ended as `content_hash_mismatch`
 

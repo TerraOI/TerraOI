@@ -65,13 +65,15 @@ export type WriteChunksOutcome =
   | { outcome: "class_raised" };
 
 /**
- * An outage gives the attempt back. `embedding_failed` uses it up, because the document may be at
+ * An outage gives the attempt back. So does `embedding_budget_refused`, which waits longer and which the
+ * operator can see (#819). `embedding_failed` uses it up, because the document may be at
  * fault. `embedding_provider_error` uses it up too and is held longer after each try: the failure is
  * not the document's, but the try left spend booked, and booked tries are capped (#703 E2).
  * `class_raised` uses it up as well, so repeated raises cannot keep a job going (#941).
  */
 export type ReleaseReason =
   | "embedding_route_unavailable"
+  | "embedding_budget_refused"
   | "embedding_failed"
   | "embedding_provider_error"
   | "class_raised";
@@ -430,7 +432,9 @@ export async function runIndexWorkerIteration(
         ? "embedding_failed"
         : embedResult.booked === true
           ? "embedding_provider_error"
-          : "embedding_route_unavailable";
+          : embedResult.reason === "budget_refused"
+            ? "embedding_budget_refused"
+            : "embedding_route_unavailable";
     return releaseWith(reason, scope !== "route");
   }
 

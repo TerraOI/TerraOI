@@ -30,4 +30,28 @@ export default async function ({ page, check, shot, backendCalls }) {
   await page.waitForText("Email or password is incorrect.");
   check("the refusal is on /login", (await page.url()).startsWith(`https://${TENANT_HOST}/login?outcome=invalid_credentials`));
   await shot("password-refused");
+
+  // #590, by keyboard only.
+  await page.goto("/login");
+  const tabTo = async (what, matches) => {
+    for (let presses = 0; presses < 20; presses++) {
+      await page.press("Tab");
+      if (await page.evaluate(`(() => { const e = document.activeElement; return ${matches}; })()`)) return;
+    }
+    throw new Error(`Tab never reached ${what}`);
+  };
+  await tabTo("the password section", `e.textContent === "Use a password instead"`);
+  await page.press("Enter");
+  await tabTo("Forgot password?", `e.textContent === "Forgot password?"`);
+  await page.press("Enter");
+  await shot("reset-form");
+  await tabTo("the reset address", `e.labels?.[0]?.textContent === "Email address"`);
+  await page.type("Worker@Example.test");
+  await page.press("Enter");
+  await page.waitForText("Check your email");
+  check("POST /auth/password-reset answered 303", page.responses.some((r) => r.url.endsWith("/auth/password-reset") && r.status === 303));
+  const recover = (await backendCalls()).filter((c) => c.path === "/auth/v1/recover");
+  check("exactly one reset was requested, for the canonical address", recover.length === 1 && recover[0].body.email === "worker@example.test");
+  check("no address is in a URL", ![...page.requested, ...page.responses.map((r) => r.url), await page.url()].some((u) => /worker(@|%40)/i.test(JSON.stringify(u))));
+  await shot("reset-check-your-email");
 }
