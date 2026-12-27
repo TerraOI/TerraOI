@@ -34,6 +34,8 @@ const RUN_ROW: EvalRunRow = {
   chainConfig: { compose: ["local_box"] },
   corpusGeneration: "gen-a",
   caseOrder: ["UAV-E001"],
+  asker: "smoke_test",
+  indexGenerations: [],
   status: "completed",
   results: [
     {
@@ -70,6 +72,8 @@ describe("buildRecordEvalRunBodies", () => {
       chain_config: { compose: ["local_box"] },
       corpus_generation: "gen-a",
       status: "completed",
+      asker: "smoke_test",
+      index_generations: [],
     });
     expect(built.p_results).toEqual([
       {
@@ -79,6 +83,23 @@ describe("buildRecordEvalRunBodies", () => {
         evidence: [],
       },
     ]);
+  });
+
+  it("sends the asker, the index generations, and the ranks with the citation (#548)", () => {
+    const [row] = RUN_ROW.results;
+    const built = buildRecordEvalRunBodies(
+      {
+        ...RUN_ROW,
+        asker: "pipeline",
+        indexGenerations: [3],
+        results: [{ ...row!, expectedPassages: { ranks: [2, null], cited: true } }],
+      },
+      { "UAV-E001": CASE_A },
+    );
+    expect(built).toMatchObject({
+      p_run: { asker: "pipeline", index_generations: [3] },
+      p_results: [{ expected_ranks: [2, null], cited_expected: true }],
+    });
   });
 
   it("refuses when a scored case has no uuid mapping", () => {
