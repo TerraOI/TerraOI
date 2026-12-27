@@ -6,6 +6,7 @@ import { buildSessionReader, chatPostgrestBase, type ChatEnv } from "@/platform/
 import type { TenantContext } from "@/contracts/tenant-context";
 import type { ChatSessionRead } from "@/platform/chat/http";
 import { approveEvalCaseWithEvidence, EvidenceQuotes, type EvidenceQuote } from "@/platform/evals/approve-with-evidence";
+import { EvalCaseEdits } from "@/platform/evals/eval-case-edits";
 import { getEvalCaseReview, type EvalCaseReview, type EvalCaseReviewDeps } from "@/platform/evals/eval-case-review";
 import { reviewEvalCase, STALE_CASE_MESSAGE } from "@/platform/evals/review-eval-case";
 import { issueSessionCsrfToken, verifySessionCsrfToken } from "@/platform/identity/csrf";
@@ -13,7 +14,7 @@ import { readCappedBody } from "@/platform/identity/http-response";
 import { hasUsableSecret } from "@/platform/identity/signed-token";
 import { SAFE_FAILURE_MESSAGE } from "@/platform/tenancy/resolve-tenant-context";
 
-import { approvalBlock, decisionBlock, evidenceBlock, NOT_AVAILABLE_MESSAGE, UNRECOGNISED_ADVICE } from "./review-view";
+import { approvalBlock, decisionBlock, editBlock, evidenceBlock, NOT_AVAILABLE_MESSAGE, UNRECOGNISED_ADVICE } from "./review-view";
 
 /**
  * `POST /evals/decide` (T-303). Order: exact Origin, JSON content type, bounded body, strict body
@@ -41,8 +42,8 @@ const DecisionBody = z.discriminatedUnion("decision", [
     decision: z.literal("reject"),
     reason: z.string().trim().min(1).max(MAX_REASON_CHARS),
   }),
+  z.strictObject({ ...target, decision: z.literal("edit"), edits: EvalCaseEdits }),
 ]);
-const EditBody = z.looseObject({ decision: z.literal("edit") });
 
 const UNAVAILABLE_MESSAGE =
   "The service is temporarily unavailable. If you typed anything, copy it first. Then reload this page to see whether the decision was saved before you try again.";
@@ -57,6 +58,8 @@ const EVIDENCE_EXPIRED_MESSAGE =
 /** SQL answers a missing permission and a source withdrawn since the read with one code. */
 const REFUSED_MESSAGE =
   "The decision was refused and nothing was saved. You may not have permission to decide this case, or its source may no longer be available to you.";
+
+const BLOCK_STATUS = { own_draft: 403, already_decided: 409, source_not_current: 422 } as const;
 
 export interface DecisionHttpDeps {
   session(request: Request): Promise<ChatSessionRead>;
@@ -125,9 +128,6 @@ export async function handleDecisionPost(request: Request, deps: DecisionHttpDep
   } catch {
     posted = null;
   }
-  if (EditBody.safeParse(posted).success) {
-    return fail(422, "edit_unavailable", "Editing is not available yet. Nothing was changed.");
-  }
   const body = DecisionBody.safeParse(posted);
   if (!body.success) return fail(422, "invalid", "The decision is not valid. Nothing was saved.");
   const { caseId, revision, decision, csrfToken } = body.data;
@@ -159,8 +159,8 @@ export async function handleDecisionPost(request: Request, deps: DecisionHttpDep
   }
   if (read.case === null) return fail(404, "not_available", `${NOT_AVAILABLE_MESSAGE} Nothing was saved.`);
 
-  const blocked = decisionBlock(read.case, context.userId);
-  if (blocked !== null) return fail(blocked.code === "own_draft" ? 403 : 409, blocked.code, blocked.message);
+  const blocked = (decision === "edit" ? editBlock : decisionBlock)(read.case, context.userId);
+  if (blocked !== null) return fail(BLOCK_STATUS[blocked.code], blocked.code, blocked.message);
   if (read.case.revision !== revision) return stale(evidence !== undefined);
   const unapprovable =
     evidence !== undefined
@@ -174,7 +174,7 @@ export async function handleDecisionPost(request: Request, deps: DecisionHttpDep
   const outcome = await reviewEvalCase(
     context,
     accessToken,
-    { caseId, revision, decision, ...(body.data.decision === "reject" ? { edits: { reason: body.data.reason } } : {}) },
+    { caseId, revision, decision, edits: editsArgument(body.data) },
     deps.rpc,
   );
   if (outcome.ok) return json(200, { ok: true });
@@ -185,6 +185,12 @@ export async function handleDecisionPost(request: Request, deps: DecisionHttpDep
   return outcome.reason === "tenancy"
     ? fail(403, "not_permitted", REFUSED_MESSAGE)
     : unavailable();
+}
+
+/** `p_edits` holds the reason of a rejection and the changed fields of an edit. */
+function editsArgument(body: z.infer<typeof DecisionBody>): Record<string, unknown> {
+  if (body.decision === "reject") return { reason: body.reason };
+  return body.decision === "edit" ? body.edits : {};
 }
 
 function stale(withEvidence: boolean): Response {

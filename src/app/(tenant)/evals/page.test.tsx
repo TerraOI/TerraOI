@@ -144,11 +144,26 @@ describe("/evals/[caseId]", () => {
     expect(await verifySessionCsrfToken(check)).toEqual({ ok: true });
   });
 
-  it("offers no edit control and explains why (#674)", async () => {
-    fetchMock.mockResolvedValue(reply([detailRow()]));
+  it.each<[string, Record<string, unknown>, boolean]>([
+    ["a draft", {}, true],
+    ["an approved case, which takes no other decision", { ...EARLIER_APPROVAL, status: "approved", approved_by: AUTHOR, approved_at: "2026-12-01T10:00:00+00:00" }, true],
+    ["a rejected case", { ...EARLIER_APPROVAL, last_review_decision: "reject" }, false],
+    ["the reviewer's own draft", { created_by: REVIEWER }, false],
+    ["a revoked source", { source_state: "revoked" }, false],
+  ])("offers the edit page for %s: %s (#674)", async (_what, overrides, offered) => {
+    fetchMock.mockResolvedValue(reply([detailRow(overrides)]));
     render(await casePage());
-    expect(screen.queryByRole("button", { name: /edit|save/i })).toBeNull();
-    expect(document.body.textContent).toMatch(/editing is not available/i);
+    const link = screen.queryByRole("link", { name: "Edit the case" });
+    expect(link?.getAttribute("href") ?? null).toBe(offered ? `/evals/${CASE_ID}/edit` : null);
+  });
+
+  it("says who edited the case last and which parts changed", async () => {
+    const edits = { changes: { question: { old: "Old", new: "New" }, citationRequired: { old: true, new: false } }, replacedEvidence: [] };
+    fetchMock.mockResolvedValue(reply([detailRow({ ...NO_CITATION, ...EARLIER_APPROVAL, last_review_decision: "edit", last_review_edits: edits })]));
+    render(await casePage());
+    expect(document.body.textContent).toContain("Edited by another reviewer");
+    expect(document.body.textContent).toContain("Changed: question, whether a citation is required.");
+    expect(screen.getByRole("button", { name: "Approve" })).toBeTruthy();
   });
 
   it("shows a pilot draft's rating and correction as text, never as markup", async () => {
@@ -232,23 +247,17 @@ describe("/evals/[caseId]", () => {
     expect(screen.queryByRole("link", { name: "Choose evidence" })).toBeNull();
   });
 
-  it("says that a rejection is final and that a corrected case is a new one", async () => {
-    fetchMock.mockResolvedValue(reply([detailRow()]));
+  it.each([
+    ["agent_drafted", "current", true],
+    ["pilot", "current", true],
+    ["agent_drafted", "revoked", false],
+  ])("says that a rejection is final, and points to the edit where there is one: %s, %s", async (origin, source_state, edit) => {
+    fetchMock.mockResolvedValue(reply([detailRow({ origin, source_state })]));
     render(await casePage());
     const reason = screen.getByLabelText("Reason for rejecting");
     const hint = document.getElementById(reason.getAttribute("aria-describedby") ?? "")?.textContent;
     expect(hint).toMatch(/rejection is final/i);
-    expect(hint).toMatch(/drafted as a new one/i);
-  });
-
-  it("does not tell the reviewer of a pilot draft to draft it again", async () => {
-    fetchMock.mockResolvedValue(reply([detailRow({ origin: "pilot", payload: { rating: "incorrect" } })]));
-    render(await casePage());
-    const reason = screen.getByLabelText("Reason for rejecting");
-    const hint = document.getElementById(reason.getAttribute("aria-describedby") ?? "")?.textContent;
-    expect(hint).toMatch(/rejection is final/i);
-    expect(hint).toMatch(/cannot be drafted from the same answer twice/i);
-    expect(hint).not.toMatch(/drafted as a new one/i);
+    expect(/edit it instead/.test(hint ?? "")).toBe(edit);
   });
 
   it.each([

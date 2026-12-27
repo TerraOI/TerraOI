@@ -212,11 +212,58 @@ describe("POST /evals/decide", () => {
     expect(h.calls).toHaveLength(0);
   });
 
-  it("refuses an edit and says so, because the database would not apply it (#674)", async () => {
+  const EDIT = { ...APPROVE, decision: "edit", edits: { question: "New text?", citationRequired: false } };
+  const APPROVED = { ...EARLIER_APPROVAL, status: "approved", approved_by: AUTHOR, approved_at: "2026-12-01T10:00:00+00:00" };
+
+  it.each<[string, Record<string, unknown>]>([
+    ["a draft", {}],
+    ["an approved case", APPROVED],
+    ["a case whose source was replaced", { source_state: "superseded" }],
+    ["a case with nothing to approve", { payload: {}, expected_source_version_ids: [] }],
+  ])("sends an edit of %s with the revision and only the edited fields (#674)", async (_what, overrides) => {
+    const h = await setup({ read: { body: [detailRow(overrides)] } });
+    expect(await h.post(EDIT)).toEqual({ status: 200, body: { ok: true } });
+    expect(h.decided().map((call) => call.body)).toEqual([
+      { p_organisation_id: ORG, p_case_id: CASE_ID, p_revision: 3, p_decision: "edit", p_edits: EDIT.edits },
+    ]);
+  });
+
+  it.each<[string, Record<string, unknown>]>([
+    ["no edits", { edits: undefined }],
+    ["an empty edit", { edits: {} }],
+    ["a data class", { edits: { ...EDIT.edits, dataClass: "public" } }],
+    ["a source", { edits: { ...EDIT.edits, expectedSource: "Another" } }],
+    ["an unknown case type", { edits: { caseType: "invented" } }],
+    ["evidence beside it", { evidence: [] }],
+  ])("refuses an edit with %s as a validation error and reads nothing", async (_what, extra) => {
     const h = await setup();
-    const refused = await h.post({ ...APPROVE, decision: "edit", edits: { question: "New text" } });
-    expect([refused.status, refused.body.error]).toEqual([422, "edit_unavailable"]);
+    const refused = await h.post({ ...EDIT, ...extra });
+    expect([refused.status, refused.body.error]).toEqual([422, "invalid"]);
     expect(h.calls).toHaveLength(0);
+  });
+
+  it.each<[string, Record<string, unknown>, number, string]>([
+    ["the author's own draft", { created_by: REVIEWER }, 403, "own_draft"],
+    ["a rejected case", { ...EARLIER_APPROVAL, last_review_decision: "reject" }, 409, "already_decided"],
+    ["a case whose source was revoked", { source_state: "revoked" }, 422, "source_not_current"],
+    ["an older version", { revision: 4 }, 409, "stale_case"],
+  ])("refuses an edit of %s and sends nothing", async (_what, overrides, status, code) => {
+    const h = await setup({ read: { body: [detailRow(overrides)] } });
+    const refused = await h.post(EDIT);
+    expect([refused.status, refused.body.error]).toEqual([status, code]);
+    expect(h.decided()).toHaveLength(0);
+  });
+
+  it.each<[string, Record<string, unknown>, number, string, RegExp]>([
+    ["a conflict", { code: "22023", details: "stale_case" }, 409, "stale_case", /decided or edited/],
+    ["an edit that does not fit", { code: "22023" }, 422, "not_accepted", /edit was not accepted.*Nothing was saved/],
+    ["a source revoked since the read", { code: "23514" }, 422, "source_not_current", /cannot be edited.*revoked.*Nothing was saved/],
+  ])("tells %s apart when SQL refuses the edit", async (_what, body, status, code, message) => {
+    const h = await setup({ decide: { status: 400, body: { message: "relation eval_cases", ...body } } });
+    const refused = await h.post(EDIT);
+    expect([refused.status, refused.body.error]).toEqual([status, code]);
+    expect(refused.body.message).toMatch(message);
+    expect(refused.body.message).not.toContain("eval_cases");
   });
 
   it("answers 404 for a case the read does not return (unknown, other tenant, revoked source)", async () => {

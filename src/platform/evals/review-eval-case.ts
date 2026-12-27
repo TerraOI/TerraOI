@@ -40,8 +40,12 @@ export const SOURCE_NOT_CURRENT_MESSAGE =
 
 /** The case was decided or edited after this reviewer read it. SQL recorded nothing. */
 export const STALE_CASE_MESSAGE = "This case was decided or edited after you opened it.";
+/** SQL refused an edit because a source of the case was revoked. A replaced source does not stop an edit. */
+export const EDIT_SOURCE_REVOKED_MESSAGE = "This case cannot be edited, because a source it names was revoked.";
 /** SQL gives one code for every other fault, and records nothing. */
 export const DECISION_NOT_ACCEPTED_MESSAGE = "This decision was not accepted. The case may no longer be open for it.";
+export const EDIT_NOT_ACCEPTED_MESSAGE =
+  "This edit was not accepted. It may change nothing, or its parts may not fit together or be too long.";
 
 /** Did SQL refuse a decision because the case has a newer revision? Both decision functions say it this way. */
 export const isStaleCase = (failure: TenantRpcFailure) =>
@@ -81,19 +85,20 @@ export async function reviewEvalCase(
     },
   );
 
+  const edit = input.decision === "edit";
   if (!outcome.ok && isStaleCase(outcome)) {
     return { ok: false, reason: "stale_case", employeeMessage: STALE_CASE_MESSAGE };
   }
   if (!outcome.ok && outcome.kind === "backend_failure" && outcome.sqlstate === "22023") {
-    return { ok: false, reason: "not_accepted", employeeMessage: DECISION_NOT_ACCEPTED_MESSAGE };
+    return { ok: false, reason: "not_accepted", employeeMessage: edit ? EDIT_NOT_ACCEPTED_MESSAGE : DECISION_NOT_ACCEPTED_MESSAGE };
   }
   if (
     !outcome.ok &&
-    input.decision === "approve" &&
+    input.decision !== "reject" &&
     outcome.kind === "backend_failure" &&
     outcome.sqlstate === "23514"
   ) {
-    return { ok: false, reason: "source_not_current", employeeMessage: SOURCE_NOT_CURRENT_MESSAGE };
+    return { ok: false, reason: "source_not_current", employeeMessage: edit ? EDIT_SOURCE_REVOKED_MESSAGE : SOURCE_NOT_CURRENT_MESSAGE };
   }
   if (!outcome.ok) {
     return {

@@ -31,9 +31,9 @@ export interface ApproveWithEvidenceDeps {
 }
 
 /** White space of any kind, including the zero-width characters `\s` leaves out. The SQL rule is the same. */
-const NOT_BLANK = /[^\s\u200B-\u200D\u2060]/;
+export const NOT_BLANK = /[^\s\u200B-\u200D\u2060]/;
 /** PostgreSQL text holds neither half a surrogate pair nor a null character. */
-const storable = (text: string) => !text.includes("\0") && !/\p{Surrogate}/u.test(text);
+export const storable = (text: string) => !text.includes("\0") && !/\p{Surrogate}/u.test(text);
 
 /** One quote as the reviewer picked it. Strict: a span, class or reviewer sent with it is an error. */
 export const EvidenceQuote = z.strictObject({
