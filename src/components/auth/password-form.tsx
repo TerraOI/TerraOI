@@ -1,5 +1,6 @@
 import { isUsableAction } from "./form-action";
 import type { FormAction } from "./magic-link-form";
+import { PasswordResetForm } from "./password-reset-form";
 import styles from "./sign-in.module.css";
 
 /** Collapsed behind a native <details>, so it opens without client JS. */
@@ -7,10 +8,13 @@ import styles from "./sign-in.module.css";
 /** A string action posts to a route handler with a hidden `csrf_token`, as `MagicLinkForm` does. */
 export function PasswordForm({
   action,
+  resetAction,
   csrfToken,
   defaultOpen = false,
 }: {
   action: FormAction | string;
+  /** Adds "Forgot password?" below the form (#590). */
+  resetAction?: FormAction | string;
   csrfToken?: string;
   defaultOpen?: boolean;
 }) {
@@ -47,6 +51,7 @@ export function PasswordForm({
           Sign in
         </button>
       </form>
+      <PasswordResetForm action={resetAction} csrfToken={csrfToken} />
     </details>
   );
 }

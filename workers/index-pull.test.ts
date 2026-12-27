@@ -185,7 +185,8 @@ class FakeIndexJobApi implements IndexJobApiPort {
     const row = this.jobs.find((job) => this.holds(job, args));
     if (!row) return { outcome: "refused" as const };
     row.leaseToken = null;
-    if (args.reason !== "embedding_route_unavailable" && row.attempt > MAX_ATTEMPTS) {
+    const unpaid = args.reason === "embedding_route_unavailable" || args.reason === "embedding_budget_refused";
+    if (!unpaid && row.attempt > MAX_ATTEMPTS) {
       row.status = "failed";
       row.lastError = "retries_exhausted";
       return { outcome: "failed" as const };
@@ -195,9 +196,13 @@ class FakeIndexJobApi implements IndexJobApiPort {
     // As the SQL: a fresh row has attempt 1 and a lease adds one, so the try number is attempt - 1.
     row.expiresAt =
       this.clock() +
-      (args.reason === "embedding_provider_error" ? (BOOKED_FAILURE_HOLDS_MS[row.attempt - 2] ?? 12 * HOUR_MS) : HOLD_MS);
+      (args.reason === "embedding_provider_error"
+        ? (BOOKED_FAILURE_HOLDS_MS[row.attempt - 2] ?? 12 * HOUR_MS)
+        : args.reason === "embedding_budget_refused"
+          ? HOUR_MS
+          : HOLD_MS);
     row.lastError = args.reason;
-    if (args.reason === "embedding_route_unavailable") row.attempt -= 1;
+    if (unpaid) row.attempt -= 1;
     return { outcome: "released" as const };
   }
 
@@ -538,9 +543,40 @@ describe("workers/index-pull.ts — index-stage consumer (T-113)", () => {
       );
       expect(outcomes.map((o) => o.action)).toEqual(["released", "completed", "no_work"]);
       expect(jobApi.jobs.map((job) => job.status)).toEqual(["held", "succeeded"]);
-      expect(jobApi.jobs[0]).toMatchObject({ attempt: 0, lastError: "embedding_route_unavailable" });
+      expect(jobApi.jobs[0]).toMatchObject({
+        attempt: 0,
+        lastError: reason === "budget_refused" ? "embedding_budget_refused" : "embedding_route_unavailable",
+      });
     },
   );
+
+  it("a document over the budget never fails, and is indexed once the limit is raised (#819)", async () => {
+    const jobApi = new FakeIndexJobApi([queuedIndex({ attempt: 1 })]);
+    let now = 1_000_000;
+    jobApi.clock = () => now;
+    let raised = false;
+    const pull = () =>
+      runIndexWorkerPull(
+        createIndexWorkerDeps({
+          jobApi,
+          credential: () => WORKER_TOKEN,
+          chunker: chunkerReturning([ONE_CHUNK]),
+          embed: {
+            embed: async () =>
+              raised
+                ? { outcome: "lexical_only", reason: "index_not_active" }
+                : { outcome: "route_unavailable", reason: "budget_refused", booked: false },
+          },
+        }),
+      );
+    for (let tries = 0; tries < MAX_ATTEMPTS * 2; tries += 1) {
+      expect((await pull()).map((o) => o.action)).toEqual(["released", "no_work"]);
+      expect(jobApi.jobs[0]).toMatchObject({ status: "held", attempt: 1, expiresAt: now + HOUR_MS });
+      now += HOUR_MS;
+    }
+    raised = true;
+    expect((await pull()).map((o) => o.action)).toEqual(["completed", "no_work"]);
+  });
 
   it.each<[EmbedUnavailableReason, boolean]>([
     ["switched_off", true],
@@ -864,11 +900,14 @@ describe("workers/index-pull.ts — index-stage consumer (T-113)", () => {
         }
         return args.attemptId;
       };
-      const { jobs, badCalls, healthyDoneAt } = await runTicks(1, unprocessable, 1, ledger);
+      const { jobs, badCalls, healthyDoneAt } = await runTicks(1, unprocessable, 1, ledger, {
+        ticks: 60 * (MAX_ATTEMPTS + 2),
+      });
       expect(healthyDoneAt).toBe(1);
-      expect(refused.mock.calls.length).toBeGreaterThan(MAX_ATTEMPTS);
+      // Asked once an hour (#819), and more often than the attempts would allow.
+      expect(refused).toHaveBeenCalledTimes(MAX_ATTEMPTS + 2);
       expect(badCalls).not.toHaveBeenCalled();
-      expect(jobs[0]).toMatchObject({ attempt: 1, lastError: "embedding_route_unavailable" });
+      expect(jobs[0]).toMatchObject({ attempt: 1, lastError: "embedding_budget_refused" });
       expect(jobs[0]?.status).not.toBe("failed");
     });
 

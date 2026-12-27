@@ -51,10 +51,10 @@ describe("ExtractionWorker.scheduled (#170 cron)", () => {
       return JSON.parse(String(args[0])) as unknown;
     });
     expect(lines).toEqual([
-      { kind: "scheduled_skip", reason: "job_db_unbound" },
-      { kind: "scheduled_skip", reason: "job_db_unbound" },
-      { kind: "scheduled_skip", reason: "index_embed_unwired" },
-      { kind: "scheduled_skip", reason: "job_db_unbound" },
+      { stage: "outbox", kind: "scheduled_skip", reason: "job_db_unbound" },
+      { stage: "extract", kind: "scheduled_skip", reason: "job_db_unbound" },
+      { stage: "index", kind: "scheduled_skip", reason: "index_embed_unwired" },
+      { stage: "publish", kind: "scheduled_skip", reason: "job_db_unbound" },
     ]);
   });
 
@@ -67,8 +67,9 @@ describe("ExtractionWorker.scheduled (#170 cron)", () => {
     await new ExtractionWorker(CTX, env).scheduled();
 
     const text = written.mock.calls.map((args) => String(args[0])).join("\n");
-    expect(text).toContain('{"kind":"scheduled_skip","reason":"worker_token_missing"}');
-    expect(text).toContain('{"kind":"credential_unavailable"}');
+    expect(text).toContain('{"stage":"outbox","kind":"scheduled_skip","reason":"worker_token_missing"}');
+    expect(text).toContain('{"stage":"extract","kind":"credential_unavailable"}');
+    expect(text).toContain('{"stage":"publish","kind":"scheduled_skip","reason":"worker_token_missing"}');
     expect(text).not.toMatch(/inner-host|postgres:\/\//);
   });
 });
