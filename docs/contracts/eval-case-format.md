@@ -196,7 +196,8 @@ Owner decision on [#674](https://github.com/TerraOI/TerraOI/issues/674), 2026-12
 - **Who and when.** The reviewer who edited a case may approve it as a separate decision; the original author may
   not. An approved case can be edited. It can be rejected or approved again only when its approval no longer
   counts. A case whose source was revoked can only be rejected.
-- **The review page does not offer this yet.** It still calls the functions without a revision, which cannot edit.
+- **On the page.** The case page links to `/evals/<case id>/edit`. Every decision there sends the revision that the page
+  showed.
 
 ## 6. Blanks: decisions this layout does not make
 

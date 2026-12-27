@@ -99,6 +99,16 @@ describe("CaseEdit (#674)", () => {
     });
   });
 
+  it("sets the refusal itself when no service is expected", async () => {
+    show();
+    fireEvent.change(screen.getByLabelText("Expected answer status"), { target: { value: "unavailable" } });
+    expect(screen.queryByLabelText("Expected refusal")).toBeNull();
+    answer({ ok: true });
+    save();
+    await screen.findByRole("heading", { name: "Edit saved" });
+    expect(sent().edits).toEqual({ expectedAnswerStatus: "unavailable", expectedRefusalKey: "unavailable", citationRequired: false });
+  });
+
   it("takes the refusal away and requires a citation again when an answer is expected", async () => {
     show({ expectedStatus: "unavailable", refusalKey: "unavailable", citationRequired: false });
     fireEvent.change(screen.getByLabelText("Expected answer status"), { target: { value: "partial" } });

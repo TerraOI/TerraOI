@@ -8,6 +8,7 @@ import { CaseType, ExpectedAnswerStatus } from "@/contracts/eval-case";
 
 import adminStyles from "../admin/admin.module.css";
 import formStyles from "../forms/forms.module.css";
+import styles from "./case-edit.module.css";
 import { citationIsAChoice, citationOf, editProblem, editsOf, type CaseDraft, type CaseEditItem } from "./case-edits";
 import { MAX_ENTRY_CHARS, MAX_QUESTION_CHARS } from "./edit-limits";
 
@@ -154,7 +155,7 @@ export function CaseEdit({ item, csrfToken }: { item: CaseEditItem; csrfToken: s
             texts={draft.forbiddenClaims}
             onChange={(forbiddenClaims) => change({ forbiddenClaims })}
           />
-          <fieldset className={formStyles.field}>
+          <fieldset className={styles.group}>
             <legend className={formStyles.label}>Expected claim types</legend>
             {ClaimType.options.map((type, index) => (
               <label key={type} className={formStyles.checkboxRow}>
@@ -289,7 +290,7 @@ function Entries({
   }, [focus, id]);
 
   return (
-    <fieldset className={formStyles.field}>
+    <fieldset className={styles.group}>
       <legend className={formStyles.label}>{legend}</legend>
       {texts.map((text, index) => (
         <div key={index} className={formStyles.field}>
@@ -299,7 +300,6 @@ function Entries({
           <textarea
             id={`${id}-${index}`}
             className={formStyles.textarea}
-            rows={2}
             value={text}
             maxLength={MAX_ENTRY_CHARS}
             onChange={(event) => onChange(texts.map((other, i) => (i === index ? event.target.value : other)))}
