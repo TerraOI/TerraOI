@@ -240,6 +240,8 @@ select throws_ok($$delete from toi_control.erasures$$, '23514', null, '29 the re
 select throws_ok($$delete from public.run_audit_commits where organisation_id = '11111111-1111-4111-8111-111111111111'$$, '23514', null, '30 nor the run audit');
 
 -- ---------------------------------------------------------------- 31-36 the files, and repeated calls
+-- Supabase refuses a direct delete here. The setting ends with this transaction; the owner uses the dashboard.
+set local storage.allow_delete_query = 'true';
 delete from storage.objects where name = 'knowledge/11111111-1111-4111-8111-111111111111/uploads/1/object';
 select is(pg_temp.erase(), 'deleting knowledge/11111111-1111-4111-8111-111111111111/uploads/never-registered/object', '31 the next call answers with what is left');
 select is((select count(*)::integer from toi_control.erasures), 1, '32 and adds no record');
