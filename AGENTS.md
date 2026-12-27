@@ -43,7 +43,7 @@ The work is split into two lanes, and every task packet names its lane (`Lane:`)
 | **Lane 2: Knowledge & intelligence** | `src/app/api/jobs/`, `src/app/api/knowledge/` (FAQ-0005), `src/platform/{knowledge,retrieval,agents,gateway,evals,budgets,audit}/`, `workers/`, `localbox/`, `evals/` |
 | **Shared** (both; changes coordinated) | `src/contracts/`, `supabase/`, `docs/`, `scripts/`, `brand/` (read [brand/README.md](brand/README.md) first), root config |
 
-**Protected paths** are the paths listed in [`.github/CODEOWNERS`](.github/CODEOWNERS), and only those; this file does not repeat the list. A PR that touches one merges only with an `APPROVED` review from the supervisor on its final head commit. When the supervisor wrote the PR, its authorship is the supervisor side and the required approval is a builder's, on the final head commit ([#302](https://github.com/TerraOI/TerraOI/issues/302), [COORDINATION.md §5](docs/COORDINATION.md)). This is enforced by the provenance guard (`main-guard`), which reads CODEOWNERS; CODEOWNERS review itself becomes binding only once branch protection is available (#63).
+**Protected paths** are the paths listed in [`.github/CODEOWNERS`](.github/CODEOWNERS), and only those; this file does not repeat the list. A PR that touches one merges only with an `APPROVED` review from the supervisor on its final head commit. When the supervisor wrote the PR, its authorship is the supervisor side and the required approval is a builder's, on the final head commit ([#302](https://github.com/TerraOI/TerraOI/issues/302), [COORDINATION.md §5](docs/COORDINATION.md)). The `protect-main` ruleset asks for this before a merge. The provenance guard (`main-guard`) reads CODEOWNERS too and checks it again after the merge.
 
 ## 4. Non-negotiables (security and data)
 
@@ -77,7 +77,7 @@ Breaking any of these is a blocking review finding, whatever the tests say.
 
 - Editing a migration that is already on `main`. Write a new migration.
 - Disabling, skipping, deleting or weakening tests or lint rules to get green.
-- `git commit --no-verify`, force-pushing `main`, or pushing directly to `main`. Until branch protection is available, `main-guard` detects these, opens a `policy-violation` issue, and staging deploys stay blocked until it is resolved. A PR counts as reviewed only with an approval from someone other than its author on its **final** commit; push after approval and you need a fresh approval.
+- `git commit --no-verify`, force-pushing `main`, or pushing directly to `main`. The `protect-main` ruleset refuses these. `main-guard` detects what gets past it, opens a `policy-violation` issue, and staging deploys stay blocked until it is resolved. A PR counts as reviewed only with an approval on its **final** commit from the supervisor or a builder who neither opened it nor pushed a commit to it; push after approval and you need a fresh approval. So **never push to the other account's PR**, and do not press "Update branch" on it: comment instead ([#654](https://github.com/TerraOI/TerraOI/issues/654)).
 - Touching production resources or using production credentials from a development machine.
 - Adding a dependency without listing it, and the reason, in the PR.
 - Changing anything in `src/contracts/` without an ADR in `docs/decisions/`.
