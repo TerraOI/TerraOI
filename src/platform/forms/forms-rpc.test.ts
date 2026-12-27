@@ -86,7 +86,7 @@ describe("forms RPC client (unit)", () => {
     const badSub = await client.submitDraft({
       context: CTX_1,
       accessToken: "user-token-1",
-      submissionId: "not-a-uuid",
+      draft: { submissionId: "not-a-uuid", revision: 1 },
     });
     expect(badSub.ok).toBe(false);
     if (!badSub.ok) expect(badSub.kind).toBe("validation");
@@ -134,7 +134,7 @@ describe("forms RPC client (unit)", () => {
     const denied = await client42501.submitDraft({
       context: CTX_1,
       accessToken: "user-token-1",
-      submissionId: SUBMISSION_ID,
+      draft: { submissionId: SUBMISSION_ID, revision: 1 },
     });
     expect(denied.ok).toBe(false);
     if (!denied.ok) {
@@ -162,7 +162,7 @@ describe("forms RPC client (unit)", () => {
     const replayed = await client22023.submitDraft({
       context: CTX_1,
       accessToken: "user-token-1",
-      submissionId: SUBMISSION_ID,
+      draft: { submissionId: SUBMISSION_ID, revision: 1 },
     });
     expect(replayed.ok).toBe(false);
     if (!replayed.ok) {
@@ -250,7 +250,7 @@ describe("forms RPC client (unit)", () => {
     });
   });
 
-  it("preserves draftSubmissionId when saveAndSubmit saves the draft but submit_form_v1 refuses permission", async () => {
+  it("preserves draftSubmissionId when saveAndSubmit saves the draft but submit_form_v2 refuses permission", async () => {
     let calls = 0;
     const client = createFormsRpcClient({
       postgrestBaseUrl: "https://example.supabase.co/rest/v1",
@@ -275,8 +275,79 @@ describe("forms RPC client (unit)", () => {
     expect(outcome.ok).toBe(false);
     if (!outcome.ok) {
       expect(outcome.kind).toBe("tenancy");
-      expect(outcome.draftSubmissionId).toBe(SUBMISSION_ID);
+      expect(outcome.draft).toEqual({ submissionId: SUBMISSION_ID, revision: 1 });
     }
+  });
+
+  describe("saving over a draft (#677)", () => {
+    const SAVE = { context: CTX_1, accessToken: "user-token-1", template: uavTemplate, templateVersion: "v1", values: VALID_UAV_VALUES };
+    const DRAFT = { submissionId: SUBMISSION_ID, revision: 4 };
+
+    function clientAnswering(answers: Record<string, () => Response>) {
+      const calls: Array<[string, unknown]> = [];
+      const client = createFormsRpcClient({
+        postgrestBaseUrl: "https://example.supabase.co/rest/v1",
+        publishableKey: PUBLISHABLE_KEY,
+        fetchImpl: async (url, init) => {
+          const rpc = url.slice(url.lastIndexOf("/") + 1);
+          calls.push([rpc, JSON.parse(String(init?.body))]);
+          return answers[rpc]?.() ?? new Response("{}", { status: 500 });
+        },
+      });
+      return { client, calls };
+    }
+    const stale = () =>
+      new Response(JSON.stringify({ code: "22023", details: "stale_draft", message: "this draft was changed somewhere else" }), { status: 400 });
+    const UPDATE_BODY = { p_organisation_id: COMPANY1_ORG, p_submission_id: SUBMISSION_ID, p_revision: 4, p_values: VALID_UAV_VALUES };
+
+    it("updates the named row at its revision, and submits the revision that the save returned", async () => {
+      const { client, calls } = clientAnswering({
+        update_form_draft_v1: () => new Response("5"),
+        submit_form_v2: () => new Response(JSON.stringify(SUBMISSION_ID)),
+      });
+      expect(await client.saveDraft({ ...SAVE, draft: DRAFT })).toEqual({ ok: true, submissionId: SUBMISSION_ID, revision: 5 });
+      expect(await client.saveAndSubmit({ ...SAVE, draft: DRAFT })).toEqual({ ok: true, submissionId: SUBMISSION_ID });
+      expect(calls).toEqual([
+        ["update_form_draft_v1", UPDATE_BODY],
+        ["update_form_draft_v1", UPDATE_BODY],
+        ["submit_form_v2", { p_organisation_id: COMPANY1_ORG, p_submission_id: SUBMISSION_ID, p_revision: 5 }],
+      ]);
+    });
+
+    it("says that the draft changed somewhere else, on save and on submit, and submits nothing after a refused save", async () => {
+      const refusal = {
+        ok: false,
+        kind: "draft_changed",
+        message: "This draft was changed somewhere else. Open it again to see the latest version.",
+      };
+      const { client, calls } = clientAnswering({ update_form_draft_v1: stale, submit_form_v2: stale });
+      expect(await client.saveDraft({ ...SAVE, draft: DRAFT })).toEqual(refusal);
+      expect(await client.submitDraft({ context: CTX_1, accessToken: "user-token-1", draft: DRAFT })).toEqual(refusal);
+      calls.length = 0;
+      expect(await client.saveAndSubmit({ ...SAVE, draft: DRAFT })).toEqual(refusal);
+      expect(calls.map(([rpc]) => rpc)).toEqual(["update_form_draft_v1"]);
+    });
+
+    it("returns the saved draft's new revision when only the submit fails", async () => {
+      const { client } = clientAnswering({
+        update_form_draft_v1: () => new Response("5"),
+        submit_form_v2: () => new Response(JSON.stringify({ code: "42501", message: "not permitted" }), { status: 403 }),
+      });
+      expect(await client.saveAndSubmit({ ...SAVE, draft: DRAFT })).toMatchObject({
+        ok: false,
+        kind: "tenancy",
+        draft: { submissionId: SUBMISSION_ID, revision: 5 },
+      });
+    });
+
+    it("refuses a malformed draft id locally and an unreadable revision as backend_failure", async () => {
+      const { client, calls } = clientAnswering({ update_form_draft_v1: () => new Response("null") });
+      const malformed = await client.saveDraft({ ...SAVE, draft: { submissionId: "nope", revision: 1 } });
+      expect(malformed.ok === false && malformed.kind).toBe("validation");
+      expect(calls).toEqual([]);
+      const unreadable = await client.saveDraft({ ...SAVE, draft: DRAFT });
+      expect(unreadable.ok === false && unreadable.kind).toBe("backend_failure");
+    });
   });
 });
 
@@ -285,6 +356,7 @@ describe("forms RPC client: draft and submitted-value reads (#220 N1, N2)", () =
     id: SUBMISSION_ID,
     template_id: uavRow.id,
     template_version: "v1",
+    revision: 3,
     values_json: VALID_UAV_VALUES,
     supersedes_submission_id: null,
     created_at: "2026-12-04T09:00:00+00:00",
@@ -305,7 +377,7 @@ describe("forms RPC client: draft and submitted-value reads (#220 N1, N2)", () =
     return { calls, fetchImpl };
   }
 
-  it("lists the caller's drafts through list_form_drafts_v1 with the tenant from TenantContext", async () => {
+  it("lists the caller's drafts through list_form_drafts_v2 with the tenant from TenantContext", async () => {
     const { calls, fetchImpl } = recordingFetch(() => new Response(JSON.stringify([DRAFT_ROW]), { status: 200 }));
     const client = createFormsRpcClient({
       postgrestBaseUrl: "https://example.supabase.co/rest/v1",
@@ -323,6 +395,7 @@ describe("forms RPC client: draft and submitted-value reads (#220 N1, N2)", () =
           id: SUBMISSION_ID,
           templateId: uavRow.id,
           templateVersion: "v1",
+          revision: 3,
           values: VALID_UAV_VALUES,
           supersedesSubmissionId: null,
           updatedAt: "2026-12-04T09:30:00.000Z",
@@ -330,7 +403,7 @@ describe("forms RPC client: draft and submitted-value reads (#220 N1, N2)", () =
       ],
     });
     expect(one.ok).toBe(true);
-    expect(calls.map((c) => c.path)).toEqual(["/rpc/list_form_drafts_v1", "/rpc/list_form_drafts_v1"]);
+    expect(calls.map((c) => c.path)).toEqual(["/rpc/list_form_drafts_v2", "/rpc/list_form_drafts_v2"]);
     expect(calls[0]?.auth).toBe("Bearer token-company1");
     expect(calls[0]?.body).toEqual({ p_organisation_id: COMPANY1_ORG, p_template_id: null });
     expect(calls[1]?.body).toEqual({ p_organisation_id: COMPANY1_ORG, p_template_id: uavRow.id });
@@ -469,7 +542,7 @@ describe("forms RPC client (loopback HTTP harness, COORDINATION §6a)", () => {
         res.end(JSON.stringify(SUBMISSION_ID));
         return;
       }
-      if (req.url === "/rpc/submit_form_v1") {
+      if (req.url === "/rpc/submit_form_v2") {
         res.statusCode = 200;
         res.end(JSON.stringify(body.p_submission_id));
         return;
@@ -556,13 +629,13 @@ describe("forms RPC client (loopback HTTP harness, COORDINATION §6a)", () => {
       }),
     ]);
 
-    expect(first).toEqual({ ok: true, submissionId: SUBMISSION_ID });
-    expect(second).toEqual({ ok: true, submissionId: SUBMISSION_ID });
+    expect(first).toEqual({ ok: true, submissionId: SUBMISSION_ID, revision: 1 });
+    expect(second).toEqual({ ok: true, submissionId: SUBMISSION_ID, revision: 1 });
 
     const submitted = await client.submitDraft({
       context: CTX_1,
       accessToken: "token-company1",
-      submissionId: SUBMISSION_ID,
+      draft: { submissionId: SUBMISSION_ID, revision: 1 },
     });
     expect(submitted).toEqual({ ok: true, submissionId: SUBMISSION_ID });
 
@@ -584,11 +657,12 @@ describe("forms RPC client (loopback HTTP harness, COORDINATION §6a)", () => {
       p_supersedes_submission_id: null,
     });
 
-    const c1Submit = seen.find((r) => r.path === "/rpc/submit_form_v1");
+    const c1Submit = seen.find((r) => r.path === "/rpc/submit_form_v2");
     expect(c1Submit?.auth).toBe("Bearer token-company1");
     expect(c1Submit?.body).toEqual({
       p_organisation_id: COMPANY1_ORG,
       p_submission_id: SUBMISSION_ID,
+      p_revision: 1,
     });
 
     // apikey equals the configured publishable key, and no header or body carries a

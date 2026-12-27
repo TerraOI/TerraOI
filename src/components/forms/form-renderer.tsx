@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 
 import type { FormTemplate } from "@/contracts/form-template";
+import type { DraftRef } from "@/platform/forms/forms-rpc";
 import {
   dataClassLabel,
   parseFormSubmissionEntries,
@@ -21,7 +22,10 @@ interface ActionResponse {
   ok: boolean;
   state?: "draft" | "submitted";
   submissionId?: string;
-  draftSubmissionId?: string;
+  /** With a saved draft. */
+  revision?: number;
+  /** With a submit that failed after its draft was saved. */
+  draft?: DraftRef;
   code?: string;
   message?: string;
   fieldErrors?: Record<string, string>;
@@ -38,7 +42,7 @@ export function FormRenderer({
   csrfToken,
   supersedesSubmissionId,
   initialValues,
-  draftSubmissionId: reopenedDraftId,
+  draft: reopenedDraft,
 }: {
   template: FormTemplate;
   fields: readonly FormFieldSpec[];
@@ -46,8 +50,8 @@ export function FormRenderer({
   supersedesSubmissionId?: string;
   /** Prefill from a reopened draft or the submission being corrected (#220 N1, N2). */
   initialValues?: FormValues;
-  /** A reopened draft (#220 N1): submitting unchanged values captures this draft. */
-  draftSubmissionId?: string;
+  /** A reopened draft (#220 N1): saving and submitting use this draft. */
+  draft?: DraftRef;
 }) {
   const [rawValues, setRawValues] = useState<Record<string, string | boolean>>(() =>
     toRawFormInputs(fields, initialValues),
@@ -57,7 +61,10 @@ export function FormRenderer({
   // name may hold a space, which splits `aria-describedby`, and `a` + "-help" is the field `a-help`.
   const idBase = useId();
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
-  const [draftSubmissionId, setDraftSubmissionId] = useState<string | null>(reopenedDraftId ?? null);
+  // The stored draft behind this form. An edit keeps it: the next save or submit writes over it (#677).
+  const [draft, setDraft] = useState<DraftRef | null>(reopenedDraft ?? null);
+  /** Whether the stored draft holds what is on screen, so that the page may say "Draft saved". */
+  const [draftIsCurrent, setDraftIsCurrent] = useState(reopenedDraft !== undefined);
   const [submittedId, setSubmittedId] = useState<string | null>(null);
   const [pending, setPending] = useState<"draft" | "submit" | null>(null);
   // Counts edits. The fields stay editable while a request is in flight, so a response compares
@@ -84,8 +91,7 @@ export function FormRenderer({
       delete copy[name];
       return copy;
     });
-    // Submissions are append-only in M1; editing values invalidates any unsaved draft reference.
-    if (draftSubmissionId !== null) setDraftSubmissionId(null);
+    setDraftIsCurrent(false);
   }
 
   async function runAction(action: "draft" | "submit") {
@@ -100,10 +106,11 @@ export function FormRenderer({
 
     holdFocus();
     setPending(action);
-    // A submit that names a draft captures the stored draft and ignores the posted values, so a
-    // draft id is adopted only while the values it was saved from are still the ones on screen.
     const editsAtSend = edits.current;
-    const valuesUnchanged = () => edits.current === editsAtSend;
+    const adopt = (stored: DraftRef) => {
+      setDraft(stored);
+      setDraftIsCurrent(edits.current === editsAtSend);
+    };
     try {
       const payload: Record<string, unknown> = {
         action,
@@ -111,7 +118,7 @@ export function FormRenderer({
         templateId: template.id,
         templateVersion: template.version,
         values: checked.values,
-        ...(action === "submit" && draftSubmissionId !== null ? { submissionId: draftSubmissionId } : {}),
+        ...(draft === null ? {} : { draft }),
         ...(supersedesSubmissionId !== undefined ? { supersedesSubmissionId } : {}),
       };
 
@@ -132,15 +139,13 @@ export function FormRenderer({
       if (!response.ok || !body.ok) {
         setErrorMessage(body.message ?? "Could not save this form. Please try again.");
         setFieldErrors(body.fieldErrors ?? {});
-        if (typeof body.draftSubmissionId === "string" && valuesUnchanged()) {
-          setDraftSubmissionId(body.draftSubmissionId);
-        }
+        if (body.draft !== undefined) adopt(body.draft);
         return;
       }
 
       setFieldErrors({});
-      if (body.state === "draft" && typeof body.submissionId === "string") {
-        if (valuesUnchanged()) setDraftSubmissionId(body.submissionId);
+      if (body.state === "draft" && typeof body.submissionId === "string" && typeof body.revision === "number") {
+        adopt({ submissionId: body.submissionId, revision: body.revision });
       } else if (body.state === "submitted" && typeof body.submissionId === "string") {
         setSubmittedId(body.submissionId);
       }
@@ -213,9 +218,9 @@ export function FormRenderer({
       ) : null}
 
       <LiveStatus>
-        {draftSubmissionId !== null ? (
+        {draft !== null && draftIsCurrent ? (
           <p className={styles.statusBanner}>
-            Draft saved (ID <code>{draftSubmissionId}</code>). It is private to you until you submit.
+            Draft saved (ID <code>{draft.submissionId}</code>). It is private to you until you submit.
           </p>
         ) : null}
       </LiveStatus>
