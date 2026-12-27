@@ -278,6 +278,9 @@ select is_empty($$
            ('public.list_knowledge_review_queue_v1(uuid)'::regprocedure),
            -- #643 (`20261225210000_review_earlier_copy.sql`): v1 plus the earlier identical file. 151.
            ('public.list_knowledge_review_queue_v2(uuid)'::regprocedure),
+           -- #971 (`20261226040000_review_missing_text.sql`): v2 plus whether text or content is missing. Its two
+           -- helpers are granted to nobody. 173.
+           ('public.list_knowledge_review_queue_v3(uuid)'::regprocedure),
            -- #848 (`20261223180000_knowledge_review_text.sql`, ADR-0022): the full extracted text of a waiting
            -- version for its reviewer. SECURITY DEFINER, `p_organisation_id` first; 124.
            ('public.read_knowledge_review_text_v1(uuid, uuid, integer)'::regprocedure),
@@ -326,6 +329,10 @@ select is_empty($$
            -- T-302 / #673 (`20261224130000_approved_note_class.sql`): whether the caller can read every
            -- cited version. SECURITY INVOKER; the reviewer policy on knowledge_submissions calls it. 138.
            ('public.cited_sources_are_readable(uuid[])'::regprocedure),
+           -- T-302b / #983 (`20261226081000_review_queue_reads.sql`): the open notes the caller may review, which
+           -- the reviewer policy calls once per query, and their authors' display names. 174.
+           ('public.reviewable_submission_ids()'::regprocedure),
+           ('public.submission_author_names()'::regprocedure),
            -- T-302 (`20261203216000_submission_audience_containment.sql`): FAQ-0018 audience read for
            -- the save form. SECURITY INVOKER, `p_organisation_id` first, scope set inside.
            -- `20261203219000_submission_derived_citations.sql` (FAQ-0025) replaced it with this

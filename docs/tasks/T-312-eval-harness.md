@@ -33,9 +33,11 @@ These supersede anything below that disagrees.
 ## Supervisor rulings to apply (2026-12-24)
 [#548 ruling](https://github.com/TerraOI/TerraOI/issues/548#issuecomment-8039333787). These supersede anything below that disagrees.
 - **§14.1 scores come only from chat's own search, compose and verify code**, run as a signed-in eval user. The single-call asker stays as a model smoke test, and a smoke-test run can never pass the publication gate. The issue has the scoring rules and the tests to write first.
-- **Part 1:** the shared function is `src/platform/chat/answer-pipeline.ts`; `src/platform/evals/ask-case-pipeline.ts` asks one case through it. Nothing calls that asker yet.
+- **Part 1:** the shared function is `src/platform/chat/answer-pipeline.ts`; `src/platform/evals/ask-case-pipeline.ts` asks one case through it.
+- **Part 2, scoring:** `runExpertEvalAndPersist` takes a `pipeline` and records the run. An answerable case is correct only when its answer cites a passage bound to it (ADR-0018). A result stores the rank of each bound passage and whether one was cited, never a passage id, and signed-in readers cannot read the ranks. The gate averages Recall@10 from them and refuses a smoke-test run. The nightly still uses neither asker.
+- **Corpus changes:** a run is discarded when a later case names other index generations. Chat searches by words only (T-117 D-10), and such a search names none, so today this notices nothing.
 - **Part 2, a release that is not published yet** ([ruling of 2026-12-25](https://github.com/TerraOI/TerraOI/issues/548), point 1), built in `20261226100000_eval_release_read.sql`, pgTAP `179`. The eval user opens one named `registered` release with their own token, which needs `evals.review` at `write`, and gets a one-time ticket. `src/platform/evals/eval-release.ts` exchanges the ticket for the release over CONFIG_DB. The user never receives the prompt or the model chains. The run uses the collections of the tenant's row for that version, or else of the version it runs now. Chat's read is unchanged and serves published releases only.
-- **Still to build:** Recall@10 and correct-answer scoring; which asker produced a run; the gate refusing a smoke-test run; the lead's marks.
+- **Still to build:** the lead's marks; before the first publication, a check that notices document changes during a run, also with word-only search ([ruling of 2026-12-26](https://github.com/TerraOI/TerraOI/issues/548)).
 
 ## Supervisor rulings to apply (2026-12-25)
 [#963 ruling](https://github.com/TerraOI/TerraOI/issues/963). These supersede anything above or below that disagrees.
@@ -46,7 +48,8 @@ These supersede anything below that disagrees.
 - **The PR that wires the live asker** replaces `exportApproved` in `scripts/eval-nightly.mjs` with a real
   export. Its account must belong to every project that the cases cite, because the export leaves out,
   without a warning, the cases that the account may not read (ADR-0016).
-- **Open:** no exported case can pass the `EvalCase` schema today. See "Needs a contract" in the
+- **Settled** ([#999 ruling](https://github.com/TerraOI/TerraOI/issues/999), 2026-12-26): `expectedFixtures` may be empty, so an exported case can pass
+  the `EvalCase` schema. The cases for real documents still have to be written. See "Needs a contract" in the
   [case format](../contracts/eval-case-format.md#needs-a-contract).
 
 ## Goal
@@ -132,6 +135,9 @@ A box left open is not yet proven in full.
       citations of the verified answer; it writes no conversation, message or chat run; a source the eval user
       cannot read is never retrieved or cited; attempts go to the eval sink only, and each is reserved —
       `E/ask-case-pipeline.test.ts`
+- [x] positive and negative (#548 part 2, scoring): a right status with a wrong citation scores 0; a passage at rank 11
+      does not count; a run whose corpus changes is discarded; the gate refuses a smoke-test run and a run without the
+      lead's marks — `E/score.test.ts`, `E/run.test.ts`, `E/ask-case-pipeline.test.ts`, pgTAP 178
 - [ ] positive (#474): once the live asker is wired, the nightly calls `runExpertEvalAndPersist` for each expert
       and its summary reports `measured` with the §14.1 table, or `failed` on a harness or infrastructure error
 
