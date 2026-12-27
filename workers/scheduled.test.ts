@@ -155,7 +155,7 @@ describe("runScheduledCloudPull (#170 cron)", () => {
       { extractor: null, log },
     );
     expect(result).toEqual({ skipped: "extractor_unwired" });
-    expect(log).toHaveBeenCalledWith({ kind: "scheduled_skip", reason: "extractor_unwired" });
+    expect(log).toHaveBeenCalledWith({ stage: "extract", kind: "scheduled_skip", reason: "extractor_unwired" });
   });
 
   it("skips when JOB_DB is unbound", async () => {
@@ -279,7 +279,7 @@ describe("runScheduledCloudPull runs the pull when wired (T-211, #230 N1)", () =
     );
 
     expect(result).toEqual({ skipped: "job_db_unbound" });
-    expect(log).toHaveBeenCalledWith({ kind: "scheduled_skip", reason: "job_db_unbound" });
+    expect(log).toHaveBeenCalledWith({ stage: "extract", kind: "scheduled_skip", reason: "job_db_unbound" });
   });
 });
 
@@ -291,7 +291,7 @@ describe("runScheduledIndexPull (T-113 index consumer)", () => {
       { indexEmbed: null, log },
     );
     expect(result).toEqual({ skipped: "index_embed_unwired" });
-    expect(log).toHaveBeenCalledWith({ kind: "scheduled_skip", reason: "index_embed_unwired" });
+    expect(log).toHaveBeenCalledWith({ stage: "index", kind: "scheduled_skip", reason: "index_embed_unwired" });
   });
 
   it("leases nothing while the embedding provider is switched off, so the jobs stay queued", async () => {
@@ -301,7 +301,7 @@ describe("runScheduledIndexPull (T-113 index consumer)", () => {
       { indexEmbed: { ...idleEmbed, routeOpen: async () => false }, log },
     );
     expect(result).toEqual({ skipped: "index_embed_route_closed" });
-    expect(log).toHaveBeenCalledWith({ kind: "scheduled_skip", reason: "index_embed_route_closed" });
+    expect(log).toHaveBeenCalledWith({ stage: "index", kind: "scheduled_skip", reason: "index_embed_route_closed" });
     expect(createIndexJobApi).not.toHaveBeenCalled();
   });
 
@@ -333,7 +333,7 @@ describe("runScheduledPublishPull (T-113 publish consumer)", () => {
     const log = vi.fn();
     const result = await runScheduledPublishPull({ TOI_WORKER_TOKEN: "tok" }, { log });
     expect(result).toEqual({ skipped: "job_db_unbound" });
-    expect(log).toHaveBeenCalledWith({ kind: "scheduled_skip", reason: "job_db_unbound" });
+    expect(log).toHaveBeenCalledWith({ stage: "publish", kind: "scheduled_skip", reason: "job_db_unbound" });
   });
 
   it("skips when the worker token is missing", async () => {
@@ -362,7 +362,7 @@ describe("runScheduledTick (#99 outbox + #170 pull + T-113 index/publish)", () =
     expect(result.indexPull).toEqual({ skipped: "index_embed_unwired" });
     expect(result.publishPull).toEqual({ skipped: "publish_unwired" });
     expect(log).toHaveBeenCalledWith({
-      kind: "outbox_dispatch",
+      stage: "outbox", kind: "outbox_dispatch",
       result: { processed: 2, enqueued: 1, skipped: 1 },
     });
   });
@@ -441,7 +441,7 @@ describe("runScheduledTick isolates each pull", () => {
     expect(result.publishPull).toEqual([{ action: "no_work" }]);
     expect(indexApi.lease).toHaveBeenCalledTimes(1);
     expect(publishApi.lease).toHaveBeenCalledTimes(1);
-    expect(log).toHaveBeenCalledWith({ kind: "scheduled_skip", reason: "extract_pull_failed" });
+    expect(log).toHaveBeenCalledWith({ stage: "extract", kind: "scheduled_skip", reason: "extract_pull_failed" });
     // A fixed marker only: the error's text can carry connection detail.
     expect(JSON.stringify(result) + JSON.stringify(log.mock.calls)).not.toMatch(/inner-host|postgres:\/\//);
   });
@@ -463,7 +463,7 @@ describe("runScheduledTick isolates each pull", () => {
     expect(result.indexPull).toEqual({ skipped: "index_pull_failed" });
     expect(result.publishPull).toEqual([{ action: "no_work" }]);
     expect(publishApi.lease).toHaveBeenCalledTimes(1);
-    expect(log).toHaveBeenCalledWith({ kind: "scheduled_skip", reason: "index_pull_failed" });
+    expect(log).toHaveBeenCalledWith({ stage: "index", kind: "scheduled_skip", reason: "index_pull_failed" });
   });
 
   it("publish pull throws: the tick still resolves with the earlier results", async () => {
@@ -481,7 +481,7 @@ describe("runScheduledTick isolates each pull", () => {
 
     expect(result.outbox).toEqual({ processed: 0, enqueued: 0, skipped: 0 });
     expect(result.publishPull).toEqual({ skipped: "publish_pull_failed" });
-    expect(log).toHaveBeenCalledWith({ kind: "scheduled_skip", reason: "publish_pull_failed" });
+    expect(log).toHaveBeenCalledWith({ stage: "publish", kind: "scheduled_skip", reason: "publish_pull_failed" });
     expect(JSON.stringify(result) + JSON.stringify(log.mock.calls)).not.toMatch(/inner-host|postgres:\/\//);
   });
 });
@@ -541,9 +541,9 @@ describe("the pulls report through the tick's log", () => {
 
     expect(result).toEqual([{ action: "aborted", reason: "object_missing" }, { action: "no_work" }]);
     expect(eventsOf(log)).toEqual([
-      { kind: "leased", jobId: JOB_ID, attempt: 1, executor: "cloud_worker", dataClass: "internal" },
-      { kind: "object_ref_refused", jobId: JOB_ID },
-      { kind: "aborted", jobId: JOB_ID, reason: "object_missing" },
+      { stage: "extract", kind: "leased", jobId: JOB_ID, attempt: 1, executor: "cloud_worker", dataClass: "internal" },
+      { stage: "extract", kind: "object_ref_refused", jobId: JOB_ID },
+      { stage: "extract", kind: "aborted", jobId: JOB_ID, reason: "object_missing" },
     ]);
   });
 
@@ -563,9 +563,9 @@ describe("the pulls report through the tick's log", () => {
 
     expect(result).toEqual([{ action: "aborted", reason: "object_missing" }, { action: "no_work" }]);
     expect(eventsOf(log)).toEqual([
-      { kind: "leased", jobId: JOB_ID, attempt: 1, dataClass: "internal" },
-      { kind: "artifacts_refused", jobId: JOB_ID },
-      { kind: "aborted", jobId: JOB_ID, reason: "object_missing" },
+      { stage: "index", kind: "leased", jobId: JOB_ID, attempt: 1, dataClass: "internal" },
+      { stage: "index", kind: "artifacts_refused", jobId: JOB_ID },
+      { stage: "index", kind: "aborted", jobId: JOB_ID, reason: "object_missing" },
     ]);
   });
 
@@ -586,8 +586,8 @@ describe("the pulls report through the tick's log", () => {
 
     expect(result).toEqual([{ action: "held_for_review", sourceVersionId: VERSION_ID }, { action: "no_work" }]);
     expect(eventsOf(log)).toEqual([
-      { kind: "leased", jobId: JOB_ID, attempt: 1, dataClass: "internal" },
-      { kind: "held_for_review", jobId: JOB_ID, sourceVersionId: VERSION_ID },
+      { stage: "publish", kind: "leased", jobId: JOB_ID, attempt: 1, dataClass: "internal" },
+      { stage: "publish", kind: "held_for_review", jobId: JOB_ID, sourceVersionId: VERSION_ID },
     ]);
   });
 
@@ -604,12 +604,12 @@ describe("the pulls report through the tick's log", () => {
     });
 
     expect(eventsOf(log)).toEqual([
-      { kind: "outbox_dispatch", result: { processed: 1, enqueued: 1, skipped: 0 } },
-      { kind: "leased", jobId: JOB_ID, attempt: 1, executor: "cloud_worker", dataClass: "internal" },
-      { kind: "object_ref_refused", jobId: JOB_ID },
-      { kind: "aborted", jobId: JOB_ID, reason: "object_missing" },
-      { kind: "scheduled_skip", reason: "index_embed_unwired" },
-      { kind: "scheduled_skip", reason: "publish_unwired" },
+      { stage: "outbox", kind: "outbox_dispatch", result: { processed: 1, enqueued: 1, skipped: 0 } },
+      { stage: "extract", kind: "leased", jobId: JOB_ID, attempt: 1, executor: "cloud_worker", dataClass: "internal" },
+      { stage: "extract", kind: "object_ref_refused", jobId: JOB_ID },
+      { stage: "extract", kind: "aborted", jobId: JOB_ID, reason: "object_missing" },
+      { stage: "index", kind: "scheduled_skip", reason: "index_embed_unwired" },
+      { stage: "publish", kind: "scheduled_skip", reason: "publish_unwired" },
     ]);
   });
 
@@ -632,14 +632,14 @@ describe("the pulls report through the tick's log", () => {
     });
 
     expect(result.pull).toEqual({ skipped: "extract_pull_failed" });
-    expect(eventsOf(log).slice(1, 3)).toEqual([
-      { kind: "leased", jobId: JOB_ID, attempt: 1, executor: "cloud_worker", dataClass: "internal" },
-      { kind: "scheduled_skip", reason: "extract_pull_failed" },
+    expect(eventsOf(log).slice(0, 2)).toEqual([
+      { stage: "extract", kind: "leased", jobId: JOB_ID, attempt: 1, executor: "cloud_worker", dataClass: "internal" },
+      { stage: "extract", kind: "scheduled_skip", reason: "extract_pull_failed" },
     ]);
     expect(JSON.stringify(log.mock.calls)).not.toMatch(/inner-host|postgres:\/\//);
   });
 
-  it("a tick with all three queues empty logs the outbox line and nothing per stage", async () => {
+  it("a tick with every stage wired and nothing to do writes no line (#648)", async () => {
     const idle = async () => null;
     vi.mocked(createJobApi).mockReturnValueOnce(extractApi({ lease: vi.fn(idle) }));
     vi.mocked(createIndexJobApi).mockReturnValueOnce({
@@ -669,6 +669,39 @@ describe("the pulls report through the tick's log", () => {
     expect(result.pull).toEqual([{ action: "no_work" }]);
     expect(result.indexPull).toEqual([{ action: "no_work" }]);
     expect(result.publishPull).toEqual([{ action: "no_work" }]);
-    expect(eventsOf(log)).toEqual([{ kind: "outbox_dispatch", result: { processed: 0, enqueued: 0, skipped: 0 } }]);
+    expect(log).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { processed: 1, enqueued: 0, skipped: 0 },
+    { processed: 0, enqueued: 1, skipped: 0 },
+    { processed: 0, enqueued: 0, skipped: 1 },
+  ])("a dispatch with any count above zero writes one outbox line: %o", async (counts) => {
+    const log = vi.fn();
+    await runScheduledTick(ENV, {
+      extractor: null,
+      indexEmbed: null,
+      publishJobApi: null,
+      dispatchOutbox: async () => counts,
+      log,
+    });
+    expect(eventsOf(log).filter((event) => (event as { stage: string }).stage === "outbox")).toEqual([
+      { stage: "outbox", kind: "outbox_dispatch", result: counts },
+    ]);
+  });
+
+  it("a dispatch that is refused writes a line for the outbox stage", async () => {
+    const log = vi.fn();
+    await runScheduledTick(ENV, {
+      extractor: null,
+      indexEmbed: null,
+      publishJobApi: null,
+      dispatchOutbox: async () => {
+        throw new Error(SECRET_TEXT);
+      },
+      log,
+    });
+    expect(eventsOf(log)[0]).toEqual({ stage: "outbox", kind: "scheduled_skip", reason: "dispatch_refused" });
+    expect(JSON.stringify(log.mock.calls)).not.toMatch(/inner-host|postgres:\/\//);
   });
 });

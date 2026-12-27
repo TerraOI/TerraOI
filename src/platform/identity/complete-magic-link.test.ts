@@ -161,6 +161,7 @@ async function callback(input: {
   state?: string | null;
   cookieHeader?: string | null;
   query?: Record<string, string>;
+  scheme?: "http" | "https";
   configure?: (h: Harness) => void;
 }) {
   const h = harness();
@@ -171,7 +172,7 @@ async function callback(input: {
   let stateParam = input.state ?? null;
   if (input.cookieHeader === undefined && input.state === undefined) {
     // The normal case: this browser asked for the link on this host and got the state cookie then.
-    const loginState = await createLoginState({ host, secret: SECRET, now: NOW, secureTransport: true });
+    const loginState = await createLoginState({ host, secret: SECRET, now: NOW, secureTransport: input.scheme !== "http" || process.env.NODE_ENV !== "development" });
     cookieHeader = `${loginState.cookie.name}=${loginState.cookie.value}`;
     stateParam = loginState.nonce;
   }
@@ -181,7 +182,7 @@ async function callback(input: {
   if (stateParam !== null) params.set("state", stateParam);
   for (const [key, value] of Object.entries(input.query ?? {})) params.set(key, value);
 
-  const url = `https://${host}/auth/callback${params.size > 0 ? `?${params.toString()}` : ""}`;
+  const url = `${input.scheme ?? "https"}://${host}/auth/callback${params.size > 0 ? `?${params.toString()}` : ""}`;
   const response = await completeMagicLink({
     request: new Request(url, { headers: cookieHeader === null ? undefined : new Headers({ cookie: cookieHeader }) }),
     ports: h.ports,
@@ -639,6 +640,27 @@ describe("completeMagicLink (GET /auth/callback)", () => {
     expect(errors.mock.calls[0]?.[1]).toEqual({ host: HOST_A, step: "findHost" });
     expect(JSON.stringify(errors.mock.calls)).not.toContain("SUPABASE_URL and SUPABASE_ANON_KEY bindings are required");
     errors.mockRestore();
+  });
+
+  it("over http outside development is unavailable before the provider: the code and the state stay unspent (#996)", async () => {
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    const { response, h } = await callback({ scheme: "http" });
+    expect(response.status).toBe(303);
+    expect(response.headers.get("location")).toBe(`https://${HOST_A}/login?outcome=unavailable`);
+    expect(cookies(response)).toEqual([]);
+    expect(h.exchanges).toEqual([]);
+    expect(h.memberships).toEqual([]);
+    expect(h.store.rows.size).toBe(0);
+    expect(errors.mock.calls).toEqual([["request URL is not https", { host: HOST_A, step: "callback" }]]);
+    errors.mockRestore();
+  });
+
+  it("over http in development still signs in (#996)", async () => {
+    vi.stubEnv("NODE_ENV", "development");
+    const { response, h } = await callback({ scheme: "http" });
+    vi.unstubAllEnvs();
+    expect(h.exchanges).toHaveLength(1);
+    expect(cookies(response).map((cookie) => cookie.split("=")[0])).toEqual(expect.arrayContaining(["toi_session", "toi_login_state"]));
   });
 
   it("with no token cipher wired, no session is minted either: tokens are never stored in the clear", async () => {

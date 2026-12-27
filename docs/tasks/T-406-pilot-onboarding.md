@@ -64,7 +64,7 @@ Rechecked 2026-12-23 against `main` at `9ca4bfad`. No box is proven in full yet;
 - [ ] negative: the platform admin who provisioned the tenant resolves **no** tenant context and reads no tenant data — T-304's negative re-run at onboarding time, because this is the moment an operator is tempted to grant themselves access.
   - not ticked: not run at onboarding time; it is part of the staging rehearsal above.
 - [ ] failure: a bounced invite, a link replayed on the wrong host, and a second invite while one is outstanding each end in a stated, non-leaking outcome; a killed provider or a suspended tenant mid-pilot shows the employee the right message, and the runbook's escalation matches what actually happened.
-  - not ticked: bounced invites have no defined outcome ([#461](https://github.com/TerraOI/TerraOI/issues/461)), and what an employee sees when a provider is off is not built (T-117). The rest is CI evidence only ([support-path.md](../runbooks/support-path.md#failure-outcomes)).
+  - not ticked: what an employee sees when a provider is off is not built (T-117). A bounced invite has a defined outcome since the decision on [#461](https://github.com/TerraOI/TerraOI/issues/461), and no real bounce was tried. The rest is CI evidence only ([support-path.md](../runbooks/support-path.md#failure-outcomes)).
 
 ## Done evidence
 
