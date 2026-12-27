@@ -1,5 +1,6 @@
 -- T-214 / #296 ruling (FAQ-0031, ADR-0014): who may open a cited object.
--- Migration: supabase/migrations/20261222151500_cite_source_object.sql.
+-- Migrations: supabase/migrations/20261222151500_cite_source_object.sql, and 20261226210000_source_opens.sql,
+-- since when the function runs with its owner's rights to write the audit record (#556, 187).
 --
 -- Two ways in, one decision: `select` on storage.objects as `authenticated` (no tenant scope, which is
 -- how Storage runs a policy) and the scoped `cite_source_object_v1`. The cases below ask both.
@@ -110,8 +111,8 @@ select is(has_function_privilege('authenticated', to_regprocedure('public.cite_s
 select is(
   (select proargnames[1] || '|' || provolatile::text || '|' || prosecdef::text
      from pg_proc where oid = to_regprocedure('public.cite_source_object_v1(uuid, uuid)')),
-  'p_organisation_id|v|false',
-  '8 it takes p_organisation_id first, is volatile, and runs with the caller''s rights (FAQ-0011)');
+  'p_organisation_id|v|true',
+  '8 it takes p_organisation_id first, is volatile, and runs with its owner''s rights to write the record (FAQ-0011, #556)');
 select ok(
   position('public.source_audience_allows(public.current_organisation_id(), p_source_id)'
            in pg_temp.src('public.source_audience_allows(uuid)')) > 0,
