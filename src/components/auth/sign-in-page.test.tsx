@@ -92,6 +92,52 @@ describe("SignInPage methods", () => {
   });
 });
 
+describe("SignInPage password reset (#590)", () => {
+  const wired = { passwordAction: "/auth/password", passwordResetAction: "/auth/password-reset", csrfToken: "csrf-abc" };
+  const resetForm = (container: HTMLElement) => container.querySelector('form[action="/auth/password-reset"]');
+
+  it("offers a closed 'Forgot password?' control after the password form, inside the same section", () => {
+    render(<SignInPage {...props(wired)} />);
+    const control = screen.getByText("Forgot password?");
+    expect(control.tagName).toBe("SUMMARY");
+    expect(control.closest("details")?.open).toBe(false);
+    const passwordForm = screen.getByLabelText("Password").closest("form")!;
+    expect(precedes(passwordForm, control)).toBe(true);
+    expect(passwordForm.contains(control)).toBe(false);
+    expect(passwordForm.closest("details")?.contains(control)).toBe(true);
+  });
+
+  it("asks only for the email address and posts it with the CSRF token", () => {
+    const { container } = render(<SignInPage {...props(wired)} />);
+    const form = resetForm(container)!;
+    expect(form.getAttribute("method")).toBe("post");
+    expect([...form.querySelectorAll("input")].map((input) => [input.name, input.type])).toEqual([
+      ["csrf_token", "hidden"],
+      ["email", "email"],
+    ]);
+    expect((form.querySelector('input[name="csrf_token"]') as HTMLInputElement).value).toBe("csrf-abc");
+    const email = screen.getByLabelText("Email address");
+    expect(form.contains(email)).toBe(true);
+    expect(email.getAttribute("autocomplete")).toBe("username");
+    expect((email as HTMLInputElement).required).toBe(true);
+    expect(form.contains(screen.getByRole("button", { name: "Email me a reset link", hidden: true }))).toBe(true);
+  });
+
+  it.each([
+    ["the password method is not enabled", { enabledMethods: ["magic_link"] }],
+    ["the password action is missing", { passwordAction: undefined }],
+    ["the reset action is missing", { passwordResetAction: undefined }],
+    ["the CSRF token is missing", { csrfToken: undefined }],
+    ["the reset action is off-site", { passwordResetAction: "//evil.example/x" }],
+  ] satisfies Array<[string, Partial<SignInPageProps>]>)("renders no reset control when %s", (_name, overrides) => {
+    const { container } = render(<SignInPage {...props({ ...wired, ...overrides })} />);
+    expect(screen.queryByText("Forgot password?")).toBeNull();
+    expect(screen.queryByLabelText("Email address")).toBeNull();
+    expect(resetForm(container)).toBeNull();
+    expect(container.innerHTML).not.toContain("evil.example");
+  });
+});
+
 describe("SignInPage string actions", () => {
   it("posts Microsoft and both email forms to their routes with the CSRF field", () => {
     const { container } = render(

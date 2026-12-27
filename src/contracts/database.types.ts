@@ -463,14 +463,14 @@ isOneToOne: false
                   ]
                 },"form_submissions": {
                   Row: {
-                    "body_text": string | null,"created_at": string,"created_by": string,"id": string,"organisation_id": string,"project_id": string | null,"source_id": string | null,"source_version_id": string | null,"state": string,"supersedes_submission_id": string | null,"template_id": string,"template_version": string,"updated_at": string,"values_json": NonNullable<Json>
+                    "body_text": string | null,"created_at": string,"created_by": string,"id": string,"organisation_id": string,"project_id": string | null,"revision": number,"source_id": string | null,"source_version_id": string | null,"state": string,"supersedes_submission_id": string | null,"template_id": string,"template_version": string,"updated_at": string,"values_json": NonNullable<Json>
                   }
                   ComputedFields: never
                   Insert: {
-                    "body_text"?: string | null,"created_at"?: string,"created_by": string,"id"?: string,"organisation_id": string,"project_id"?: string | null,"source_id"?: string | null,"source_version_id"?: string | null,"state"?: string,"supersedes_submission_id"?: string | null,"template_id": string,"template_version": string,"updated_at"?: string,"values_json": NonNullable<Json>
+                    "body_text"?: string | null,"created_at"?: string,"created_by": string,"id"?: string,"organisation_id": string,"project_id"?: string | null,"revision"?: number,"source_id"?: string | null,"source_version_id"?: string | null,"state"?: string,"supersedes_submission_id"?: string | null,"template_id": string,"template_version": string,"updated_at"?: string,"values_json": NonNullable<Json>
                   }
                   Update: {
-                    "body_text"?: string | null,"created_at"?: string,"created_by"?: string,"id"?: string,"organisation_id"?: string,"project_id"?: string | null,"source_id"?: string | null,"source_version_id"?: string | null,"state"?: string,"supersedes_submission_id"?: string | null,"template_id"?: string,"template_version"?: string,"updated_at"?: string,"values_json"?: NonNullable<Json>
+                    "body_text"?: string | null,"created_at"?: string,"created_by"?: string,"id"?: string,"organisation_id"?: string,"project_id"?: string | null,"revision"?: number,"source_id"?: string | null,"source_version_id"?: string | null,"state"?: string,"supersedes_submission_id"?: string | null,"template_id"?: string,"template_version"?: string,"updated_at"?: string,"values_json"?: NonNullable<Json>
                   }
                   Relationships: [
                     {
@@ -1742,6 +1742,11 @@ isOneToOne: false
               "created_at": string,"id": string,"supersedes_submission_id": string,"template_id": string,"template_version": string,"updated_at": string,"values_json": Json
             }[]
                            },
+"list_form_drafts_v2":
+{ Args: { "p_organisation_id": string,"p_template_id": string }; Returns: {
+              "created_at": string,"id": string,"revision": number,"supersedes_submission_id": string,"template_id": string,"template_version": string,"updated_at": string,"values_json": Json
+            }[]
+                           },
 "list_form_templates_v1":
 { Args: { "p_organisation_id": string }; Returns: {
               "data_class": string,"default_collection_id": string,"description": string,"id": string,"json_schema": Json,"name": string,"organisation_id": string,"project_id": string,"published_at": string,"scope": string,"service_key": string,"status": string,"ui_hints": Json,"version": string
@@ -1924,11 +1929,17 @@ isOneToOne: false
 "submit_form_v1":
 { Args: { "p_organisation_id": string,"p_submission_id": string }; Returns: string
                            },
+"submit_form_v2":
+{ Args: { "p_organisation_id": string,"p_revision": number,"p_submission_id": string }; Returns: string
+                           },
 "tenant_vocabulary_override_is_valid":
 { Args: { "p_override": Json }; Returns: boolean
                            },
 "update_collection_v1":
 { Args: { "p_collection_id": string,"p_name": string,"p_organisation_id": string }; Returns: undefined
+                           },
+"update_form_draft_v1":
+{ Args: { "p_organisation_id": string,"p_revision": number,"p_submission_id": string,"p_values": Json }; Returns: number
                            },
 "user_in_collection_audience":
 { Args: { "p_collection_id": string }; Returns: boolean

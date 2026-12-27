@@ -7,7 +7,7 @@ import type { FormsPorts } from "./forms-service";
 /**
  * Deployment wiring for the forms pages and submit route. Reuses `buildIdentityPorts` for session
  * and tenancy verification, and wires `createFormsRpcClient` (`list_form_templates_v1`,
- * `get_form_template_v1`, `save_form_draft_v1`, `submit_form_v1`) to PostgREST over `withTenantRpc`.
+ * `get_form_template_v1`, `save_form_draft_v1`, `update_form_draft_v1`, `submit_form_v2`) to PostgREST over `withTenantRpc`.
  */
 
 export type FormsEnv = Partial<IdentityEnv> & {

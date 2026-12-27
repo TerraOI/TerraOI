@@ -48,8 +48,8 @@ import {
  * Publish pull runs whenever JOB_DB + token are bound; `job_api.publish_version_v1` applies T-213's
  * publication rule, so an unreviewed version is parked in `awaiting_review`, never published (TOI-013).
  *
- * The tick is the loops' only caller, so `deps.log` is the one place their events can surface: each
- * pull is handed it, minus the empty-queue answer.
+ * The tick is the loops' only caller, so `deps.log` is the one place their events can surface. Every
+ * event carries the stage that wrote it, and an idle tick writes nothing (#648): see `stageLog`.
  */
 
 export type ScheduledEnv = CloudWorkerEnv &
@@ -59,6 +59,11 @@ export type ScheduledEnv = CloudWorkerEnv &
   };
 
 type LoopEvent = WorkerEvent | IndexWorkerEvent | PublishWorkerEvent;
+type StageEvent =
+  | { kind: "scheduled_skip"; reason: string }
+  | { kind: "outbox_dispatch"; result: DispatchOutboxResult }
+  | LoopEvent;
+type TickStage = "outbox" | "extract" | "index" | "publish";
 
 /**
  * Everything a tick can report: its own two markers and the three loops' events. The loops' unions
@@ -66,10 +71,7 @@ type LoopEvent = WorkerEvent | IndexWorkerEvent | PublishWorkerEvent;
  * this file: a thrown error becomes a marker and is never quoted. So no event has a URL, an object
  * key, a credential or document words, and a sink may write one as it stands (AGENTS §4.6).
  */
-export type ScheduledEvent =
-  | { kind: "scheduled_skip"; reason: string }
-  | { kind: "outbox_dispatch"; result: DispatchOutboxResult }
-  | LoopEvent;
+export type ScheduledEvent = { stage: TickStage } & StageEvent;
 
 export type ScheduledDeps = {
   extractor?: ExtractorPort | null;
@@ -166,6 +168,7 @@ export async function runScheduledTick(
   env: ScheduledEnv,
   deps: ScheduledDeps = {},
 ): Promise<ScheduledTickResult> {
+  const log = stageLog(deps, "outbox");
   const dispatch = deps.dispatchOutbox ?? defaultDispatchOutbox;
   let outbox: DispatchOutboxResult | { skipped: string };
   try {
@@ -179,25 +182,28 @@ export async function runScheduledTick(
     outbox = { skipped: "dispatch_refused" };
   }
   if ("processed" in outbox) {
-    deps.log?.({ kind: "outbox_dispatch", result: outbox });
+    log({ kind: "outbox_dispatch", result: outbox });
   } else {
-    deps.log?.({ kind: "scheduled_skip", reason: outbox.skipped });
+    log({ kind: "scheduled_skip", reason: outbox.skipped });
   }
 
   // Each pull drains its own stage queue, so one that throws must not stop the ones after it.
-  const pull = await isolatePull("extract_pull_failed", deps, () => runScheduledCloudPull(env, deps));
-  const indexPull = await isolatePull("index_pull_failed", deps, () => runScheduledIndexPull(env, deps));
-  const publishPull = await isolatePull("publish_pull_failed", deps, () => runScheduledPublishPull(env, deps));
+  const pull = await isolatePull("extract", deps, () => runScheduledCloudPull(env, deps));
+  const indexPull = await isolatePull("index", deps, () => runScheduledIndexPull(env, deps));
+  const publishPull = await isolatePull("publish", deps, () => runScheduledPublishPull(env, deps));
   return { outbox, pull, indexPull, publishPull };
 }
 
 /**
- * The log a pull loop is given: the tick's own, minus `no_work`. An empty queue is the normal answer
- * once per stage per minute, and a line for each would bury the ones that say something is wrong.
+ * The tick's log for one stage. An empty queue and a dispatch that found nothing are the normal answer
+ * every minute, and a line for each would bury the ones that say something is wrong. Everything else is
+ * written, every skip included.
  */
-function loopLog(deps: ScheduledDeps): (event: LoopEvent) => void {
+function stageLog(deps: ScheduledDeps, stage: TickStage): (event: StageEvent) => void {
   return (event) => {
-    if (event.kind !== "no_work") deps.log?.(event);
+    if (event.kind === "no_work") return;
+    if (event.kind === "outbox_dispatch" && Object.values(event.result).every((count) => count === 0)) return;
+    deps.log?.({ stage, ...event });
   };
 }
 
@@ -206,14 +212,15 @@ function loopLog(deps: ScheduledDeps): (event: LoopEvent) => void {
  * dispatch uses. The error is dropped, not logged: its text can carry connection detail.
  */
 async function isolatePull<T>(
-  marker: "extract_pull_failed" | "index_pull_failed" | "publish_pull_failed",
+  stage: Exclude<TickStage, "outbox">,
   deps: ScheduledDeps,
   run: () => Promise<T | { skipped: string }>,
 ): Promise<T | { skipped: string }> {
   try {
     return await run();
   } catch {
-    deps.log?.({ kind: "scheduled_skip", reason: marker });
+    const marker = `${stage}_pull_failed`;
+    stageLog(deps, stage)({ kind: "scheduled_skip", reason: marker });
     return { skipped: marker };
   }
 }
@@ -222,18 +229,19 @@ export async function runScheduledCloudPull(
   env: ScheduledEnv,
   deps: ScheduledDeps = {},
 ): Promise<IterationOutcome[] | { skipped: string }> {
+  const log = stageLog(deps, "extract");
   const extractor = deps.extractor !== undefined ? deps.extractor : resolveCloudExtractor();
   if (extractor === null) {
-    deps.log?.({ kind: "scheduled_skip", reason: "extractor_unwired" });
+    log({ kind: "scheduled_skip", reason: "extractor_unwired" });
     return { skipped: "extractor_unwired" };
   }
   if (env.JOB_DB === undefined) {
-    deps.log?.({ kind: "scheduled_skip", reason: "job_db_unbound" });
+    log({ kind: "scheduled_skip", reason: "job_db_unbound" });
     return { skipped: "job_db_unbound" };
   }
   const jobApi = createJobApi({ binding: env.JOB_DB });
   if (jobApi === null) {
-    deps.log?.({ kind: "scheduled_skip", reason: "job_db_unbound" });
+    log({ kind: "scheduled_skip", reason: "job_db_unbound" });
     return { skipped: "job_db_unbound" };
   }
 
@@ -241,7 +249,7 @@ export async function runScheduledCloudPull(
     env,
     jobApi,
     extractor,
-    log: loopLog(deps),
+    log,
     ...(deps.fetchImpl === undefined ? {} : { fetchImpl: deps.fetchImpl }),
   });
   return runCloudWorkerPull(cloudDeps);
@@ -251,22 +259,23 @@ export async function runScheduledIndexPull(
   env: ScheduledEnv,
   deps: ScheduledDeps = {},
 ): Promise<IndexIterationOutcome[] | { skipped: string }> {
+  const log = stageLog(deps, "index");
   const embed = deps.indexEmbed !== undefined ? deps.indexEmbed : resolveIndexEmbed(env);
   if (embed === null) {
-    deps.log?.({ kind: "scheduled_skip", reason: "index_embed_unwired" });
+    log({ kind: "scheduled_skip", reason: "index_embed_unwired" });
     return { skipped: "index_embed_unwired" };
   }
   if (env.JOB_DB === undefined) {
-    deps.log?.({ kind: "scheduled_skip", reason: "job_db_unbound" });
+    log({ kind: "scheduled_skip", reason: "job_db_unbound" });
     return { skipped: "job_db_unbound" };
   }
   if (embed.routeOpen !== undefined && !(await embed.routeOpen())) {
-    deps.log?.({ kind: "scheduled_skip", reason: "index_embed_route_closed" });
+    log({ kind: "scheduled_skip", reason: "index_embed_route_closed" });
     return { skipped: "index_embed_route_closed" };
   }
   const jobApi = createIndexJobApi({ binding: env.JOB_DB });
   if (jobApi === null) {
-    deps.log?.({ kind: "scheduled_skip", reason: "job_db_unbound" });
+    log({ kind: "scheduled_skip", reason: "job_db_unbound" });
     return { skipped: "job_db_unbound" };
   }
 
@@ -280,7 +289,7 @@ export async function runScheduledIndexPull(
     jobApi,
     chunker,
     embed,
-    log: loopLog(deps),
+    log,
   });
   return runIndexWorkerPull(indexDeps);
 }
@@ -293,31 +302,32 @@ export async function runScheduledPublishPull(
   env: ScheduledEnv,
   deps: ScheduledDeps = {},
 ): Promise<PublishIterationOutcome[] | { skipped: string }> {
+  const log = stageLog(deps, "publish");
   if (deps.publishJobApi === null) {
-    deps.log?.({ kind: "scheduled_skip", reason: "publish_unwired" });
+    log({ kind: "scheduled_skip", reason: "publish_unwired" });
     return { skipped: "publish_unwired" };
   }
   if (env.JOB_DB === undefined && deps.publishJobApi === undefined) {
-    deps.log?.({ kind: "scheduled_skip", reason: "job_db_unbound" });
+    log({ kind: "scheduled_skip", reason: "job_db_unbound" });
     return { skipped: "job_db_unbound" };
   }
   const jobApi =
     deps.publishJobApi ??
     (env.JOB_DB !== undefined ? createPublishJobApi({ binding: env.JOB_DB }) : null);
   if (jobApi === null) {
-    deps.log?.({ kind: "scheduled_skip", reason: "job_db_unbound" });
+    log({ kind: "scheduled_skip", reason: "job_db_unbound" });
     return { skipped: "job_db_unbound" };
   }
   const token = env.TOI_WORKER_TOKEN;
   if (token === undefined || token.length === 0) {
-    deps.log?.({ kind: "scheduled_skip", reason: "worker_token_missing" });
+    log({ kind: "scheduled_skip", reason: "worker_token_missing" });
     return { skipped: "worker_token_missing" };
   }
 
   const publishDeps = createPublishWorkerDeps({
     env,
     jobApi,
-    log: loopLog(deps),
+    log,
   });
   return runPublishWorkerPull(publishDeps);
 }

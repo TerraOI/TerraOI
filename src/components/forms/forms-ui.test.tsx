@@ -43,6 +43,7 @@ describe("FormTemplateList", () => {
       id: SUBMISSION_ID,
       templateId: uavTemplate.id,
       templateVersion: "v1",
+      revision: 1,
       values: {},
       supersedesSubmissionId: null,
       updatedAt: "2026-12-04T09:30:00.000Z",
@@ -60,7 +61,7 @@ describe("FormRenderer", () => {
     const fetchMock = vi
       .fn()
       .mockResolvedValueOnce(
-        new Response(JSON.stringify({ ok: true, state: "draft", submissionId: SUBMISSION_ID }), {
+        new Response(JSON.stringify({ ok: true, state: "draft", submissionId: SUBMISSION_ID, revision: 1 }), {
           status: 201,
           headers: { "content-type": "application/json" },
         }),
@@ -122,7 +123,7 @@ describe("FormRenderer", () => {
     const secondBody = JSON.parse(String(fetchMock.mock.calls[1]?.[1]?.body)) as Record<string, unknown>;
     expect(secondBody).toMatchObject({
       action: "submit",
-      submissionId: SUBMISSION_ID,
+      draft: { submissionId: SUBMISSION_ID, revision: 1 },
       templateId: uavTemplate.id,
       templateVersion: "v1",
     });
@@ -185,7 +186,7 @@ describe("FormRenderer", () => {
         fields={extractFormFields(uavTemplate)}
         csrfToken="csrf-123"
         initialValues={{ airframe_check: "Tether checked", battery_pct: 92, weather_notes: "Wind 4 m/s" }}
-        draftSubmissionId={SUBMISSION_ID}
+        draft={{ submissionId: SUBMISSION_ID, revision: 2 }}
       />,
     );
 
@@ -198,10 +199,45 @@ describe("FormRenderer", () => {
       expect(screen.getByText(/Form submitted/i)).toBeTruthy();
     });
     const body = JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body)) as Record<string, unknown>;
-    expect(body).toMatchObject({ action: "submit", submissionId: SUBMISSION_ID });
+    expect(body).toMatchObject({ action: "submit", draft: { submissionId: SUBMISSION_ID, revision: 2 } });
   });
 
-  it("an edit to a reopened draft submits the edited values, not the stored draft (#220 N1)", async () => {
+  it("saving a reopened draft twice writes over it, each time at the revision it last saw (#677)", async () => {
+    const saved = (revision: number) =>
+      new Response(JSON.stringify({ ok: true, state: "draft", submissionId: SUBMISSION_ID, revision }), { status: 201 });
+    const changed = "This draft was changed somewhere else. Open it again to see the latest version.";
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(saved(3))
+      .mockResolvedValueOnce(saved(4))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ ok: false, code: "draft_changed", message: changed }), { status: 409 }));
+    vi.stubGlobal("fetch", fetchMock);
+    render(
+      <FormRenderer
+        template={uavTemplate}
+        fields={extractFormFields(uavTemplate)}
+        csrfToken="csrf-123"
+        initialValues={{ airframe_check: "Tether checked", battery_pct: 92, weather_notes: "Wind 4 m/s" }}
+        draft={{ submissionId: SUBMISSION_ID, revision: 2 }}
+      />,
+    );
+    const banner = () => screen.getByRole("status").textContent;
+    for (const value of ["64", "65"]) {
+      fireEvent.change(screen.getByLabelText(/battery pct/i), { target: { value } });
+      expect(banner()).toBe("");
+      fireEvent.click(screen.getByRole("button", { name: "Save draft" }));
+      await waitFor(() => expect(banner()).toContain("Draft saved"));
+    }
+    fireEvent.change(screen.getByLabelText(/battery pct/i), { target: { value: "66" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save draft" }));
+    expect((await screen.findByRole("alert")).textContent).toBe(changed);
+    expect(banner()).toBe("");
+    expect((screen.getByLabelText(/battery pct/i) as HTMLInputElement).value).toBe("66");
+    const sent = fetchMock.mock.calls.map(([, init]) => (JSON.parse(String((init as RequestInit).body)) as { draft: unknown }).draft);
+    expect(sent).toEqual([2, 3, 4].map((revision) => ({ submissionId: SUBMISSION_ID, revision })));
+  });
+
+  it("an edit to a reopened draft submits the edited values, over the stored draft (#220 N1, #677)", async () => {
     const fetchMock = vi.fn().mockResolvedValueOnce(
       new Response(JSON.stringify({ ok: true, state: "submitted", submissionId: SUPERSEDED_ID }), {
         status: 200,
@@ -216,7 +252,7 @@ describe("FormRenderer", () => {
         fields={extractFormFields(uavTemplate)}
         csrfToken="csrf-123"
         initialValues={{ airframe_check: "Tether checked", battery_pct: 92, weather_notes: "Wind 4 m/s" }}
-        draftSubmissionId={SUBMISSION_ID}
+        draft={{ submissionId: SUBMISSION_ID, revision: 2 }}
       />,
     );
 
@@ -226,9 +262,9 @@ describe("FormRenderer", () => {
       expect(screen.getByText(/Form submitted/i)).toBeTruthy();
     });
     const body = JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body)) as Record<string, unknown>;
-    expect(body).not.toHaveProperty("submissionId");
     expect(body).toMatchObject({
       action: "submit",
+      draft: { submissionId: SUBMISSION_ID, revision: 2 },
       values: { airframe_check: "Tether checked", battery_pct: 64, weather_notes: "Wind 4 m/s" },
     });
   });
@@ -263,13 +299,13 @@ describe("FormRenderer", () => {
     const idle = (name: string) =>
       waitFor(() => expect((screen.getByRole("button", { name }) as HTMLButtonElement).disabled).toBe(false));
 
-    it("an edit made while a draft save is in flight is submitted, not the draft saved before it", async () => {
+    it("an edit made while a draft save is in flight is submitted, over the draft saved before it", async () => {
       const { fetchMock, release } = renderWithHeldRequest();
 
       fireEvent.click(screen.getByRole("button", { name: "Save draft" }));
       await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
       fireEvent.change(screen.getByLabelText(/battery pct/i), { target: { value: "64" } });
-      release(json({ ok: true, state: "draft", submissionId: SUBMISSION_ID }, 201));
+      release(json({ ok: true, state: "draft", submissionId: SUBMISSION_ID, revision: 1 }, 201));
       await idle("Save draft");
       // The saved draft holds 92; the screen says 64, so nothing claims the screen is saved.
       // #659: the region stays mounted; what must not appear is a "Draft saved" banner in it.
@@ -279,8 +315,11 @@ describe("FormRenderer", () => {
       await waitFor(() => expect(screen.getByText(/Form submitted/i)).toBeTruthy());
 
       const body = sentBody(fetchMock, 1);
-      expect(body).not.toHaveProperty("submissionId");
-      expect(body).toMatchObject({ action: "submit", values: { ...FILLED, battery_pct: 64 } });
+      expect(body).toMatchObject({
+        action: "submit",
+        draft: { submissionId: SUBMISSION_ID, revision: 1 },
+        values: { ...FILLED, battery_pct: 64 },
+      });
       expect(banner).toBe("");
     });
 
@@ -289,28 +328,31 @@ describe("FormRenderer", () => {
 
       fireEvent.click(screen.getByRole("button", { name: "Submit form" }));
       await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
-      release(json({ ok: false, code: "unavailable", message: "Try again.", draftSubmissionId: SUBMISSION_ID }, 503));
+      release(json({ ok: false, code: "unavailable", message: "Try again.", draft: { submissionId: SUBMISSION_ID, revision: 1 } }, 503));
       await idle("Submit form");
 
       fireEvent.click(screen.getByRole("button", { name: "Submit form" }));
       await waitFor(() => expect(screen.getByText(/Form submitted/i)).toBeTruthy());
-      expect(sentBody(fetchMock, 1)).toMatchObject({ action: "submit", submissionId: SUBMISSION_ID });
+      expect(sentBody(fetchMock, 1)).toMatchObject({ action: "submit", draft: { submissionId: SUBMISSION_ID, revision: 1 } });
     });
 
-    it("an edit made while that submit was in flight is submitted, not the draft it left behind", async () => {
+    it("an edit made while that submit was in flight is submitted, over the draft it left behind", async () => {
       const { fetchMock, release } = renderWithHeldRequest();
 
       fireEvent.click(screen.getByRole("button", { name: "Submit form" }));
       await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
       fireEvent.change(screen.getByLabelText(/battery pct/i), { target: { value: "64" } });
-      release(json({ ok: false, code: "unavailable", message: "Try again.", draftSubmissionId: SUBMISSION_ID }, 503));
+      release(json({ ok: false, code: "unavailable", message: "Try again.", draft: { submissionId: SUBMISSION_ID, revision: 1 } }, 503));
       await idle("Submit form");
 
       fireEvent.click(screen.getByRole("button", { name: "Submit form" }));
       await waitFor(() => expect(screen.getByText(/Form submitted/i)).toBeTruthy());
       const body = sentBody(fetchMock, 1);
-      expect(body).not.toHaveProperty("submissionId");
-      expect(body).toMatchObject({ action: "submit", values: { ...FILLED, battery_pct: 64 } });
+      expect(body).toMatchObject({
+        action: "submit",
+        draft: { submissionId: SUBMISSION_ID, revision: 1 },
+        values: { ...FILLED, battery_pct: 64 },
+      });
     });
   });
 
@@ -351,7 +393,7 @@ describe("FormRenderer", () => {
 
   it("prefills a linked correction with the submitted values and saves it as a new linked draft (#220 N2)", async () => {
     const fetchMock = vi.fn().mockResolvedValueOnce(
-      new Response(JSON.stringify({ ok: true, state: "draft", submissionId: SUBMISSION_ID }), {
+      new Response(JSON.stringify({ ok: true, state: "draft", submissionId: SUBMISSION_ID, revision: 1 }), {
         status: 201,
         headers: { "content-type": "application/json" },
       }),
@@ -438,7 +480,7 @@ describe("FormRenderer", () => {
       button("Save draft").focus();
       fireEvent.click(button("Save draft"));
       await focusLost();
-      save.answer(json({ ok: true, state: "draft", submissionId: SUBMISSION_ID }, 201));
+      save.answer(json({ ok: true, state: "draft", submissionId: SUBMISSION_ID, revision: 1 }, 201));
       await waitFor(() => expect(screen.getByRole("status").textContent).toContain("Draft saved"));
       await waitFor(() => expect(document.activeElement).toBe(button("Save draft")));
     });

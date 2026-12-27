@@ -174,6 +174,15 @@ describe("the web Worker stores its own log lines, not Cloudflare's request line
   });
 });
 
+describe("the extraction Worker stores every line, and Cloudflare's own line per run (#648)", () => {
+  it.each(["staging", "production"])("workers/wrangler.jsonc %s sets it in its own block, not by inheritance", (env) => {
+    expect(parsed.extraction.env[env].observability).toEqual({
+      logs: { enabled: true, head_sampling_rate: 1, invocation_logs: true },
+      redact_query_string: true,
+    });
+  });
+});
+
 // #467: the release preflight checks one Worker per run (the config it is given), so a workflow that
 // deploys both Workers needs both runs, each before the first deploy line it covers.
 const DEPLOY = /\bwrangler\s+(?:versions\s+)?deploy\b/;

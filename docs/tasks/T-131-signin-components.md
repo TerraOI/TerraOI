@@ -76,6 +76,10 @@ CI's `verify` job, green on main `c39211aa` ([run
       `hardening.test.tsx:41`
 - [x] a11y: every input is reachable by its label (`getByLabelText`); the status region has `aria-live="polite"`
       — `forms.test.tsx:79`, `:62`
+- [x] "Forgot password?" ([#590](https://github.com/TerraOI/TerraOI/issues/590), owner decision 2026-12-24): shows with the
+      password form and not without it, a CSRF token or a same-origin path; asks only for the email address —
+      `sign-in-page.test.tsx`, "SignInPage password reset (#590)". Known, unknown and badly formed addresses reach the same
+      page with no address in the URL — `src/app/(tenant)/login/page.test.tsx`. By keyboard: the `sign-in` journey of `verify-terraoi`
 - [x] the `/dev/sign-in` page calls `notFound()` when `NODE_ENV` is `production`
       — `src/app/dev/sign-in/page.test.tsx:22`
 

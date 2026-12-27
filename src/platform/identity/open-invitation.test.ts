@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MembershipRecord } from "@/platform/tenancy/resolve-tenant-context";
 
 import { handleOpenInvitation, type OpenInvitationPorts } from "./open-invitation";
+import { brokenOff } from "./request-fixtures";
 import { SESSION_COOKIE_BASE, issueSession } from "./session";
 import { createTokenCipher, type SessionStore, type StoredSession } from "./session-store";
 
@@ -49,6 +50,8 @@ interface Options {
   signedIn?: boolean;
   membership?: MembershipRecord | null;
   claim?: "redeemed" | "not_found" | "email_mismatch" | "throws";
+  scheme?: "http" | "https";
+  breaksOff?: boolean;
 }
 
 async function open(options: Options = {}) {
@@ -88,15 +91,14 @@ async function open(options: Options = {}) {
     },
   };
   const method = options.method ?? "POST";
-  const response = await handleOpenInvitation({
-    request: new Request(`https://${host}/auth/invitation`, {
-      method,
-      headers,
-      ...(method === "GET" ? {} : { body: options.body ?? `token=${TOKEN}` }),
-    }),
-    ports,
+  const sent = new Request(`${options.scheme ?? "https"}://${host}/auth/invitation`, {
+    method,
+    headers,
+    ...(method === "GET" ? {} : { body: options.body ?? `token=${TOKEN}` }),
   });
-  return { response, claims, cookies: response.headers.getSetCookie() };
+  const request = options.breaksOff === true ? await brokenOff(sent) : sent;
+  const response = await handleOpenInvitation({ request, ports });
+  return { request, response, claims, cookies: response.headers.getSetCookie() };
 }
 
 const KEPT = `__Host-toi_invitation=${TOKEN}; Path=/; Max-Age=86400; HttpOnly; Secure; SameSite=Lax`;
@@ -155,6 +157,40 @@ describe("handleOpenInvitation (POST /auth/invitation)", () => {
     expect(cookies).toEqual([KEPT]);
     expect(errors).toHaveBeenCalledTimes(1);
     expect(JSON.stringify(errors.mock.calls)).not.toContain(TOKEN);
+  });
+
+  it("answers a body that breaks off with a 400 the page can tell from a bad link, and claims nothing (#996)", async () => {
+    const { response, claims, cookies } = await open({ signedIn: true, breaksOff: true });
+    expect(response.status).toBe(400);
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    expect(await response.json()).toEqual({ error: "body_incomplete" });
+    expect(claims).toEqual([]);
+    expect(cookies).toEqual([]);
+    const badLink = await open({ body: "token=short" });
+    expect(badLink.response.status).toBe(400);
+    expect(await badLink.response.text()).toBe("");
+  });
+
+  it("over http outside development is a 503 before the body is read (#996)", async () => {
+    for (const signedIn of [false, true]) {
+      errors.mockClear();
+      const { request, response, claims, cookies } = await open({ signedIn, scheme: "http" });
+      expect(response.status).toBe(503);
+      expect(request.bodyUsed).toBe(false);
+      expect(claims).toEqual([]);
+      expect(cookies).toEqual([]);
+      expect(errors.mock.calls).toEqual([["request URL is not https", { host: HOST_A, step: "invitation" }]]);
+    }
+    expect((await open({ scheme: "http", origin: `https://${HOST_B}` })).response.status).toBe(403);
+  });
+
+  it("still keeps the token over http in development (#996)", async () => {
+    vi.stubEnv("NODE_ENV", "development");
+    const { response, cookies } = await open({ scheme: "http" });
+    vi.unstubAllEnvs();
+    expect(response.status).toBe(204);
+    expect(cookies).toEqual([`toi_invitation=${TOKEN}; Path=/; Max-Age=86400; HttpOnly; SameSite=Lax`]);
+    expect(errors).not.toHaveBeenCalled();
   });
 
   it("refuses another site, a missing Origin, GET, an unknown host, and a body that is not a token", async () => {
