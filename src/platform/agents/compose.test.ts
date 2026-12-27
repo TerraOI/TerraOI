@@ -1978,8 +1978,7 @@ describe("a ledger fault during verification ends the run (issue #605)", () => {
 
 /**
  * #604: a `record_fact` is its quote, under the `source_fact` rule, and a claim's `authority` is the
- * cited chunk's, never the model's. The pack's authority is what binding carries; today every corpus
- * chunk is `unclassified` (`CORPUS_AUTHORITY`).
+ * cited chunk's, never the model's. The pack's authority is what binding carries (#708).
  */
 describe("record_fact quotes and chunk-sourced authority (#604)", () => {
   const quote = "Calibrate the antenna";

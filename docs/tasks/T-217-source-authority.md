@@ -11,7 +11,8 @@ the source is. Owner decision of 2026-12-24 on [#708](https://github.com/TerraOI
 ## Owns (may edit)
 - `supabase/migrations/20261227050000_source_authority.sql` and the later migrations of this packet
 - `supabase/tests/database/193_source_authority.test.sql`
-- PR-2: `src/platform/retrieval/` and `src/platform/chat/search.ts`, for the value and the filter
+- PR-2: `supabase/migrations/20261227090000_authority_search.sql`, `supabase/tests/database/195_authority_search.test.sql`,
+  `src/platform/retrieval/` and `src/platform/chat/search.ts`, for the value and the filter
 - PR-3: the review page, for the choice
 
 ## Must not edit
@@ -29,6 +30,10 @@ the source is. Owner decision of 2026-12-24 on [#708](https://github.com/TerraOI
 - **When:** while the version waits for review, and after it is published. A new version starts `unclassified`.
 - **Record:** one `source_authority_changes` row for each change. No request role reads it yet.
 
+`search_corpus_v1` and `exact_lookup_v1` return the value as `o_authority`. `p_authority_filters` narrows
+`search_corpus_v1`, like its service and collection filters. The planner skips the exact lookup for a filtered
+question, because that lookup takes no filter. Nothing in the app sets a filter yet.
+
 | DETAIL | SQLSTATE | Meaning |
 |---|---|---|
 | `needs_other_reviewer` | 42501 | the caller uploaded this version |
@@ -40,8 +45,8 @@ the source is. Owner decision of 2026-12-24 on [#708](https://github.com/TerraOI
 - [x] negative: a member, another tenant, a reviewer outside the project, and the uploader for a high value (**PR-1**)
 - [x] negative: a note cannot become a company procedure; `regulation` is refused outside UAV (**PR-1**)
 - [x] positive: an existing version reads `unclassified`; every change leaves a record (**PR-1**)
-- [ ] positive: a filter returns only matching passages, and an unknown filter value is refused (PR-2)
-- [ ] positive: the value reaches the answer's claim (PR-2)
+- [x] positive: a filter returns only matching passages, and an unknown filter value is refused (**PR-2**)
+- [x] positive: the value reaches the answer's claim (**PR-2**)
 - [ ] positive: a reviewer chooses the value when approving, and changes it later (PR-3)
 
 ## Done evidence

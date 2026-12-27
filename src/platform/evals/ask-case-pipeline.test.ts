@@ -135,6 +135,7 @@ async function dataApi(url: string, init?: RequestInit): Promise<Response> {
       o_content_hash: null,
       o_published_at: "2026-11-12T00:00:00Z",
       o_service_key: "uav-compliance",
+      o_authority: "unclassified",
       o_rank: i + 1,
       o_index_generation: generation,
       o_lane: "lexical",
