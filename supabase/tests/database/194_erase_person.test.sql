@@ -179,7 +179,8 @@ select is((select count(*)::integer from public.organisation_memberships where o
 -- ---------------------------------------------------------------- 39-45 rights, and a sign-in deleted elsewhere
 select is_empty($$
   select r.name from unnest(array['anon', 'authenticated', 'service_role', 'toi_control_plane', 'toi_job_api']) r(name)
-   where has_function_privilege(r.name, 'toi_control.erase_person_v1(uuid, uuid, text, text)', 'execute')$$, '39 only the database owner may erase');
+   where has_function_privilege(r.name, 'toi_control.erase_person_v1(uuid, uuid, text, text)', 'execute')
+      or has_function_privilege(r.name, 'toi_control.erase_sign_in_v1(uuid)', 'execute')$$, '39 only the database owner may erase');
 select is_empty($$
   select r.name from unnest(array['anon', 'authenticated', 'service_role']) r(name)
    where has_function_privilege(r.name, 'public.profile_forgets_deleted_sign_in()', 'execute')$$, '40 no request role executes the trigger function');

@@ -22,7 +22,6 @@ Every step is `OWNER`. An erasure cannot be undone. An agent never runs one on r
 
 4. If `savedNotesKept` is not 0, someone saved a note from an answer. It is still there. An approved note can be erased as a document, below. A note that was never approved is erased with its author.
 
-
 | Error | Meaning |
 |---|---|
 | `P0002` | No such conversation in this organization. Check both ids |

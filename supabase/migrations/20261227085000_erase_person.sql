@@ -32,6 +32,33 @@ create trigger profiles_forget_deleted_sign_in after delete on auth.users
 revoke delete, truncate on table public.profiles, public.knowledge_submissions, public.form_submissions
   from public, anon, authenticated, service_role;
 
+-- ---------------------------------------------------------------- the sign-in, also for the organization case
+-- Answers whether the sign-in is gone. It stays while any organisation has this person as a member.
+create function toi_control.erase_sign_in_v1(p_user_id uuid) returns boolean
+language plpgsql volatile security definer set search_path = '' as $$
+declare
+  v_email text;
+begin
+  select p.email into v_email from public.profiles p where p.id = p_user_id for update;
+  if exists (select 1 from public.organisation_memberships m where m.user_id = p_user_id) then
+    return not exists (select 1 from auth.users u where u.id = p_user_id);
+  end if;
+  if v_email is not null then
+    delete from intake.pilot_inquiries where email = v_email;
+    -- Supabase Auth's own log holds the address and has no key to the user.
+    if to_regclass('auth.audit_log_entries') is not null then
+      execute 'delete from auth.audit_log_entries
+                where strpos(payload::text, $1) > 0 or strpos(lower(payload::text), $2) > 0'
+        using to_json(p_user_id)::text, to_json(v_email)::text;
+    end if;
+  end if;
+  delete from auth.users where id = p_user_id;  -- and its sessions; the trigger above empties the profile
+  return true;
+end;
+$$;
+comment on function toi_control.erase_sign_in_v1(uuid) is
+  'Deletes the sign-in, name and address of a person whom no organisation has as a member (#687). Called by the erasures; no role has EXECUTE.';
+
 -- ---------------------------------------------------------------- the erasure
 create function toi_control.erase_person_v1(
   p_organisation_id uuid,
@@ -49,7 +76,6 @@ declare
   v_notes integer;
   v_forms integer;
   v_invitations integer;
-  v_last boolean;
 begin
   if p_organisation_id is null or p_user_id is null then
     raise exception 'p_organisation_id and p_user_id are required' using errcode = '22023';
@@ -114,20 +140,7 @@ begin
   update toi_control.lifecycle_switch_flips set invited_email = c_no_address
    where organisation_id = p_organisation_id and invited_email = v_email;
 
-  -- The sign-in belongs to every organisation that has this person as a member.
-  v_last := not exists (select 1 from public.organisation_memberships m where m.user_id = p_user_id);
-  if v_last and v_email is not null then
-    delete from intake.pilot_inquiries where email = v_email;
-    -- Supabase Auth's own log holds the address and has no key to the user.
-    if to_regclass('auth.audit_log_entries') is not null then
-      execute 'delete from auth.audit_log_entries
-                where strpos(payload::text, $1) > 0 or strpos(lower(payload::text), $2) > 0'
-        using to_json(p_user_id)::text, to_json(v_email)::text;
-    end if;
-  end if;
-  if v_last then
-    delete from auth.users where id = p_user_id;  -- and its sessions; the trigger above empties the profile
-  end if;
+  o_sign_in_erased := toi_control.erase_sign_in_v1(p_user_id);
 
   if o_erasure_id is null or v_member or v_conversations + v_notes + v_forms + v_invitations > 0 then
     insert into toi_control.erasures (kind, organisation_id, subject_id, reason, requested_by, actor_role, counts)
@@ -141,7 +154,6 @@ begin
                            where v.organisation_id = p_organisation_id and v.uploaded_by = p_user_id)))
     returning id into o_erasure_id;
   end if;
-  o_sign_in_erased := not exists (select 1 from auth.users u where u.id = p_user_id);
   return next;
 end;
 $$;
@@ -149,6 +161,7 @@ comment on function toi_control.erase_person_v1(uuid, uuid, text, text) is
   'Erases one person from one organization: membership, conversations, notes that were never approved and form drafts. With no other membership left, also the sign-in, name and address (#687, ADR-0029). For the database owner only: no role has EXECUTE.';
 
 revoke all on function public.profile_forgets_deleted_sign_in() from public, anon, authenticated, service_role;
+revoke all on function toi_control.erase_sign_in_v1(uuid) from public, anon, authenticated, service_role, toi_control_plane;
 revoke all on function toi_control.erase_person_v1(uuid, uuid, text, text) from public, anon, authenticated, service_role, toi_control_plane;
 
 commit;
