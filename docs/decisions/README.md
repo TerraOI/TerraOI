@@ -10,3 +10,4 @@ Accepted: [ADR-0023](0023-synthetic-source-marker.md) (synthetic sources and the
 
 - [ADR-0021](0021-submission-names-read.md): names for the knowledge submission list (#824).
 - [ADR-0026](0026-extraction-memory-limits.md): what document extraction may hold in memory (#614).
+- [ADR-0029](0029-erasure.md): how stored data is erased (#687). Proposed.
