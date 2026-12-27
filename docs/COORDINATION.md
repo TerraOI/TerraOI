@@ -219,6 +219,7 @@ One file per packet under `supabase/tests/database/`. Claim a new number in the 
 | 173 | `173_review_missing_text` | T-205 with T-213 ([#971](https://github.com/TerraOI/TerraOI/issues/971); the review queue says that text or other content of a document is or may be missing, by the full-text read's rule) |
 | 174 | `174_review_queue_reads` | T-302b with T-213 ([#983](https://github.com/TerraOI/TerraOI/issues/983); the review queue and its names check each cited source once per query, and every person reads the same notes as before) |
 | 187 | `187_source_opens` | T-214 ([#556](https://github.com/TerraOI/TerraOI/issues/556); each granted open of a cited source leaves one append-only record, and a failed record opens nothing) |
+| 189 | `189_review_file_open` | T-213 ([#848](https://github.com/TerraOI/TerraOI/issues/848); a reviewer opens the uploaded file of a waiting document, and nobody else can, ADR-0028) |
 
 Five pgTAP traps, the first two of which each cost [#149](https://github.com/TerraOI/TerraOI/pull/149) a full CI round, written down so they stop being tribal knowledge:
 

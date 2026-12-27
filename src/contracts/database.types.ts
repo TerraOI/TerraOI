@@ -1229,14 +1229,14 @@ isOneToOne: false
                   ]
                 },"source_opens": {
                   Row: {
-                    "chunk_id": string,"id": number,"kind": string,"opened_at": string,"organisation_id": string,"reader_user_id": string,"source_version_id": string
+                    "chunk_id": string | null,"id": number,"kind": string,"opened_at": string,"organisation_id": string,"reader_user_id": string,"source_version_id": string
                   }
                   ComputedFields: never
                   Insert: {
-                    "chunk_id": string,"id"?: never,"kind": string,"opened_at"?: string,"organisation_id": string,"reader_user_id": string,"source_version_id": string
+                    "chunk_id"?: string | null,"id"?: never,"kind": string,"opened_at"?: string,"organisation_id": string,"reader_user_id": string,"source_version_id": string
                   }
                   Update: {
-                    "chunk_id"?: string,"id"?: never,"kind"?: string,"opened_at"?: string,"organisation_id"?: string,"reader_user_id"?: string,"source_version_id"?: string
+                    "chunk_id"?: string | null,"id"?: never,"kind"?: string,"opened_at"?: string,"organisation_id"?: string,"reader_user_id"?: string,"source_version_id"?: string
                   }
                   Relationships: [
                     {
@@ -1795,6 +1795,11 @@ isOneToOne: false
 "member_has_evals_review":
 { Args: { "p_min_level": string,"p_organisation_id": string }; Returns: boolean
                            },
+"open_review_file_v1":
+{ Args: { "p_organisation_id": string,"p_source_version_id": string }; Returns: {
+              "o_media_type": string,"o_object_ref": string
+            }[]
+                           },
 "own_display_name_v1":
 { Args: { "p_organisation_id": string }; Returns: string
                            },
@@ -1944,6 +1949,9 @@ isOneToOne: false
                            },
 "user_may_review_knowledge":
 { Args: { "p_organisation_id": string }; Returns: boolean
+                           },
+"user_may_review_knowledge_object":
+{ Args: { "p_object_name": string }; Returns: boolean
                            },
 "utf16_length":
 { Args: { "p_text": string }; Returns: number
