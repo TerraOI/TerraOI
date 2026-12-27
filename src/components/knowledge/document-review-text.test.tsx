@@ -30,6 +30,7 @@ const item: ReviewQueueItem = {
   earlierCopy: null,
   textMissing: null,
   contentMayBeMissing: false,
+  includesHidden: false,
 };
 
 const pages: ReviewText[] = [
@@ -40,7 +41,7 @@ const pages: ReviewText[] = [
     textSource: "artifacts",
     lowConfidencePages: [{ readingPage: 2, page: 3 }],
     textCuts: [],
-    units: [{ unitIndex: 0, page: 1, section: null, table: null, text: "Page one text.", lowOcrConfidence: false }],
+    units: [{ unitIndex: 0, page: 1, section: null, table: null, text: "Page one text.", lowOcrConfidence: false, includesHidden: false }],
   },
   {
     readingPage: 1,
@@ -49,7 +50,7 @@ const pages: ReviewText[] = [
     textSource: "artifacts",
     lowConfidencePages: [{ readingPage: 2, page: 3 }],
     textCuts: [],
-    units: [{ unitIndex: 1, page: 2, section: null, table: null, text: "<b>Page two</b> text.", lowOcrConfidence: false }],
+    units: [{ unitIndex: 1, page: 2, section: null, table: null, text: "<b>Page two</b> text.", lowOcrConfidence: false, includesHidden: false }],
   },
   {
     readingPage: 2,
@@ -58,7 +59,7 @@ const pages: ReviewText[] = [
     textSource: "artifacts",
     lowConfidencePages: [{ readingPage: 2, page: 3 }],
     textCuts: [],
-    units: [{ unitIndex: 2, page: 3, section: null, table: null, text: "Page three text.", lowOcrConfidence: true }],
+    units: [{ unitIndex: 2, page: 3, section: null, table: null, text: "Page three text.", lowOcrConfidence: true, includesHidden: false }],
   },
 ];
 
@@ -119,7 +120,7 @@ describe("DocumentReview full text (#848)", () => {
             { readingPage: 2, page: 2 },
           ],
           textCuts: [],
-          units: [{ unitIndex: asked.readingPage, page: 2, section: null, table: null, text: `Part ${asked.readingPage + 1}.`, lowOcrConfidence: true }],
+          units: [{ unitIndex: asked.readingPage, page: 2, section: null, table: null, text: `Part ${asked.readingPage + 1}.`, lowOcrConfidence: true, includesHidden: false }],
         });
       }
       return Response.json({});
@@ -267,5 +268,26 @@ describe("DocumentReview full text (#848)", () => {
     press(/^Read the full text: synthetic\.pdf/);
     await waitFor(() => expect(text()).toContain("You do not have permission to review this document."));
     expect(text()).not.toContain("server text");
+  });
+});
+
+describe("hidden cells in the full text (#463)", () => {
+  it("says so beside each part that holds one, and beside no other", async () => {
+    const part = (unitIndex: number, table: string | null, words: string, includesHidden: boolean) =>
+      ({ unitIndex, page: null, section: null, table, text: words, lowOcrConfidence: false, includesHidden });
+    const page: ReviewText = {
+      ...pages[0]!,
+      readingPageCount: 1,
+      lowConfidencePages: [],
+      units: [part(0, "Specs!A2", "seen", false), part(1, "Specs!A3", "unseen", true), part(2, null, "no address", true)],
+    };
+    fetchMock.mockImplementation(async () => Response.json(page));
+    render(<DocumentReview items={[item]} hasMore={false} />);
+    press(/^Read the full text: synthetic\.pdf/);
+    await waitFor(() => expect(text()).toContain("unseen"));
+    const partOf = (words: string) => screen.getByText(words, { exact: true }).parentElement?.textContent;
+    expect(partOf("seen")).toBe("Specs!A2seen");
+    expect(partOf("unseen")).toBe("Specs!A3Includes hidden cellsunseen");
+    expect(partOf("no address")).toBe("Includes hidden cellsno address");
   });
 });

@@ -50,6 +50,7 @@ const unit = {
   table_ref: null,
   body_text: "Synthetic page 2.",
   low_ocr_confidence: true,
+  includes_hidden: true,
   data_class: "internal",
   text_source: "artifacts",
   low_confidence_pages: [{ reading_page: 1, page: 2 }],
@@ -68,12 +69,12 @@ describe("readReviewText", () => {
         textSource: "artifacts",
         lowConfidencePages: [{ readingPage: 1, page: 2 }],
         textCuts: [{ readingPage: 2, page: 3, certain: true }, { readingPage: null, page: null, certain: false }],
-        units: [{ unitIndex: 1, page: 2, section: null, table: null, text: "Synthetic page 2.", lowOcrConfidence: true }],
+        units: [{ unitIndex: 1, page: 2, section: null, table: null, text: "Synthetic page 2.", lowOcrConfidence: true, includesHidden: true }],
       },
     });
     expect(calls).toEqual([
       {
-        url: "https://postgrest.test/rpc/read_knowledge_review_text_v1",
+        url: "https://postgrest.test/rpc/read_knowledge_review_text_v2",
         body: { p_source_version_id: VERSION, p_reading_page: 1, p_organisation_id: ORG },
         authorization: `Bearer ${TOKEN}`,
       },
@@ -117,6 +118,7 @@ describe("readReviewText", () => {
   it.each([
     ["an extra column", [{ ...unit, organisation_id: ORG }]],
     ["a missing low-confidence flag", [{ ...unit, low_ocr_confidence: undefined }]],
+    ["no answer on whether cells were hidden (#463)", [{ ...unit, includes_hidden: undefined }]],
     ["no answer on whether text was cut (#876)", [{ ...unit, text_cuts: undefined }]],
     ["a class M1 does not ingest", [{ ...unit, data_class: "restricted" }]],
     ["another reading page", [{ ...unit, reading_page: 2 }]],

@@ -111,6 +111,17 @@ describe("createDefaultIndexChunker (T-113, F12 locators from extraction_artifac
     ]);
   });
 
+  it("passes the hidden mark of an XLSX artifact on to its chunk (#463)", async () => {
+    const chunks = await createDefaultIndexChunker().chunk({
+      ...job,
+      artifacts: [
+        { artifactIndex: 0, bodyText: "1.4 m", locator: { table: "S!B3:C3", hidden: true } },
+        { artifactIndex: 1, bodyText: "1.6 m", locator: { table: "S!B4:C4" } },
+      ],
+    });
+    expect(chunks.map((chunk) => [chunk.table, chunk.hidden])).toEqual([["S!B3:C3", true], ["S!B4:C4", undefined]]);
+  });
+
   it("ignores locator values of the wrong type rather than writing them", async () => {
     const chunks = await createDefaultIndexChunker().chunk({
       ...job,

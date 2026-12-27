@@ -288,6 +288,7 @@ function chunksToWriteRows(
     if (chunk.page !== undefined) locator.page = chunk.page;
     if (chunk.section !== undefined) locator.section = chunk.section;
     if (chunk.table !== undefined) locator.table = chunk.table;
+    if (chunk.hidden) locator.hidden = true;
     if (chunk.headings.length > 0) locator.headings = chunk.headings;
     if (Object.keys(locator).length > 0) row.locator = locator;
     const embedding = vectors?.get(chunk.chunkId);

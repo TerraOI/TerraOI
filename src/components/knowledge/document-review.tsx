@@ -224,6 +224,12 @@ function ReviewCard({
         </p>
       )}
       {item.contentMayBeMissing ? <p className={styles.message}>Some content of this file may be missing.</p> : null}
+      {item.includesHidden ? (
+        <p className={styles.message}>
+          Includes hidden cells. They are hidden in the original file, and answers can use them after you publish. The
+          full text shows which parts have them.
+        </p>
+      ) : null}
       {hasText && item.excerpt !== null ? (
         <>
           <p id={`${id}-text`} className={formStyles.helpText}>
