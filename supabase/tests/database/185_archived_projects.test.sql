@@ -227,6 +227,19 @@ select is(pg_temp.reasons(), 'sources_span_projects sources_span_projects 2',
 reset role;
 
 -- ---------------------------------------------------------------- the worker: processing finishes, nothing is published
+-- Block 6 is a note that nobody reviewed, in a collection that publishes notes by itself.
+update public.knowledge_collections set auto_publish = true where key like 'c185-%';
+insert into public.knowledge_sources (id, organisation_id, collection_id, kind, external_id, owner_user_id)
+select pg_temp.id('61', 6, n), '11111111-1111-4111-8111-111111111111', pg_temp.id('51', 0, n), 'note', 'syn-185-6' || n,
+       '00000000-0000-4000-8000-0000000000a4' from t_case;
+insert into public.source_versions (id, organisation_id, source_id, collection_id, version_number, uploaded_by, data_class,
+                                    content_hash, object_ref, state, parser_generation)
+select pg_temp.id('71', 6, n), '11111111-1111-4111-8111-111111111111', pg_temp.id('61', 6, n), pg_temp.id('51', 0, n), 1,
+       '00000000-0000-4000-8000-0000000000a4', 'internal', md5('185-6' || n) || md5('185t-6' || n),
+       'knowledge/11111111-1111-4111-8111-111111111111/' || pg_temp.id('61', 6, n) || '/v1.pdf', 'indexing', 'v1' from t_case;
+insert into public.knowledge_chunks (id, organisation_id, source_version_id, chunk_index, locator, body_text, data_class, token_count)
+select pg_temp.id('81', 6, n), '11111111-1111-4111-8111-111111111111', pg_temp.id('71', 6, n), 0, '{"page":1}',
+       'Synthetic archived note.', 'internal', 3 from t_case;
 insert into job_api.worker_credentials (label, token_hash, executor, organisations) values
   ('syn-185', md5('185w') || md5('185w2'), 'cloud_worker', array['11111111-1111-4111-8111-111111111111']::uuid[]);
 insert into public.ingestion_jobs (id, organisation_id, source_version_id, stage, executor, status, data_class, parser_generation,
@@ -234,7 +247,7 @@ insert into public.ingestion_jobs (id, organisation_id, source_version_id, stage
 select pg_temp.id(case s when 'index' then '95' else '96' end, b, n), '11111111-1111-4111-8111-111111111111', pg_temp.id('71', b, n), s,
        'cloud_worker', case s when 'index' then 'succeeded' else 'leased' end, 'internal', 'v1', 1, 1,
        case s when 'publish' then 'syn-lease' end, case s when 'publish' then now() + interval '5 minutes' end, 1
-  from t_case, unnest(array['index', 'publish']) s, unnest(array[1, 4]) b;
+  from t_case, unnest(array['index', 'publish']) s, unnest(array[1, 4, 6]) b;
 create function pg_temp.worker(p_b int, p_n int) returns text language plpgsql as $fn$
 begin
   return (select o_outcome from job_api.publish_version_v1(md5('185w') || md5('185w2'), pg_temp.id('96', p_b, p_n),
@@ -243,7 +256,7 @@ exception when others then return sqlstate;
 end;
 $fn$;
 create temp table t_worker as select b, n, pg_temp.worker(b, n) as result
-  from (values (4, 1), (4, 2), (4, 3), (1, 1)) as w(b, n);
+  from (values (4, 1), (4, 2), (4, 3), (1, 1), (6, 1), (6, 3)) as w(b, n);
 create function pg_temp.worker_state(p_b int, p_n int) returns text language sql as $fn$
   select w.result || ' ' || v.state || ' ' || j.status || ' '
          || case when s.current_version_id = v.id then 'current' else 'not current' end
@@ -253,10 +266,11 @@ create function pg_temp.worker_state(p_b int, p_n int) returns text language sql
     join public.ingestion_jobs j on j.id = pg_temp.id('96', p_b, p_n)
    where w.b = p_b and w.n = p_n;
 $fn$;
-select is(pg_temp.worker_state(4, 1) || ' | ' || pg_temp.worker_state(4, 2),
-  'awaiting_review awaiting_review succeeded not current | awaiting_review awaiting_review succeeded not current',
-  '18 the worker finishes an approved version of an archived project and does not publish it');
-select is(pg_temp.worker_state(4, 3), 'published published succeeded current', '19 another project''s approved version is published');
+select is(array[pg_temp.worker_state(4, 1), pg_temp.worker_state(4, 2), pg_temp.worker_state(6, 1)],
+  array_fill('awaiting_review awaiting_review succeeded not current'::text, array[3]),
+  '18 the worker finishes an approved version, and a note that needs no review, and publishes neither in an archived project');
+select is(array[pg_temp.worker_state(4, 3), pg_temp.worker_state(6, 3)],
+  array_fill('published published succeeded current'::text, array[2]), '19 another project''s version and note are published');
 select is(pg_temp.worker_state(1, 1), 'already_published published succeeded current',
   '20 a version that was already published stays as it is, and its job is not left to fail');
 
@@ -270,8 +284,10 @@ select is(pg_temp.done(1) || ' ' || pg_temp.done(2), pg_temp.all_done('ok') || '
   '22 restored: and can do everything again');
 select is(pg_temp.reasons(), 'audience_wider_than_sources audience_wider_than_sources 4',
   '23 restored: the open project is the common audience again');
-select is(public.publish_knowledge_version_v1('11111111-1111-4111-8111-111111111111', pg_temp.id('71', 4, 1)), pg_temp.id('71', 4, 1),
-  '24 restored: a reviewer publishes the version the worker held back');
+select is(array(select public.publish_knowledge_version_v1('11111111-1111-4111-8111-111111111111', pg_temp.id('71', b, 1))
+                  from unnest(array[4, 6]) with ordinality as u(b, ord) order by ord),
+  array[pg_temp.id('71', 4, 1), pg_temp.id('71', 6, 1)],
+  '24 restored: a reviewer publishes the version and the note that the worker held back');
 reset role;
 
 select * from finish();
