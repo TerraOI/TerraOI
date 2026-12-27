@@ -1789,7 +1789,7 @@ isOneToOne: false
                            },
 "read_eval_source_chunks_v1":
 { Args: { "p_chunk_id": string,"p_from_index": number,"p_limit": number,"p_organisation_id": string,"p_page": number,"p_source_version_id": string }; Returns: {
-              "o_body_text": string,"o_chunk_id": string,"o_chunk_index": number,"o_data_class": string,"o_file_name": string,"o_locator": Json,"o_version_number": number
+              "o_body_text": string,"o_chunk_id": string,"o_chunk_index": number,"o_data_class": string,"o_file_name": string,"o_locator": Json,"o_next_index": number,"o_version_number": number
             }[]
                            },
 "read_knowledge_review_text_v1":
