@@ -2,7 +2,7 @@
 
 Status: **proposed**; the four cases and their limits are the owner's ruling on [#687](https://github.com/TerraOI/TerraOI/issues/687) (2026-12-24), the mechanism below is for the reviewer · Date: 2026-12-27 · Lane: shared (implementation)
 Plan refs: §7.5, §9.1, §9.4; F14, F22
-Related: [ADR-0012](0012-control-plane-role.md) (the provisioning login), [ADR-0014](0014-citation-source-object.md)
+Related: [ADR-0012](0012-control-plane-role.md) (the provisioning login), [ADR-0014](0014-reader-access-to-cited-objects.md)
 
 ## Context
 
