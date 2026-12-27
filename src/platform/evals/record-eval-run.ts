@@ -54,6 +54,8 @@ export function buildRecordEvalRunBodies(
     chain_config: run.chainConfig,
     corpus_generation: run.corpusGeneration,
     status: run.status,
+    asker: run.asker,
+    index_generations: run.indexGenerations,
   };
 
   if (run.auditAttempts !== undefined) {
@@ -110,6 +112,9 @@ function scoreRowToRpc(row: EvalCaseScore, caseUuid: string): Record<string, unk
           answered_capability_tier: row.answeredCapabilityTier,
         }
       : {}),
+    ...(row.expectedPassages === undefined
+      ? {}
+      : { expected_ranks: row.expectedPassages.ranks, cited_expected: row.expectedPassages.cited }),
   };
 }
 

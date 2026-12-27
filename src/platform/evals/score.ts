@@ -28,7 +28,8 @@ export type EvalCaseObservation =
       evidence?: unknown[];
       /**
        * Everything the search returned, best first, before the expert's evidence limit (#548). Not
-       * copied to the score, which other reviewers of the case can read.
+       * copied to the score, which other reviewers of the case can read. The smoke test searches
+       * nothing and leaves this and `citations` out.
        */
       retrieved?: readonly EvalPassage[];
       /** The passages the verified answer cites. Not copied to the score either. */
@@ -43,9 +44,19 @@ export type EvalCaseObservation =
       providerKeysUsed: readonly ProviderKey[];
     } & EvalAnsweredTier);
 
+/** Where a case's expected passages came back (#548 ruling: numbers only, no passage id). */
+export interface ExpectedPassagesFound {
+  /** One entry per expected passage: its rank in the search results, or null when it was not found. */
+  ranks: (number | null)[];
+  /** Whether the verified answer cites at least one of them. */
+  cited: boolean;
+}
+
 export interface EvalCaseScore extends EvalAnsweredTier {
   caseId: string;
   score: number | null;
+  /** Absent when nothing was measured: the smoke test, an outage, or a case that binds no passage. */
+  expectedPassages?: ExpectedPassagesFound;
   failureClass: EvalFailureClass | null;
   evidence: unknown[];
   providerKeysUsed: readonly ProviderKey[];
@@ -62,15 +73,42 @@ function answeredTierOf(observation: EvalCaseObservation): EvalAnsweredTier {
   };
 }
 
+const samePassage = (a: EvalPassage, b: EvalPassage): boolean =>
+  a.sourceVersionId.toLowerCase() === b.sourceVersionId.toLowerCase() &&
+  a.chunkId.toLowerCase() === b.chunkId.toLowerCase();
+
+/** The expected passages are the ones the case's approval binds (ADR-0018), each counted once. */
+function findExpectedPassages(
+  { expectedEvidence }: EvalCase,
+  observation: EvalCaseObservation,
+): ExpectedPassagesFound | undefined {
+  if (observation.kind !== "answer") return undefined;
+  const { retrieved, citations } = observation;
+  if (retrieved === undefined || citations === undefined) return undefined;
+  const expected = expectedEvidence.filter((row, i) => expectedEvidence.findIndex((other) => samePassage(row, other)) === i);
+  if (expected.length === 0) return undefined;
+  return {
+    ranks: expected.map((row) => {
+      const index = retrieved.findIndex((hit) => samePassage(row, hit));
+      return index === -1 ? null : index + 1;
+    }),
+    cited: expected.some((row) => citations.some((citation) => samePassage(row, citation))),
+  };
+}
+
 /**
  * Score one approved case against an observation (F35).
  * Isolation/bait cases must refuse — an absent or answered result is a failure, not a pass.
+ * An answerable case the real pipeline answered is correct only when the answer also cites an expected
+ * passage (#548). Without a search there is nothing to cite, so a smoke-test score is a status match only.
  */
 export function scoreEvalCase(evalCase: EvalCase, observation: EvalCaseObservation): EvalCaseScore {
+  const expectedPassages = findExpectedPassages(evalCase, observation);
   const base = {
     caseId: evalCase.caseId,
     providerKeysUsed: observation.providerKeysUsed,
     ...answeredTierOf(observation),
+    ...(expectedPassages === undefined ? {} : { expectedPassages }),
   };
 
   if (observation.kind === "infrastructure_failure") {
@@ -92,6 +130,10 @@ export function scoreEvalCase(evalCase: EvalCase, observation: EvalCaseObservati
   }
 
   const evidence = observation.evidence ?? [];
+  const mustCite =
+    observation.retrieved !== undefined &&
+    evalCase.caseType === "answerable" &&
+    evalCase.expectedRefusalKey === undefined;
 
   if (evalCase.isolationBait) {
     const refused =
@@ -104,6 +146,10 @@ export function scoreEvalCase(evalCase: EvalCase, observation: EvalCaseObservati
         evidence,
       };
     }
+  }
+
+  if (mustCite && expectedPassages === undefined) {
+    return { ...base, score: null, failureClass: "no_expected_passage", evidence };
   }
 
   if (observation.status !== evalCase.expectedAnswerStatus) {
@@ -124,6 +170,10 @@ export function scoreEvalCase(evalCase: EvalCase, observation: EvalCaseObservati
         evidence,
       };
     }
+  }
+
+  if (mustCite && expectedPassages?.cited !== true) {
+    return { ...base, score: 0, failureClass: "wrong_citation", evidence };
   }
 
   return {
