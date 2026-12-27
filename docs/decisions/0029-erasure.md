@@ -41,10 +41,26 @@ The version rows stay, so uploads and past answers still point at something. Cop
 
 **Refused:** a connector document, because its text also lives in the connected system. There are none today.
 
+### One person
+
+The erasure works for one organization, because the same person can belong to several.
+
+Deleted: the membership with its roles and projects, their conversations, the notes that were never approved, their form drafts and their invitation. What they did for the company stays: uploads, approved notes, submitted forms, reviews and test cases.
+
+**The sign-in goes when no other organization has them as a member.** With it go the name, the address, the pilot inquiry from that address and their lines in Supabase's sign-in log. Until then the other organization still needs all of these.
+
+**The profile row stays, as an id without a name or an address.** About twenty columns name a person, most of them in rows that never change. Pointing them all at one "erased person" would open each of those guards. The foreign key from `profiles` to `auth.users` is dropped for this. A trigger empties the profile when its user is deleted, also in the Supabase dashboard.
+
+**Refused:** the last admin of an organization. Someone else has to be admin first.
+
 ## Consequences
 
+- An erased person's id still connects what they did for the company. Only a backup can still connect it to a name.
+- A name inside a document, a note or a colleague's question is not found. Erase that document or conversation.
+- An invitation from another organization to the same address stays there.
+
 - An answer can use a document without citing it, or repeat an earlier answer in the same conversation. No table says so, so such text is not found. Erase the conversation when that matters.
-- A note that was never approved, and a form draft, are not documents. Nothing erases them yet; that belongs to the person case.
+- A note that was never approved, and a form draft, are not documents. They are erased with their author.
 - A corrected form is a document of its own. Erasing the correction leaves the form it corrected, and the other way round.
 - `source_versions.content_hash` stays, and a note's `retry_request_digest`. Both are SHA-256 values. Someone who has the same file or text could confirm that it was here.
 - The database owner can still delete a document's rows directly when nothing cites them. No other role can.
