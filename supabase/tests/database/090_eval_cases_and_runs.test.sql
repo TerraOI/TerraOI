@@ -956,9 +956,9 @@ select ('c0900000-0000-4000-8000-' || lpad(i::text, 12, '0'))::uuid,
 -- Run 1 is the evidence for 2.0.0. The rest carry identical, passing results but are bound to
 -- another version, another expert, a failed run, the withdrawn version, or a second good run.
 insert into public.eval_runs (id, organisation_id, expert_key, expert_version, chain_config,
-                              corpus_generation, status, started_at, finished_at)
+                              corpus_generation, status, started_at, finished_at, asker)
 select v.id::uuid, '11111111-1111-4111-8111-111111111111', v.expert_key, v.version, d.model_chains,
-       'synth-corpus-090-publish', v.status, now(), now()
+       'synth-corpus-090-publish', v.status, now(), now(), 'pipeline'
   from public.expert_definitions d
  cross join (values
    ('d0900000-0000-4000-8000-000000000001', 'pub090-expert', '2.0.0', 'completed'),
@@ -969,8 +969,10 @@ select v.id::uuid, '11111111-1111-4111-8111-111111111111', v.expert_key, v.versi
    ('d0900000-0000-4000-8000-000000000006', 'pub090-expert', '2.0.0', 'completed')
  ) as v(id, expert_key, version, status)
  where d.expert_key = 'uav-expert' and d.version = '1.0.0';
-insert into public.eval_results (organisation_id, run_id, case_id, score, failure_class)
+insert into public.eval_results (organisation_id, run_id, case_id, expected_ranks, cited_expected, score, failure_class)
 select '11111111-1111-4111-8111-111111111111', r.id, c.id,
+       case when c.case_type = 'answerable' then '{1}'::integer[] end,
+       case when c.case_type = 'answerable' then true end,
        case when c.case_key in ('PUB-21', 'PUB-22', 'PUB-23', 'PUB-24', 'PUB-25') then 0 else 1 end,
        case when c.case_key in ('PUB-21', 'PUB-22', 'PUB-23', 'PUB-24', 'PUB-25') then 'wrong_answer_status' end
   from public.eval_runs r
@@ -1073,8 +1075,8 @@ select is(pg_temp.try_as('service_role', $$ select 1 from toi_control.publish_ex
 select is(pg_temp.try_as('toi_control_plane', $$ select 1 from toi_control.publish_expert_release_v1('11111111-1111-4111-8111-111111111111', 'pub090-expert', '2.0.0', 'd0900000-0000-4000-8000-000000000001', 'x', 'y') $$),
   '42501', '79 toi_control_plane cannot execute publish_expert_release_v1');
 
--- today nothing stores Recall@10 or the unsupported-claim count, so even a perfect stored run
--- is refused, and the refusal names exactly those two.
+-- Nothing stores the unsupported-claim count, and these cases bind no expected passage, so no Recall@10
+-- can be measured on them (#548). Even a perfect stored run is refused, and the refusal names those two.
 select is(pg_temp.publish_after(null),
   '23514: expert release not published, unmet: unsupported_normative_claims, recall_at_10',
   '80 with no recorded recall or unsupported-claim count, an otherwise passing run is refused');
@@ -1085,9 +1087,8 @@ select is(
   'unsupported_normative_claims,recall_at_10',
   '81 the gate reports the two unmeasured facts as null, not as zero or as a pass');
 
--- STAND-INS, rolled back with this file: from here the two readers return test settings, because no
--- table can hold these facts yet. They prove the rest of the gate and its limits, not a real
--- measurement. The change that stores the facts replaces the readers, and these with real rows.
+-- STAND-INS, rolled back with this file: from here the two readers return test settings. They prove the
+-- rest of the gate and its limits, not a real measurement. 178 tests the real recall reader on stored rows.
 create or replace function toi_control.eval_run_recall_at_10_v1(p_organisation_id uuid, p_run_id uuid)
 returns numeric language sql stable as $$ select nullif(current_setting('t090.recall', true), '')::numeric $$;
 create or replace function toi_control.eval_run_unsupported_claims_v1(p_organisation_id uuid, p_run_id uuid)
@@ -1277,7 +1278,7 @@ select is(
   (select jsonb_array_length(checks) from toi_control.expert_publications
     where expert_key = 'pub090-expert' and expert_version = '2.0.0'
       and not jsonb_path_exists(checks, '$[*] ? (@.passed != true)')),
-  8, '124 the record keeps all eight checks, each passed');
+  9, '124 the record keeps all nine checks, each passed');
 select ok(
   (select r.already_published and not p.already_published
       and r.publication_id = p.publication_id and r.approved_by = 'Synthetic Owner'
