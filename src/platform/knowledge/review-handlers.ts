@@ -84,6 +84,7 @@ const FAILURE_STATUS: Record<ReviewRpcFailureKind, number> = {
   tenancy: 403,
   constraint: 409,
   rejected: 409,
+  newer_version: 409,
   backend_failure: 503,
   not_configured: 503,
 };
