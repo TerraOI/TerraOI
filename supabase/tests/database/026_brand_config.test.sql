@@ -15,7 +15,7 @@ create extension if not exists pgtap with schema extensions;
 -- COUNT: assertions below, numbered in their messages. `plan` equals that count exactly:
 -- CI's `database` job is the venue for this file (no builder machine has Docker), and a `plan(N)`
 -- that does not match the assertions that run is a red run, not a warning.
-select plan(59);
+select plan(65);
 
 -- Error-as-SQLSTATE helpers. SECURITY INVOKER on purpose: they run as the role under test.
 create function pg_temp.try_scope(p_organisation_id uuid) returns text
@@ -599,6 +599,38 @@ reset role;
 select is((select result from t_out where case_name = 'put_authenticated_no_grant'), '42501',
   '56 authenticated EXECUTE on put is refused by the missing grant (42501) before set_tenant_scope '
   || 'or brand.admin runs: the behavioural pin for test 9 / ruling 4');
+
+-- ---------------------------------------------------------------- 57-62 the app's length limits (#685)
+-- The app counts UTF-16 units and SQL counts bytes, so SQL is never the looser of the two. The values at
+-- the limit are the ones src/platform/branding/tenant-brand.test.ts and stored-reply-to.test.ts load.
+create function pg_temp.try_contact(p_support_url text, p_reply_to text) returns text
+language plpgsql security invoker as $fn$
+declare
+  v_constraint text;
+begin
+  update public.tenant_brands set support_url = p_support_url, email_reply_to = p_reply_to
+   where organisation_id = '11111111-1111-4111-8111-111111111111';
+  return 'ok';
+exception when check_violation then
+  get stacked diagnostics v_constraint = constraint_name;
+  return v_constraint;
+end;
+$fn$;
+create temp table t_contact as select
+  'https://company1.example/' || repeat('a', 375) as url_400,
+  repeat('a', 237) || '@company1.example' as reply_254;
+
+select is((select octet_length(url_400) || '/' || octet_length(reply_254) || ' ' || pg_temp.try_contact(url_400, reply_254)
+             from t_contact), '400/254 ok',
+  '57 a support link of 400 bytes and a reply-to address of 254 are stored (#685)');
+select is((select pg_temp.try_contact(url_400 || 'a', null) from t_contact), 'tenant_brands_support_url_length',
+  '58 a support link of 401 bytes is refused: the app would drop the whole brand');
+select is((select pg_temp.try_contact(null, 'a' || reply_254) from t_contact), 'tenant_brands_email_reply_to_length',
+  '59 a reply-to address of 255 bytes is refused: the app could not read it');
+select is((select pg_temp.try_contact(left(url_400, 399) || 'é', null) from t_contact), 'tenant_brands_support_url_length',
+  '60 the limit is in bytes: 400 characters that take 401 bytes are refused');
+select is(pg_temp.try_contact(null, null), 'ok', '61 both fields may still be missing');
+select is(pg_temp.try_contact(null, ''), 'ok', '62 and the reply-to address may still be empty');
 
 select * from finish();
 rollback;

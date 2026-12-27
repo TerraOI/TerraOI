@@ -48,6 +48,7 @@ Plan refs: §4.2, §4.4; F02, F05 (invite part)
 [#470 ruling](https://github.com/TerraOI/TerraOI/issues/470) (owner decision, 2026-12-24), with [T-202](./T-202-tenant-admin.md) and [T-301](./T-301-forms-templates.md).
 - **A request body that breaks off is a 400, never a 500, and nothing after it runs.** Sign-in, sign-out and set-password answer a bare 400. Forms and admin answer `invalid_request` in their usual JSON shape.
 - **Answer feedback, submission audiences and eval review** answer 400 for this error only, with their own error codes. A body that arrives whole but is not valid is still a 422 there.
+- **The invitation link and the pilot inquiry follow the same rule** ([#996 ruling](https://github.com/TerraOI/TerraOI/issues/996), 2026-12-26). `POST /auth/invitation` answers 400 with `{"error":"body_incomplete"}`, which the page shows as a connection fault with "Try again". A bare 400 there still means that the link is not complete. `POST /api/pilot-inquiry` answers 400 with an `error` sentence.
 
 ## Supervisor rulings to apply (2026-11-09)
 These supersede anything below that disagrees.

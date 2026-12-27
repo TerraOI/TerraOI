@@ -1,5 +1,5 @@
--- T-312 (#548 part 2, provisional on #1009): the lead's marks, and the publication gate that reads them.
--- Migration: 20261226110000_eval_marks.sql. Slot 180. Written first.
+-- T-312 (#548 part 2, #1009): the lead's marks, and the publication gate that reads them.
+-- Migration: 20261227070000_eval_marks.sql. Slot 180. Written first.
 -- a1 (Site A, evals.review admin) and a2 (outside Site A, write) mark; a4 has no evals.review; a3 is suspended;
 -- b1 is company2's reviewer. Fixture: a synthetic expert with 40 approved cases. All text is synthetic (AGENTS.md §4.7).
 begin;

@@ -53,6 +53,9 @@ export function loadAndParseCase(path: string, expectedExpertKey: string): EvalC
   if (parsed.status !== "drafted") {
     throw new Error(`${path}: an approved case is never committed; it stays in the database (#963)`);
   }
+  if (parsed.expectedFixtures.length === 0) {
+    throw new Error(`${path}: a committed draft names a synthetic document; one for real documents stays in the database (#999)`);
+  }
   return parsed;
 }
 

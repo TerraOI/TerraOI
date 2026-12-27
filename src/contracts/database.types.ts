@@ -501,14 +501,14 @@ isOneToOne: false
                   ]
                 },"form_submissions": {
                   Row: {
-                    "body_text": string | null,"created_at": string,"created_by": string,"id": string,"organisation_id": string,"project_id": string | null,"source_id": string | null,"source_version_id": string | null,"state": string,"supersedes_submission_id": string | null,"template_id": string,"template_version": string,"updated_at": string,"values_json": NonNullable<Json>
+                    "body_text": string | null,"created_at": string,"created_by": string,"id": string,"organisation_id": string,"project_id": string | null,"revision": number,"source_id": string | null,"source_version_id": string | null,"state": string,"supersedes_submission_id": string | null,"template_id": string,"template_version": string,"updated_at": string,"values_json": NonNullable<Json>
                   }
                   ComputedFields: never
                   Insert: {
-                    "body_text"?: string | null,"created_at"?: string,"created_by": string,"id"?: string,"organisation_id": string,"project_id"?: string | null,"source_id"?: string | null,"source_version_id"?: string | null,"state"?: string,"supersedes_submission_id"?: string | null,"template_id": string,"template_version": string,"updated_at"?: string,"values_json": NonNullable<Json>
+                    "body_text"?: string | null,"created_at"?: string,"created_by": string,"id"?: string,"organisation_id": string,"project_id"?: string | null,"revision"?: number,"source_id"?: string | null,"source_version_id"?: string | null,"state"?: string,"supersedes_submission_id"?: string | null,"template_id": string,"template_version": string,"updated_at"?: string,"values_json": NonNullable<Json>
                   }
                   Update: {
-                    "body_text"?: string | null,"created_at"?: string,"created_by"?: string,"id"?: string,"organisation_id"?: string,"project_id"?: string | null,"source_id"?: string | null,"source_version_id"?: string | null,"state"?: string,"supersedes_submission_id"?: string | null,"template_id"?: string,"template_version"?: string,"updated_at"?: string,"values_json"?: NonNullable<Json>
+                    "body_text"?: string | null,"created_at"?: string,"created_by"?: string,"id"?: string,"organisation_id"?: string,"project_id"?: string | null,"revision"?: number,"source_id"?: string | null,"source_version_id"?: string | null,"state"?: string,"supersedes_submission_id"?: string | null,"template_id"?: string,"template_version"?: string,"updated_at"?: string,"values_json"?: NonNullable<Json>
                   }
                   Relationships: [
                     {
@@ -1760,6 +1760,11 @@ isOneToOne: false
               "created_at": string,"id": string,"supersedes_submission_id": string,"template_id": string,"template_version": string,"updated_at": string,"values_json": Json
             }[]
                            },
+"list_form_drafts_v2":
+{ Args: { "p_organisation_id": string,"p_template_id": string }; Returns: {
+              "created_at": string,"id": string,"revision": number,"supersedes_submission_id": string,"template_id": string,"template_version": string,"updated_at": string,"values_json": Json
+            }[]
+                           },
 "list_form_templates_v1":
 { Args: { "p_organisation_id": string }; Returns: {
               "data_class": string,"default_collection_id": string,"description": string,"id": string,"json_schema": Json,"name": string,"organisation_id": string,"project_id": string,"published_at": string,"scope": string,"service_key": string,"status": string,"ui_hints": Json,"version": string
@@ -1812,6 +1817,9 @@ isOneToOne: false
                            },
 "member_has_evals_review":
 { Args: { "p_min_level": string,"p_organisation_id": string }; Returns: boolean
+                           },
+"open_eval_expert_release_v1":
+{ Args: { "p_expert_key": string,"p_expert_version": string,"p_organisation_id": string }; Returns: string
                            },
 "own_display_name_v1":
 { Args: { "p_organisation_id": string }; Returns: string
@@ -1885,6 +1893,9 @@ isOneToOne: false
               "index_generation": number,"parser_generation": string,"text_source": string
             }[]
                            },
+"reviewable_submission_ids":
+{ Args: Record<PropertyKey, never>; Returns: string[]
+                           },
 "revoke_membership_role_v1":
 { Args: { "p_organisation_id": string,"p_role_id": string,"p_user_id": string }; Returns: undefined
                            },
@@ -1925,6 +1936,11 @@ isOneToOne: false
 "submission_author_name":
 { Args: { "p_submission_id": string }; Returns: string
                            },
+"submission_author_names":
+{ Args: Record<PropertyKey, never>; Returns: {
+              "author_name": string,"submission_id": string
+            }[]
+                           },
 "submission_data_class":
 { Args: { "p_agent_run_id": string,"p_cited_source_version_ids": (string)[],"p_context_data_class": string }; Returns: string
                            },
@@ -1934,11 +1950,17 @@ isOneToOne: false
 "submit_form_v1":
 { Args: { "p_organisation_id": string,"p_submission_id": string }; Returns: string
                            },
+"submit_form_v2":
+{ Args: { "p_organisation_id": string,"p_revision": number,"p_submission_id": string }; Returns: string
+                           },
 "tenant_vocabulary_override_is_valid":
 { Args: { "p_override": Json }; Returns: boolean
                            },
 "update_collection_v1":
 { Args: { "p_collection_id": string,"p_name": string,"p_organisation_id": string }; Returns: undefined
+                           },
+"update_form_draft_v1":
+{ Args: { "p_organisation_id": string,"p_revision": number,"p_submission_id": string,"p_values": Json }; Returns: number
                            },
 "user_in_collection_audience":
 { Args: { "p_collection_id": string }; Returns: boolean

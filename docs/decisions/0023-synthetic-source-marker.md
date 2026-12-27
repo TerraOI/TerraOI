@@ -27,6 +27,7 @@ The operator registers the manifest hashes before loading synthetic documents. T
 
 - Unmarked sources remain ordinary documents. If the operator does not register synthetic content before loading, those sources are unmarked. A case that still names a `SYNTH-*` label is left out even then.
 - `SYNTH-*` is reserved for test documents. When a lead binds a draft to an approved company document, the label must be replaced in the case, or the case does not count.
+  - **Amended 2026-12-26** (owner's ruling on [#999](https://github.com/TerraOI/TerraOI/issues/999)). The existing draft keeps its sources. The case is written again for the real document, as a new draft with an empty `expectedFixtures`.
 - A later version of a synthetic source is synthetic, because the source is already marked. The later version's new hash is not registered, so the same bytes in another tenant stay unmarked.
 - The marker cannot be updated or deleted. A wrong mark is corrected only by a later migration written for that case.
 - A run made from the export holds no synthetic case. If a source is marked after the run, the gate drops that result and the run must be repeated.
