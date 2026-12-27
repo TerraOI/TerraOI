@@ -155,7 +155,8 @@ Committed case files are fixtures, and fixtures use synthetic or explicitly appr
    them; a CI subset that includes one is a harness bug.
 2. **Review.** A tenant-side review view (T-303 in the week-3 packet set) lists a case only to a reviewer
    who can read its expected source. The lead **approves, edits or rejects** (plan §14.1 step 3).
-   `edit` returns the case to pending with the lead's text — the previous text is not approved. `rejected`
+   `edit` returns the case to pending with the lead's text — the previous text is not approved
+   ([what an edit may change](#what-a-reviewer-may-edit)). A rejection is final. `rejected`
    never becomes a fixture, and the draft file is deleted or left in `drafts/` undecided; either way it is
    never scored.
 3. **Approve.** The reviewer identity and time are recorded server-side from `TenantContext`, never from
@@ -176,6 +177,26 @@ Committed case files are fixtures, and fixtures use synthetic or explicitly appr
    | The source's data class was raised above the case's (`evidence_outdated`) | Approve again; the class is recomputed |
    | The source was revoked (`revoked`) | Reject it, and draft a new case under a new key |
    | The approver left, or lost `evals.review` | Another reviewer approves it again |
+
+### What a reviewer may edit
+
+Owner decision on [#674](https://github.com/TerraOI/TerraOI/issues/674), 2026-12-24. `review_eval_case_v2` applies it.
+
+- **May change:** `question`, `expectedAnswerPoints`, `forbiddenClaims`, `expectedClaimTypes`, `caseType`,
+  `expectedAnswerStatus`, `expectedRefusalKey` (`null` removes it) and `citationRequired`. Any other key is refused:
+  that needs a new draft.
+- **`citationRequired`** goes to `false` only together with a `refused` or `unavailable` answer. Going back to an answer
+  needs it to be `true` again.
+- **The result must fit this format** in those eight fields. A pilot case is checked only in the fields it has.
+- **What happens:** the case is `drafted` again, without approval and evidence. The source versions that only the
+  evidence named are written into `expectedSource`, so the same people can read the case and the next approval must
+  cover the same sources. The data class and project scope stay.
+- **Revision.** Every recorded decision adds 1 to the case's revision, and every decision names the revision its
+  reviewer read. Any other revision is refused as a conflict (`22023`, detail `stale_case`), and nothing is recorded.
+- **Who and when.** The reviewer who edited a case may approve it as a separate decision; the original author may
+  not. An approved case can be edited. It can be rejected or approved again only when its approval no longer
+  counts. A case whose source was revoked can only be rejected.
+- **The review page does not offer this yet.** It still calls the functions without a revision, which cannot edit.
 
 ## 6. Blanks: decisions this layout does not make
 
