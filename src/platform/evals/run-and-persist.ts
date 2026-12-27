@@ -6,6 +6,7 @@ import type { EvalCase } from "@/contracts/eval-case";
 import type { GatewayDeps } from "@/platform/gateway/call";
 
 import { createEvalGatewayAsker, type EvalGatewayAskerConfig } from "./ask-case-gateway";
+import { createEvalPipelineAsker, type EvalPipelineAskerConfig } from "./ask-case-pipeline";
 import { createEvalAuditSink, wireEvalGateway } from "./eval-audit";
 import { caseIdToUuidFromList, listEvalCases } from "./list-eval-cases";
 import {
@@ -27,7 +28,22 @@ function composeChainFromConfig(chainConfig: Record<string, unknown>): readonly 
   return keys;
 }
 
-export interface RunExpertEvalAndPersistInput {
+/** Which asker a run uses (#548). Only the pipeline's run can pass the publication gate. */
+export type EvalAskerChoice =
+  | {
+      /** Chat's own search, compose and verify code, as the user `accessToken` belongs to. */
+      pipeline: Pick<EvalPipelineAskerConfig, "dataApi" | "loadRelease" | "gateway">;
+      gatewayDeps?: undefined;
+      gatewayTiming?: undefined;
+    }
+  | {
+      /** The model smoke test: one gateway call per case, no search. */
+      gatewayDeps: GatewayDeps;
+      gatewayTiming?: Pick<EvalGatewayAskerConfig, "maxOutputUnits" | "callTimeoutMs" | "stageDeadlineMs">;
+      pipeline?: undefined;
+    };
+
+interface RunExpertEvalAndPersistBase {
   context: TenantContext;
   accessToken: string;
   expertKey: ExpertKey;
@@ -41,14 +57,14 @@ export interface RunExpertEvalAndPersistInput {
    * Tests may still supply the map to avoid dialing the list RPC.
    */
   caseIdToUuid?: Readonly<Record<string, string>>;
-  gatewayDeps: GatewayDeps;
   recordDeps: RecordEvalRunDeps;
   /** Stable eval run id prefix for gateway metering. */
   evalRunId: string;
   tenantPolicy?: Partial<ClearanceMatrix>;
   platformClearance?: ClearanceMatrix;
-  gatewayTiming?: Pick<EvalGatewayAskerConfig, "maxOutputUnits" | "callTimeoutMs" | "stageDeadlineMs">;
 }
+
+export type RunExpertEvalAndPersistInput = RunExpertEvalAndPersistBase & EvalAskerChoice;
 
 export interface RunExpertEvalAndPersistResult {
   run: EvalRunRow;
@@ -56,7 +72,7 @@ export interface RunExpertEvalAndPersistResult {
 }
 
 /**
- * F35 end-to-end: approved cases → gateway asker → scored run row → `record_eval_run_v1`.
+ * F35 end-to-end: approved cases → the chosen asker → scored run row → `record_eval_run_v1`.
  *
  * When `caseIdToUuid` is omitted, the map is built from `list_eval_cases_v1` before persist.
  * If that list call fails, the scored `run` is still returned and `persist` fails with the list
@@ -73,15 +89,24 @@ export async function runExpertEvalAndPersist(
     organisationId: input.context.organisationId,
     evalRunId: input.evalRunId,
   });
-  const gatewayWire: EvalGatewayAskerConfig = {
-    context: input.context,
-    runId: input.evalRunId,
-    gatewayDeps: wireEvalGateway(input.gatewayDeps, evalAudit),
-    evalAudit,
-    composeChain: composeChainFromConfig(input.chainConfig),
-    tenantPolicy: input.tenantPolicy,
-    ...input.gatewayTiming,
-  };
+  const askCase =
+    input.pipeline !== undefined
+      ? createEvalPipelineAsker({
+          ...input.pipeline,
+          context: input.context,
+          accessToken: input.accessToken,
+          runId: input.evalRunId,
+          evalAudit,
+        })
+      : createEvalGatewayAsker({
+          context: input.context,
+          runId: input.evalRunId,
+          gatewayDeps: wireEvalGateway(input.gatewayDeps, evalAudit),
+          evalAudit,
+          composeChain: composeChainFromConfig(input.chainConfig),
+          tenantPolicy: input.tenantPolicy,
+          ...input.gatewayTiming,
+        });
 
   const runInput: RunExpertEvalInput = {
     expertKey: input.expertKey,
@@ -89,7 +114,7 @@ export async function runExpertEvalAndPersist(
     chainConfig: input.chainConfig,
     corpusGeneration: input.corpusGeneration,
     cases: input.cases,
-    askCase: createEvalGatewayAsker(gatewayWire),
+    askCase,
     tenantPolicy: input.tenantPolicy,
     platformClearance: input.platformClearance,
   };
