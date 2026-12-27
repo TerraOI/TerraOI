@@ -20,7 +20,7 @@
 
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(206);
+select plan(207);
 
 -- ---------------------------------------------------------------- probes: SQLSTATE or a value
 create function pg_temp.try_draft(
@@ -1518,6 +1518,10 @@ select is(pg_temp.try_raw_edit('edit_reader', 'created_by = ''00000000-0000-4000
           || '|' || pg_temp.try_raw_edit('edit_reader', format('supersedes_submission_id = %L',
                       (select result from pg_temp.drafts where tag = 'edit'))),
           '23514|23514', '198 its author and its correction link do not change');
+
+select is(pg_temp.try_raw_edit('edit', 'state = ''draft'', source_id = null, source_version_id = null, body_text = null, '
+            || 'values_json = ''{}'', revision = revision + 1') || '|' || pg_temp.stored('edit'),
+          '23514|submitted|3|third', '201 a submitted row cannot be opened again as a draft');
 
 -- A project that the author has left, then a version that has closed.
 set local role authenticated;
