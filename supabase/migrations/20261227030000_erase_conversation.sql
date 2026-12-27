@@ -87,6 +87,10 @@ create trigger messages_no_truncate before truncate on public.messages
 create trigger agent_runs_no_truncate before truncate on public.agent_runs
   for each statement execute function public.chat_refuse_direct_delete();
 
+-- Supabase grants service_role every privilege on a new table. The guards refuse it as well.
+revoke delete, truncate on table public.conversations, public.messages, public.agent_runs, public.agent_run_evidence
+  from public, anon, authenticated, service_role;
+
 -- The erasure deletes evidence while its run is still there, so the run names the conversation.
 create or replace function public.chat_run_evidence_immutable()
 returns trigger language plpgsql security definer set search_path = public, pg_temp as $$
