@@ -22,7 +22,28 @@ Deleted: the conversation, its messages, runs, answers, evidence and feedback. A
 
 **Not deleted:** a note that someone saved from an answer. It is company knowledge with its own review. The record counts these notes, and they are erased as documents.
 
+### One uploaded document
+
+SQL cannot delete a file in Storage, so one function is called twice.
+
+1. The first call erases the text of every version, the passages, the vectors and the artifacts, and stops its open jobs. The versions go to `deleting`. It answers with the files to delete, including those of repeated uploads.
+2. The owner deletes the files.
+3. The next call finds no file, writes a second record and sets the versions to `deleted`. Until then it answers with what is left.
+
+The version rows stay, so uploads and past answers still point at something. Copies are erased too:
+
+- **An answer that cites the document is emptied**, with its message. It was written from the document, and its readers have not seen it since the document was revoked (#555). The question stays. So do the run, and the quotes of its other sources.
+- A test case or eval result that names the document is blanked. The case is a draft again, and scores stay.
+
+**Not deleted:** what people wrote themselves, such as a note that cites the document. The record counts these notes.
+
+**Refused for now:** a note or a form. Its text also lives in the submission, which this function does not erase.
+
 ## Consequences
+
+- An answer can use a document without citing it, or repeat an earlier answer in the same conversation. No table says so, so such text is not found. Erase the conversation when that matters.
+- `source_versions.content_hash` stays. It is a SHA-256 of the file. Someone who has the same file could confirm that it was here.
+- The database owner can still delete a document's rows directly when nothing cites them. No other role can.
 
 - An open browser tab can send a new question with the same conversation id. That starts a new conversation with nothing in it but the new question.
 - `run_audit_commits.answer_fingerprint` stays. It is a SHA-256 of the answer. The answer cannot be read from it, but someone who guesses the exact answer could confirm the guess.
