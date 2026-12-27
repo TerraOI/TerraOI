@@ -61,7 +61,31 @@ describe("DocumentReview", () => {
     show(item({ lowOcrConfidence: true }));
     expect(text()).toContain("Low OCR confidence");
     expect(text()).toContain("Part of this document is a scan that was hard to read.");
-    expect(text()).toContain("compare the text before you approve it");
+    expect(text()).toContain("Open the file and compare the text before you approve it.");
+  });
+
+  it("opens the uploaded file in a new tab, from a button and not a link (#848)", () => {
+    const open = vi.fn();
+    vi.stubGlobal("open", open);
+    show(item({ textMissing: "certain" }));
+    expect(text()).toContain("Open the file and compare before you approve.");
+    press(/^Open the file in a new tab: synthetic\.pdf/);
+    expect(open.mock.calls).toEqual([[`/api/knowledge/review/file/${A}`, "_blank", "noopener"]]);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(screen.queryByRole("link")).toBeNull();
+  });
+
+  it("offers the file while it waits for publishing, and to the person who added it (#848)", () => {
+    show(item({ approved: true }), item({ sourceVersionId: B, mayDecide: false }));
+    expect(screen.getAllByRole("button", { name: /^Open the file/ })).toHaveLength(2);
+  });
+
+  it.each(["note", "form_submission", "connector"] as const)("offers no file for a %s (#848)", (kind) => {
+    show(item({ kind, textMissing: "certain", lowOcrConfidence: true }));
+    expect(screen.queryByRole("button", { name: /^Open the file/ })).toBeNull();
+    expect(text()).toContain("Ask for the original and compare before you approve.");
+    expect(text()).toContain("Ask for the original and compare the text before you approve it.");
+    expect(text()).not.toContain("Open the file");
   });
 
   it("says that the same file was rejected or revoked before, when, and where (#643)", () => {

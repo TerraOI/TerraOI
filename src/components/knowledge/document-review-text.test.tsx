@@ -211,12 +211,14 @@ describe("DocumentReview full text (#848)", () => {
     await waitFor(() => expect(text()).toContain("The rest of this page may be missing."));
   });
 
-  it("does not offer the uploaded file", async () => {
-    render(<DocumentReview items={[item]} hasMore={false} />);
+  it.each([
+    ["upload", "Open the file"],
+    ["note", "Ask for the original"],
+  ] as const)("the text of a cut %s says: %s (#848)", async (kind, advice) => {
+    withCuts([{ readingPage: 1, page: 2, certain: true }]);
+    render(<DocumentReview items={[{ ...item, kind }]} hasMore={false} />);
     press(/^Read the full text: synthetic\.pdf/);
-    await waitFor(() => expect(text()).toContain("Page one text."));
-    expect(screen.queryByRole("link")).toBeNull();
-    expect(text()).toContain("the file cannot be opened here");
+    expect(await screen.findByText(new RegExp(`It was cut on page 2\\..*${advice} and compare before you approve\\.`))).toBeTruthy();
   });
 
   it("moves focus to the reader heading, and back to Read the full text when it closes", async () => {

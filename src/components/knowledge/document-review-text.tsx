@@ -80,7 +80,7 @@ function lowSummary(text: ReviewText): string | null {
 }
 
 /** Whether, and where, text of the whole document is missing or may be (#876). */
-function cutSummary({ textCuts }: ReviewText): string | null {
+function cutSummary({ textCuts }: ReviewText, hasFile: boolean): string | null {
   if (textCuts.length === 0) return null;
   const located = (certain: boolean) =>
     joined(uniqueNames(textCuts.filter((cut) => cut.certain === certain && cut.readingPage !== null)));
@@ -94,7 +94,7 @@ function cutSummary({ textCuts }: ReviewText): string | null {
     unlocated(true) ? `It is not recorded where${cut === "" ? "" : " else"} it was cut.` : "",
     maybe === "" ? "" : `It may ${missing ? "also " : ""}have been cut on ${maybe}.`,
     unlocated(false) ? `It is not recorded whether ${cut === "" && maybe === "" ? "it" : "more"} was cut.` : "",
-    "Ask for the original and compare before you approve.",
+    `${hasFile ? "Open the file" : "Ask for the original"} and compare before you approve.`,
   ]
     .filter((sentence) => sentence !== "")
     .join(" ");
@@ -115,7 +115,7 @@ function uniquePages(pages: ReviewText["lowConfidencePages"]): LocatedPage[] {
   return located;
 }
 
-export function DocumentReviewText({ sourceVersionId, name }: { sourceVersionId: string; name: string }) {
+export function DocumentReviewText({ sourceVersionId, name, hasFile }: { sourceVersionId: string; name: string; hasFile: boolean }) {
   const id = useId();
   const busy = useRef(false);
   const headingRef = useRef<HTMLHeadingElement>(null);
@@ -194,7 +194,7 @@ export function DocumentReviewText({ sourceVersionId, name }: { sourceVersionId:
   const summary = lowSummary(shown);
   const heading = here === undefined ? "Full text" : `Full text, ${labelOf(here.page, shown.readingPage)}`;
   const lowHere = shown.units.some((unit) => unit.lowOcrConfidence);
-  const cuts = cutSummary(shown);
+  const cuts = cutSummary(shown, hasFile);
   const cutHere = shown.textCuts.find((cut) => cut.readingPage === shown.readingPage);
   // Cuts first: of a page's several reading pages, its button opens the one that was cut.
   const flaggedPages = uniquePages([...shown.textCuts, ...shown.lowConfidencePages]).sort(
