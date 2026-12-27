@@ -16,7 +16,15 @@ import {
   type TenantFailureReason,
 } from "@/platform/tenancy/resolve-tenant-context";
 
-import type { AdminRpcClient, AdminRpcFailureKind, PendingInvitation } from "./admin-rpc";
+import type {
+  AdminPerson,
+  AdminProject,
+  AdminRpcClient,
+  AdminRpcFailure,
+  AdminRpcFailureKind,
+  PendingInvitation,
+  ProjectMember,
+} from "./admin-rpc";
 import type { SendInvitationEmailInput } from "./invitation-email";
 
 /**
@@ -49,7 +57,27 @@ export type AdminFormView =
   | { kind: "not_found"; message: string }
   | { kind: "unavailable"; message: string };
 
-export type AdminProjectsView = AdminFormView;
+type ReadyView = Extract<AdminFormView, { kind: "ready" }>;
+type RefusedView = Exclude<AdminFormView, { kind: "ready" }>;
+
+export const PROJECTS_UNAVAILABLE_MESSAGE = "Projects could not be loaded. Please try again.";
+export const PROJECT_NOT_FOUND_MESSAGE = "This project is not available. It may have been closed.";
+/** SQL answers 42501 both to an admin who lost the permission and for a person who left, so this names both. */
+export const PROJECT_MEMBER_REFUSED_MESSAGE =
+  "The change was not made. Reload the page: this person may have left, or you may no longer manage projects.";
+
+/** A read that failed is its own state, so the page can never show it as "no projects". */
+export type AdminProjectListView =
+  | { kind: "listed"; items: AdminProject[] }
+  | { kind: "no_access"; message: string }
+  | { kind: "unavailable"; message: string };
+
+export type AdminProjectsView = RefusedView | (ReadyView & { projects: AdminProjectListView });
+
+/** One project with its members, and the active people who can still be added (#559). */
+export type AdminProjectView =
+  | RefusedView
+  | (ReadyView & { project: AdminProject; members: ProjectMember[]; candidates: AdminPerson[]; userId: string });
 
 export const INVITATIONS_UNAVAILABLE_MESSAGE = "Invitations could not be loaded. Please try again.";
 
@@ -189,8 +217,57 @@ export async function buildAdminProjectsView(input: {
   request: Request;
   hostOptions?: HostAdapterOptions;
   ports: AdminPorts;
-}): Promise<AdminFormView> {
-  return buildAdminFormView(input);
+}): Promise<AdminProjectsView> {
+  const auth = await resolveAuthenticatedContext(input);
+  if (!auth.ok) return refusedFormView(auth);
+  const view = await authenticatedFormView(input, auth);
+  if (view.kind !== "ready") return view;
+  const listed = await input.ports.adminRpc.listProjects({ context: auth.context, accessToken: auth.accessToken });
+  return { ...view, projects: listed.ok ? { kind: "listed", items: listed.projects } : refusedProjectRead(listed) };
+}
+
+function refusedProjectRead(failure: AdminRpcFailure): { kind: "no_access" | "unavailable"; message: string } {
+  return failure.kind === "tenancy"
+    ? { kind: "no_access", message: failure.message }
+    : { kind: "unavailable", message: PROJECTS_UNAVAILABLE_MESSAGE };
+}
+
+/** The members page of one project (#559). The database decides who may read each part. */
+export async function buildAdminProjectView(input: {
+  request: Request;
+  hostOptions?: HostAdapterOptions;
+  ports: AdminPorts;
+  projectId: string;
+}): Promise<AdminProjectView> {
+  const auth = await resolveAuthenticatedContext(input);
+  if (!auth.ok) return refusedFormView(auth);
+  const view = await authenticatedFormView(input, auth);
+  if (view.kind !== "ready") return view;
+
+  const notFound = { kind: "not_found", message: PROJECT_NOT_FOUND_MESSAGE } as const;
+  if (!z.uuid().safeParse(input.projectId).success) return notFound;
+  const { adminRpc } = input.ports;
+  const args = { context: auth.context, accessToken: auth.accessToken };
+  // First, because an unknown project and a missing permission are the same refusal in the members read.
+  const listed = await adminRpc.listProjects(args);
+  if (!listed.ok) return refusedProjectRead(listed);
+  const project = listed.projects.find((row) => row.id === input.projectId);
+  if (project === undefined) return notFound;
+
+  const [members, people] = await Promise.all([
+    adminRpc.listProjectMembers({ ...args, projectId: project.id }),
+    adminRpc.listActiveMembers(args),
+  ]);
+  if (!members.ok) return refusedProjectRead(members);
+  if (!people.ok) return refusedProjectRead(people);
+  const inProject = new Set(members.members.map((member) => member.userId));
+  return {
+    ...view,
+    project,
+    members: members.members,
+    candidates: people.people.filter((person) => !inProject.has(person.userId)),
+    userId: auth.context.userId,
+  };
 }
 
 export async function buildAdminCollectionsView(input: {
@@ -265,6 +342,13 @@ const MembershipRoleBodySchema = z.strictObject({
   action: z.enum(["grant", "revoke"]),
   userId: z.uuid(),
   roleId: z.uuid(),
+});
+
+const ProjectMemberBodySchema = z.strictObject({
+  csrfToken: z.string().min(1).max(512),
+  action: z.enum(["add", "remove"]),
+  projectId: z.uuid(),
+  userId: z.uuid(),
 });
 
 const InviteMemberBodySchema = z.strictObject({
@@ -525,6 +609,33 @@ export async function handleMembershipRoleAction(input: {
     });
   }
 
+  return jsonReply(200, { ok: true, action: data.action });
+}
+
+export async function handleProjectMemberAction(input: {
+  request: Request;
+  hostOptions?: HostAdapterOptions;
+  ports: AdminPorts;
+}): Promise<Response> {
+  const guarded = await guardAdminPost(input, ProjectMemberBodySchema, "The project member request is invalid.");
+  if (!guarded.ok) return guarded.response;
+  const { auth, data } = guarded;
+  const { adminRpc } = input.ports;
+  const args = {
+    context: auth.context,
+    accessToken: auth.accessToken,
+    projectId: data.projectId,
+    userId: data.userId,
+  };
+  const outcome =
+    data.action === "add" ? await adminRpc.addProjectMember(args) : await adminRpc.removeProjectMember(args);
+  if (!outcome.ok) {
+    return jsonReply(statusForRpcFailure(outcome.kind), {
+      ok: false,
+      code: outcome.kind,
+      message: outcome.kind === "tenancy" ? PROJECT_MEMBER_REFUSED_MESSAGE : outcome.message,
+    });
+  }
   return jsonReply(200, { ok: true, action: data.action });
 }
 
