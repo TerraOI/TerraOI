@@ -73,7 +73,7 @@ export default async function ({ page, check, shot, backendCalls }) {
 }
 ```
 
-`page` also has `text()`, `url()`, `find(role, name)`, `until(what, fn)`, `evaluate(js)`, `responses` (URL and status of each document and fetch) and `requested`. A `<summary>` has the role `DisclosureTriangle`. Never select by coordinates or CSS-module class. The next `goto` normally loads your latest edit to `src/`; an open page does not update itself. **Relaunch before you quote a result as proof:** the server can go on running the old code for a while after an edit. Also relaunch after editing `next.config.ts` or `scripts/server.mjs`.
+`page` also has `text()`, `url()`, `find(role, name)`, `until(what, fn)`, `evaluate(js)`, `press("Tab" | "Enter")`, `type(value)`, `responses` (URL and status of each document and fetch) and `requested`. A `<summary>` has the role `DisclosureTriangle`. Never select by coordinates or CSS-module class. The next `goto` normally loads your latest edit to `src/`; an open page does not update itself. **Relaunch before you quote a result as proof:** the server can go on running the old code for a while after an edit. Also relaunch after editing `next.config.ts` or `scripts/server.mjs`.
 
 ## Evidence
 

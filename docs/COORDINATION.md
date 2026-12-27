@@ -220,8 +220,7 @@ One file per packet under `supabase/tests/database/`. Claim a new number in the 
 | 174 | `174_review_queue_reads` | T-302b with T-213 ([#983](https://github.com/TerraOI/TerraOI/issues/983); the review queue and its names check each cited source once per query, and every person reads the same notes as before) |
 | 178 | `178_eval_scoring` | T-312 ([#548](https://github.com/TerraOI/TerraOI/issues/548) part 2; which asker produced a run, the ranks of the expected passages, and the gate on both) |
 | 179 | `179_eval_release_read` | T-312 with T-311 ([#548](https://github.com/TerraOI/TerraOI/issues/548); an eval run reads one release that is not published yet, and chat does not) |
-| 191 | `191_erase_conversation` | T-407 ([#687](https://github.com/TerraOI/TerraOI/issues/687); the owner erases one conversation, with a record) |
-| 192 | `192_erase_document` | T-407 ([#687](https://github.com/TerraOI/TerraOI/issues/687); the owner erases one uploaded document, note or form, and what answers and test cases copied from it) |
+| 181 | `181_search_access_checks` | T-114 with T-302 ([#1010](https://github.com/TerraOI/TerraOI/pull/1010); a search checks access once per document, whatever join order Postgres picks) |
 
 Five pgTAP traps, the first two of which each cost [#149](https://github.com/TerraOI/TerraOI/pull/149) a full CI round, written down so they stop being tribal knowledge:
 
