@@ -4,7 +4,7 @@ import { LegalLink } from "./legal-link";
 import styles from "./sign-in.module.css";
 import type { SignInBrand } from "./types";
 
-/** Shown after a magic-link request. Identical whether or not the address has an account. */
+/** Shown after a magic-link or password-reset request. Identical whether or not the address has an account. */
 export function CheckEmailPage({ brand, host }: { brand: SignInBrand; host?: string }) {
   return (
     <AuthShell brand={brand} host={host}>

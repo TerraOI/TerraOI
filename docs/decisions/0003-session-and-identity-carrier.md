@@ -55,6 +55,11 @@ means that a proxy setting is wrong, not that the browser is on http.
 - **Issuing a cookie is still refused.** `cookieName` throws rather than drop the prefix.
 - **Signing in answers `unavailable`** (magic link, password, password reset, Microsoft). The check runs
   straight after the `Origin` check, before the body is read, a limit is counted or a provider is called.
+- **The sign-in callback and the invitation link do the same**
+  ([#996](https://github.com/TerraOI/TerraOI/issues/996), owner decision, 2026-12-26). `GET /auth/callback` ends at
+  `unavailable` before the provider is called, and leaves the sign-in code and the login state unspent. It has
+  no `Origin` to check. `POST /auth/invitation` answers a bare 503 straight after its `Origin` check, before the
+  body is read, and the page keeps the token for another try.
 - **Sign-out and set-password finish.** Outside development `clearedCookie` always uses the `__Host-` name
   with `Secure`. Clearing a cookie exposes nothing, and stopping here would leave a session revoked or a
   password changed behind an error.

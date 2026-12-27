@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { brokenOff } from "@/platform/identity/request-fixtures";
 import { handlePilotInquiry, type InquiryDeps } from "./handle-pilot-inquiry";
 
 const HASH = "a".repeat(64);
@@ -94,6 +95,14 @@ describe("handlePilotInquiry request path", () => {
     expect(res.status).toBe(400);
     expect(await json(res)).toEqual({ fieldErrors: { services: "Choose at least one service." } });
     expect((await handlePilotInquiry(req({ body: "{not json" }), deps())).status).toBe(400);
+  });
+
+  it("returns 400 for a body that breaks off, and calls no outside service (#996)", async () => {
+    const d = deps();
+    const res = await handlePilotInquiry(await brokenOff(req()), d);
+    expect(res.status).toBe(400);
+    expect(await json(res)).toEqual({ error: "Your request did not arrive in full. Check your connection and try again." });
+    for (const call of [d.verifyTurnstile, d.hashIp, d.allowRequest, d.submit]) expect(call).not.toHaveBeenCalled();
   });
 
   it("returns 400 for U+0000 in a text field, and neither verifies nor submits it", async () => {
