@@ -16,6 +16,7 @@ export function SignInPage({
   magicLinkAction,
   csrfToken,
   passwordAction,
+  passwordResetAction,
   microsoftAction,
 }: SignInPageProps) {
   // A method renders only when it is enabled AND its wiring was passed in: no disabled buttons.
@@ -42,7 +43,12 @@ export function SignInPage({
       )}
 
       {showPassword && passwordAction && (
-        <PasswordForm action={passwordAction} csrfToken={csrfToken} defaultOpen={status === "invalid_credentials"} />
+        <PasswordForm
+          action={passwordAction}
+          resetAction={passwordResetAction}
+          csrfToken={csrfToken}
+          defaultOpen={status === "invalid_credentials"}
+        />
       )}
 
       <StatusMessage status={status} />
