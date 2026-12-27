@@ -3,7 +3,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 
-select plan(53);
+select plan(66);
 
 -- ---------------------------------------------------------------- helpers
 create function pg_temp.try_scope(p_organisation_id uuid) returns text
@@ -422,6 +422,99 @@ select is(pg_temp.try_publish('11111111-1111-4111-8111-111111111111', '71000000-
 reset role;
 select is((select state from public.source_versions where id = '71000000-0000-4000-8000-0000000000b7'), 'published',
   '53 the reviewed low-confidence version is published');
+
+-- ---------------------------------------------------------------- 54-66 an older version never replaces a newer one, and a publish is recorded (#631)
+-- Source d1: versions 1 and 2 wait for review together, then 2 is published first. Source d2: 1, then 2.
+-- 'code detail' of a refusal, or 'ok'.
+create function pg_temp.answer_of(p_call text) returns text
+language plpgsql security invoker as $fn$
+declare
+  v_detail text;
+begin
+  execute p_call;
+  return 'ok';
+exception when others then
+  get stacked diagnostics v_detail = pg_exception_detail;
+  return sqlstate || ' ' || v_detail;
+end;
+$fn$;
+create function pg_temp.act(p_do text, p_version uuid, p_decision text default null) returns text
+language sql security invoker as $fn$
+  select pg_temp.answer_of(case p_do
+    when 'publish' then format('select public.publish_knowledge_version_v1(%L, %L)', '11111111-1111-4111-8111-111111111111', p_version)
+    else format('select public.review_decision_v1(%L, %L, %L, null)', '11111111-1111-4111-8111-111111111111', p_version, p_decision) end);
+$fn$;
+create function pg_temp.states(p_source uuid) returns text
+language sql security definer set search_path = '' as $fn$
+  select string_agg(v.version_number || ' ' || v.state || case when v.id = s.current_version_id then ' current' else '' end,
+                    ', ' order by v.version_number)
+    from public.source_versions v join public.knowledge_sources s on s.id = v.source_id
+   where s.id = p_source;
+$fn$;
+create function pg_temp.published_events(p_source uuid) returns text
+language sql security definer set search_path = '' as $fn$
+  select coalesce(string_agg(right(e.aggregate_id::text, 2) || ' after ' || coalesce(right(e.payload ->> 'previous_version_id', 2), 'none'),
+                             ', ' order by right(e.aggregate_id::text, 2)), 'none')
+    from public.outbox_events e
+   where e.event_type = 'knowledge.source_version.published' and e.payload ->> 'source_id' = p_source::text;
+$fn$;
+select pg_temp.mk('61000000-0000-4000-8000-0000000000d1', '71000000-0000-4000-8000-0000000000d1', '51000000-0000-4000-8000-000000000001', 'upload', '00000000-0000-4000-8000-0000000000a1', 'public', 1, true);
+select pg_temp.mk('61000000-0000-4000-8000-0000000000d1', '71000000-0000-4000-8000-0000000000d2', '51000000-0000-4000-8000-000000000001', 'upload', '00000000-0000-4000-8000-0000000000a1', 'public', 2, true);
+select pg_temp.mk('61000000-0000-4000-8000-0000000000d2', '71000000-0000-4000-8000-0000000000d3', '51000000-0000-4000-8000-000000000001', 'upload', '00000000-0000-4000-8000-0000000000a1', 'public', 1, true);
+select pg_temp.mk('61000000-0000-4000-8000-0000000000d2', '71000000-0000-4000-8000-0000000000d4', '51000000-0000-4000-8000-000000000001', 'upload', '00000000-0000-4000-8000-0000000000a1', 'public', 2, true);
+-- Source d3: version 1 was approved before version 2 was published, so only the publish can refuse it.
+select pg_temp.mk('61000000-0000-4000-8000-0000000000d3', '71000000-0000-4000-8000-0000000000d5', '51000000-0000-4000-8000-000000000001', 'upload', '00000000-0000-4000-8000-0000000000a1', 'public', 1, true);
+select pg_temp.mk('61000000-0000-4000-8000-0000000000d3', '71000000-0000-4000-8000-0000000000d6', '51000000-0000-4000-8000-000000000001', 'upload', '00000000-0000-4000-8000-0000000000a1', 'public', 2, true);
+
+set local role authenticated;
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a4';
+select is(pg_temp.act('decide', '71000000-0000-4000-8000-0000000000d2', 'approve') || ', '
+          || pg_temp.act('publish', '71000000-0000-4000-8000-0000000000d2'), 'ok, ok',
+  '54 version 2 is approved and published while version 1 still waits');
+select is(pg_temp.act('decide', '71000000-0000-4000-8000-0000000000d1', 'approve'), '22023 newer_version',
+  '55 approving version 1 is refused, with the reason in DETAIL (#631)');
+select is(pg_temp.act('publish', '71000000-0000-4000-8000-0000000000d1'), '22023 newer_version',
+  '56 and so is publishing it');
+select is(pg_temp.states('61000000-0000-4000-8000-0000000000d1'), '1 awaiting_review, 2 published current',
+  '57 version 2 stays current, and version 1 is not marked superseded: members may read superseded text');
+select is(pg_temp.act('decide', '71000000-0000-4000-8000-0000000000d1', 'reject') || ', '
+          || pg_temp.states('61000000-0000-4000-8000-0000000000d1'), 'ok, 1 failed, 2 published current',
+  '58 the reviewer can still reject version 1');
+
+select is(pg_temp.act('decide', '71000000-0000-4000-8000-0000000000d5', 'approve') || ', '
+          || pg_temp.act('decide', '71000000-0000-4000-8000-0000000000d6', 'approve') || ', '
+          || pg_temp.act('publish', '71000000-0000-4000-8000-0000000000d6') || ', '
+          || pg_temp.act('publish', '71000000-0000-4000-8000-0000000000d5'), 'ok, ok, ok, 22023 newer_version',
+  '59 a version approved before the newer one was published is refused at the publish');
+select is(pg_temp.states('61000000-0000-4000-8000-0000000000d3'), '1 awaiting_review, 2 published current',
+  '60 and version 2 stays current');
+
+select is(pg_temp.act('decide', '71000000-0000-4000-8000-0000000000d3', 'approve') || ', '
+          || pg_temp.act('publish', '71000000-0000-4000-8000-0000000000d3') || ', '
+          || pg_temp.published_events('61000000-0000-4000-8000-0000000000d2'), 'ok, ok, d3 after none',
+  '61 a first publish writes one event, with no previous version');
+select is(pg_temp.act('publish', '71000000-0000-4000-8000-0000000000d3') || ', '
+          || pg_temp.published_events('61000000-0000-4000-8000-0000000000d2'), 'ok, d3 after none',
+  '62 publishing the current version again succeeds and writes no event');
+select is(pg_temp.act('decide', '71000000-0000-4000-8000-0000000000d4', 'approve') || ', '
+          || pg_temp.act('publish', '71000000-0000-4000-8000-0000000000d4') || ', '
+          || pg_temp.published_events('61000000-0000-4000-8000-0000000000d2'), 'ok, ok, d3 after none, d4 after d3',
+  '63 a newer version writes one event that names the version it replaced');
+select is(pg_temp.states('61000000-0000-4000-8000-0000000000d2'), '1 superseded, 2 published current',
+  '64 and replaces it');
+reset role;
+select is(pg_temp.published_events('61000000-0000-4000-8000-0000000000d1'), 'd2 after none',
+  '65 a refused approval or publish writes no event');
+select is((select jsonb_agg(jsonb_build_object('org', e.organisation_id, 'type', e.aggregate_type, 'payload', e.payload))
+             from public.outbox_events e
+            where e.event_type = 'knowledge.source_version.published'
+              and e.aggregate_id = '71000000-0000-4000-8000-0000000000d4'),
+  '[{"org": "11111111-1111-4111-8111-111111111111", "type": "source_version", "payload": {
+     "source_id": "61000000-0000-4000-8000-0000000000d2",
+     "source_version_id": "71000000-0000-4000-8000-0000000000d4",
+     "previous_version_id": "71000000-0000-4000-8000-0000000000d3",
+     "policy": "reviewer_publish"}}]'::jsonb,
+  '66 the event holds the source, the version, the previous version and the policy, and nothing else');
 
 select * from finish();
 rollback;

@@ -21,8 +21,8 @@ const NO_GPR = "approved cases for gpr-expert";
 const NO_SESSION = "(unreadable: no signed-in eval user)";
 
 /**
- * One approved row, in the shape `exportApprovedEvalCases` returns. The contract requires a SYNTH-*
- * fixture, although the real export leaves out a case that names one (eval-case-format.md, Needs a contract).
+ * One approved row, in the shape `exportApprovedEvalCases` returns. It names no SYNTH-* document, because
+ * the real export leaves out a case that does (ADR-0023).
  */
 const exportedCase = (expertKey, overrides = {}) => ({
   id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
@@ -44,8 +44,8 @@ const exportedCase = (expertKey, overrides = {}) => ({
     forbiddenClaims: [],
     isolationBait: false,
     adversarialClass: null,
-    expectedSource: "SYNTH-MAN-01 page:1",
-    expectedFixtures: ["SYNTH-MAN-01"],
+    expectedSource: "Invented manual, page 1",
+    expectedFixtures: [],
     expectedEvidence: [
       {
         kind: "chunk",
