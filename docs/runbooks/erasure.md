@@ -1,6 +1,6 @@
 # Erase stored data (T-407)
 
-**Status of this runbook: prepared; not yet run on staging.** A conversation and an uploaded document can be erased today. The rules are in [ADR-0029](../decisions/0029-erasure.md).
+**Status of this runbook: prepared; not yet run on staging.** A conversation and a document can be erased today. The rules are in [ADR-0029](../decisions/0029-erasure.md).
 
 Every step is `OWNER`. An erasure cannot be undone. An agent never runs one on real data.
 
@@ -20,7 +20,7 @@ Every step is `OWNER`. An erasure cannot be undone. An agent never runs one on r
    select erased_at, reason, counts from toi_control.erasures where id = '<returned id>';
    ```
 
-4. If `savedNotesKept` is not 0, someone saved a note from an answer. It is still there. Tell the person who asked, because notes cannot be erased yet.
+4. If `savedNotesKept` is not 0, someone saved a note from an answer. It is still there. An approved note can be erased as a document, below. A note that was never approved cannot be erased yet.
 
 
 | Error | Meaning |
@@ -29,7 +29,7 @@ Every step is `OWNER`. An erasure cannot be undone. An agent never runs one on r
 | `22023` | The reason or the operator is missing or wrong |
 | `40P01` | An answer was being stored at that moment. Run it again |
 
-## One uploaded document
+## One document: an upload, an approved note or a submitted form
 
 1. Find the organization id and the document's id (`knowledge_sources.id`).
 2. In the Supabase SQL editor of the right project, as `postgres`:
@@ -39,14 +39,14 @@ Every step is `OWNER`. An erasure cannot be undone. An agent never runs one on r
    ```
 
    The text is gone now. Answers that cite the document are empty.
-3. `o_files_to_delete` lists its files. Delete each one in the dashboard: Storage, bucket `knowledge`. Delete only the listed files.
+3. `o_files_to_delete` lists its files. Delete each one in the dashboard: Storage, bucket `knowledge`. Delete only the listed files. For a note or a form the list is empty and the answer is already `deleted`: go to step 5.
 4. Run the same call again. It must answer `deleted` with an empty list. If it answers `deleting`, the list shows what is left.
 5. Read `counts` of the record, as above. If `citingNotesKept` is not 0, notes that people wrote about this document are still there.
 
 | Error | Meaning |
 |---|---|
 | `P0002` | No such document in this organization. Check both ids |
-| `0A000` | It is a note or a form. These cannot be erased yet |
+| `0A000` | It comes from a connector. Erase it in the connected system first, and ask the builders |
 | `40P01` | Someone was using the document at that moment. Run it again |
 
 ## Backups

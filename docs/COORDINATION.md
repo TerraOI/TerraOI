@@ -221,7 +221,7 @@ One file per packet under `supabase/tests/database/`. Claim a new number in the 
 | 178 | `178_eval_scoring` | T-312 ([#548](https://github.com/TerraOI/TerraOI/issues/548) part 2; which asker produced a run, the ranks of the expected passages, and the gate on both) |
 | 179 | `179_eval_release_read` | T-312 with T-311 ([#548](https://github.com/TerraOI/TerraOI/issues/548); an eval run reads one release that is not published yet, and chat does not) |
 | 191 | `191_erase_conversation` | T-407 ([#687](https://github.com/TerraOI/TerraOI/issues/687); the owner erases one conversation, with a record) |
-| 192 | `192_erase_document` | T-407 ([#687](https://github.com/TerraOI/TerraOI/issues/687); the owner erases one uploaded document, and what answers and test cases copied from it) |
+| 192 | `192_erase_document` | T-407 ([#687](https://github.com/TerraOI/TerraOI/issues/687); the owner erases one uploaded document, note or form, and what answers and test cases copied from it) |
 
 Five pgTAP traps, the first two of which each cost [#149](https://github.com/TerraOI/TerraOI/pull/149) a full CI round, written down so they stop being tribal knowledge:
 

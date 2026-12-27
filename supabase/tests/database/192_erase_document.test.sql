@@ -1,10 +1,10 @@
--- T-407 (#687): the owner erases one uploaded document. Slot 192.
+-- T-407 (#687): the owner erases one document: an upload, a note or a form. Slot 192.
 -- Every text that comes from the document carries ERASE-192. pg_temp.tables_with() reads every table of
 -- our schemas for it.
 begin;
 create extension if not exists pgtap with schema extensions;
 
-select plan(54);
+select plan(66);
 
 -- ---------------------------------------------------------------- fixtures
 create function pg_temp.tables_with(p_mark text) returns text language plpgsql as $$
@@ -42,6 +42,23 @@ insert into public.source_versions (id, organisation_id, source_id, collection_i
    '00000000-0000-4000-8000-0000000000a1', 'public', repeat('a2', 32), 'knowledge/synthetic/192-v2.pdf', 'published', 'v1', '{"media_type":"application/pdf"}', null, null, now()),
   ('19200000-0000-4000-8000-0000000000b3', '11111111-1111-4111-8111-111111111111', '19200000-0000-4000-8000-0000000000a2', '51000000-0000-4000-8000-000000000001', 1,
    '00000000-0000-4000-8000-0000000000a1', 'public', repeat('a3', 32), 'knowledge/synthetic/192-other.pdf', 'published', 'v1', '{"media_type":"application/pdf"}', 'KEEP-192 body', null, now());
+-- a…03 is an approved note, a…04 a submitted form, a…05 a connector document.
+insert into public.knowledge_sources (id, organisation_id, collection_id, kind, external_id) values
+  ('19200000-0000-4000-8000-0000000000a3', '11111111-1111-4111-8111-111111111111', '51000000-0000-4000-8000-000000000001', 'note', 'knowledge_submission/192'),
+  ('19200000-0000-4000-8000-0000000000a4', '11111111-1111-4111-8111-111111111111', '51000000-0000-4000-8000-000000000001', 'form_submission', 'form_submission/192'),
+  ('19200000-0000-4000-8000-0000000000a5', '11111111-1111-4111-8111-111111111111', '51000000-0000-4000-8000-000000000001', 'connector', 'connector-192');
+insert into public.source_versions (id, organisation_id, source_id, collection_id, version_number, uploaded_by, data_class,
+    content_hash, object_ref, state, parser_generation, payload, body_text) values
+  ('19200000-0000-4000-8000-0000000000b6', '11111111-1111-4111-8111-111111111111', '19200000-0000-4000-8000-0000000000a3', '51000000-0000-4000-8000-000000000001', 1,
+   '00000000-0000-4000-8000-0000000000a2', 'public', repeat('a6', 32), 'knowledge/submissions/synthetic/192.json', 'received', 'v1', '{}', 'NOTE-192 text'),
+  ('19200000-0000-4000-8000-0000000000b7', '11111111-1111-4111-8111-111111111111', '19200000-0000-4000-8000-0000000000a4', '51000000-0000-4000-8000-000000000001', 1,
+   '00000000-0000-4000-8000-0000000000a2', 'public', repeat('a7', 32), 'knowledge/forms/synthetic/192.json', 'received', 'v1', '{"values":{"weather_notes":"FORM-192"}}', 'FORM-192 text');
+insert into public.knowledge_submissions (id, organisation_id, collection_id, author_user_id, reviewer_user_id, kind, proposed_text, data_class, state, reviewed_at, review_reason, source_id, source_version_id) values
+  ('19200000-0000-4000-8000-000000000041', '11111111-1111-4111-8111-111111111111', '51000000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-0000000000a2', '00000000-0000-4000-8000-0000000000a1',
+   'note', 'NOTE-192 text', 'public', 'approved', now(), 'NOTE-192 reason', '19200000-0000-4000-8000-0000000000a3', '19200000-0000-4000-8000-0000000000b6');
+insert into public.form_submissions (id, organisation_id, template_id, template_version, created_by, state, values_json, body_text, source_id, source_version_id) values
+  ('19200000-0000-4000-8000-000000000042', '11111111-1111-4111-8111-111111111111', '80000000-0000-4000-8000-000000000001', 'v1', '00000000-0000-4000-8000-0000000000a2',
+   'submitted', '{"weather_notes":"FORM-192"}', 'FORM-192 text', '19200000-0000-4000-8000-0000000000a4', '19200000-0000-4000-8000-0000000000b7');
 update public.knowledge_sources set current_version_id = '19200000-0000-4000-8000-0000000000b2' where id = '19200000-0000-4000-8000-0000000000a1';
 update public.knowledge_sources set current_version_id = '19200000-0000-4000-8000-0000000000b3' where id = '19200000-0000-4000-8000-0000000000a2';
 insert into public.knowledge_chunks (id, organisation_id, source_version_id, chunk_index, locator, body_text, data_class, token_count) values
@@ -118,8 +135,8 @@ select throws_ok($$update public.agent_run_evidence set quoted_text = 'Erased wi
 select throws_ok($$update public.knowledge_upload_sessions set filename = 'Erased document' where id = '19200000-0000-4000-8000-0000000000e1'$$, '23514', null, '6 or a file name');
 select throws_ok($$select * from toi_control.erase_document_v1('22222222-2222-4222-8222-222222222222', '19200000-0000-4000-8000-0000000000a1', 'tenant', 'synthetic operator')$$,
   'P0002', null, '7 another organization''s id does not reach the document');
-select throws_ok($$select * from toi_control.erase_document_v1('11111111-1111-4111-8111-111111111111', '61000000-0000-4000-8000-000000000002', 'tenant', 'synthetic operator')$$,
-  '0A000', null, '8 a note is refused: its text also lives in the submission');
+select throws_ok($$select * from toi_control.erase_document_v1('11111111-1111-4111-8111-111111111111', '19200000-0000-4000-8000-0000000000a5', 'tenant', 'synthetic operator')$$,
+  '0A000', null, '8 a connector document is refused: its text also lives in the connected system');
 select throws_ok($$select * from toi_control.erase_document_v1('11111111-1111-4111-8111-111111111111', '19200000-0000-4000-8000-0000000000a1', 'ERASE-192', 'synthetic operator')$$,
   '22023', null, '9 the reason is one of four words');
 select is((select count(*)::integer from toi_control.erasures), 0, '10 no refused call left a record');
@@ -217,6 +234,26 @@ select is((select count(*)::integer from storage.objects where name = 'knowledge
 
 select is(pg_temp.tables_with('ERASE-192'), '', '53 a result that an eval run stored after the first call is blanked by the next');
 select is((select string_agg(score::text, ' ') from public.eval_results where run_id = '19200000-0000-4000-8000-000000000031'), '1.0000 1.0000 1.0000', '54 the scores stay');
+
+-- ---------------------------------------------------------------- 55-66 a note and a form
+select is(pg_temp.tables_with('NOTE-192') || ' / ' || pg_temp.tables_with('FORM-192'),
+  'knowledge_submissions source_versions / form_submissions source_versions', '55 control: the note and the form are each stored twice');
+create temp table t_form as select to_jsonb(f) - array['values_json', 'body_text'] as facts from public.form_submissions f where id = '19200000-0000-4000-8000-000000000042';
+select throws_ok($$update public.form_submissions set values_json = '{}', body_text = 'Erased with its source.' where id = '19200000-0000-4000-8000-000000000042'$$,
+  '23514', null, '56 a submitted form cannot be emptied directly');
+select is(pg_temp.erase('19200000-0000-4000-8000-0000000000a3'), 'deleted ', '57 a note has no file, so one call ends it');
+select is(pg_temp.tables_with('NOTE-192'), '', '58 no table holds the note');
+select is((select state || ' ' || (reviewed_at is not null)::text || ' ' || proposed_text from public.knowledge_submissions where id = '19200000-0000-4000-8000-000000000041'),
+  'approved true Erased with its source.', '59 the submission stays, without its text');
+select is(pg_temp.tables_with('FORM-192'), 'form_submissions source_versions', '60 the form is untouched by it');
+select is(pg_temp.erase('19200000-0000-4000-8000-0000000000a4'), 'deleted ', '61 a form ends in one call too');
+select is(pg_temp.tables_with('FORM-192'), '', '62 no table holds the form''s answers');
+select is((select to_jsonb(f) - array['values_json', 'body_text'] from public.form_submissions f where id = '19200000-0000-4000-8000-000000000042'),
+  (select facts from t_form), '63 the submission keeps its template, author and dates');
+select throws_ok($$update public.form_submissions set values_json = '{"a":1}' where id = '19200000-0000-4000-8000-000000000042'$$, '23514', null, '64 and is still never edited');
+select throws_ok($$update public.form_submissions set values_json = '{}', body_text = 'Erased with its source.', created_by = '00000000-0000-4000-8000-0000000000a1' where id = '19200000-0000-4000-8000-000000000042'$$,
+  '23514', null, '65 not even its author, during an erasure');
+select is((select string_agg(kind, ' ' order by kind) from toi_control.erasures where subject_id = '19200000-0000-4000-8000-0000000000a4'), 'document document_files', '66 the records are the same two');
 
 select * from finish();
 rollback;

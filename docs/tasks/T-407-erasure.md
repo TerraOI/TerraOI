@@ -1,7 +1,7 @@
 # T-407 Erasure: one document, one conversation, one person, one organization
 
 Lane: shared · Week: 4 · Protected: yes (`supabase/migrations/`) · Depends on: T-104, T-213, T-313 (merged)
-Status: in progress (wyuinline): the conversation and the uploaded document are built ([#687](https://github.com/TerraOI/TerraOI/issues/687)); notes and forms, the person and the organization are open
+Status: in progress (wyuinline): the conversation and the document are built ([#687](https://github.com/TerraOI/TerraOI/issues/687)); the person and the organization are open
 Plan refs: §7.5, §9.4; F14, F22
 
 ## Goal
@@ -23,17 +23,16 @@ Conversation (suite 191):
 - [x] negative: a direct `delete` stays refused, before and after; another conversation and another organization are untouched; no role but the owner may call it
 - [x] failure: an unknown id, a wrong reason or a missing operator changes nothing; a repeated call adds no second record
 
-Uploaded document (suite 192):
+Document: an upload, an approved note or a submitted form (suite 192):
 - [x] the text, chunks, vectors and artifacts are gone; the version row stays, without content, in state `deleted`
 - [x] it works with a completed upload, artifacts and cited evidence, and removes the quotes that past answers hold
 - [x] the other four foreign keys of #687 empty only their own column
+- [x] a note or a form loses its text in the submission too
 - [x] it ends as `deleted` only when none of its files is left in Storage
 - [ ] on staging: the files are deleted in Storage, and the second call answers `deleted`
 
-Note and form:
-- [ ] the same, with the text in the submission
-
 Person:
+- [ ] their notes that were never approved and their form drafts are gone
 - [ ] their conversations, profile and sign-in are gone; what they reviewed or uploaded for the company stays, without naming them
 
 Organization:

@@ -1,11 +1,12 @@
--- T-407 (#687), second of four: the owner erases one uploaded document. ADR-0029.
+-- T-407 (#687), second of four: the owner erases one document: an upload, an approved note or a
+-- submitted form. ADR-0029.
 --
 -- SQL cannot delete a file in Storage, so this takes two calls of one function. The first erases the text
 -- and answers with the files to delete. The second, when no file is left, ends the versions as 'deleted'.
--- Notes and forms are refused here: their text also lives in knowledge_submissions and form_submissions.
+-- A note or a form has no file, so one call ends it.
 --
--- Edits no merged migration. Six guards are redefined, each with one exception that only an erasure
--- record of the current transaction opens. pgTAP: 192_erase_document.
+-- Edits no merged migration. Six guards are redefined and one trigger gets a condition, each with
+-- one exception that only an erasure record of the current transaction opens. pgTAP: 192_erase_document.
 
 begin;
 
@@ -231,6 +232,18 @@ begin
 end;
 $$;
 
+-- The condition is on the trigger, so this migration does not copy the guard's text: #677 changes that text.
+drop trigger form_submissions_guard on public.form_submissions;
+create trigger form_submissions_guard before insert on public.form_submissions
+  for each row execute function public.form_submissions_guard();
+create trigger form_submissions_guard_update before update on public.form_submissions
+  for each row when (not (
+    new.values_json = '{}'::jsonb
+    and new.body_text = 'Erased with its source.'
+    and to_jsonb(new) - array['values_json', 'body_text'] = to_jsonb(old) - array['values_json', 'body_text']
+    and toi_control.document_erasure_open_v1(old.organisation_id, old.source_id)
+  )) execute function public.form_submissions_guard();
+
 -- An answer being stored during the erasure would keep a quote. This lock makes it wait, and then refuses it.
 create function public.chat_evidence_locks_its_version() returns trigger
 language plpgsql security definer set search_path = '' as $$
@@ -310,8 +323,8 @@ begin
   if not found then
     raise exception 'no such document in this organisation' using errcode = 'P0002';
   end if;
-  if v_source.kind <> 'upload' then
-    raise exception 'only an uploaded document can be erased here, not a %', v_source.kind using errcode = '0A000';
+  if v_source.kind = 'connector' then
+    raise exception 'a connector document cannot be erased here: its text also lives in the connected system' using errcode = '0A000';
   end if;
   perform 1 from public.source_versions v
     where v.organisation_id = p_organisation_id and v.source_id = p_source_id
@@ -358,6 +371,10 @@ begin
     delete from public.extraction_artifacts where source_version_id = any (v_versions);
     update public.knowledge_review_decisions set reason = null where source_version_id = any (v_versions);
     update public.knowledge_upload_sessions set filename = 'Erased document'
+     where organisation_id = p_organisation_id and source_id = p_source_id;
+    update public.knowledge_submissions set proposed_text = 'Erased with its source.', review_reason = null
+     where organisation_id = p_organisation_id and source_id = p_source_id;
+    update public.form_submissions set values_json = '{}'::jsonb, body_text = 'Erased with its source.'
      where organisation_id = p_organisation_id and source_id = p_source_id;
 
     -- An answer that cites the document was written from it. Its readers have not seen it since the
@@ -407,7 +424,7 @@ begin
 end;
 $$;
 comment on function toi_control.erase_document_v1(uuid, uuid, text, text) is
-  'Erases one uploaded document: text, chunks, vectors, artifacts, and what answers and test cases copied from it. Answers with the files to delete in Storage; call it again after that (#687, ADR-0029). For the database owner only: no role has EXECUTE.';
+  'Erases one document (an upload, an approved note or a submitted form): text, chunks, vectors, artifacts, and what answers and test cases copied from it. Answers with the files to delete in Storage; call it again after that (#687, ADR-0029). For the database owner only: no role has EXECUTE.';
 
 revoke all on function toi_control.document_erasure_open_v1(uuid, uuid) from public, anon, authenticated, service_role, toi_control_plane;
 revoke all on function toi_control.run_cites_open_erasure_v1(uuid, uuid) from public, anon, authenticated, service_role, toi_control_plane;
