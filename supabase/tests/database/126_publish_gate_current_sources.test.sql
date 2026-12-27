@@ -101,13 +101,14 @@ select ('c1260000-0000-4000-8000-' || lpad(i::text, 12, '0'))::uuid,
   from generate_series(1, 40) as i;
 
 insert into public.eval_runs (id, organisation_id, expert_key, expert_version, chain_config,
-                              corpus_generation, status, started_at, finished_at)
+                              corpus_generation, status, started_at, finished_at, asker)
 select 'd1260000-0000-4000-8000-000000000001', '11111111-1111-4111-8111-111111111111', 'pub126-expert', '1.0.0',
-       d.model_chains, 'synth-corpus-126', 'completed', now(), now()
+       d.model_chains, 'synth-corpus-126', 'completed', now(), now(), 'pipeline'
   from public.expert_definitions d
  where d.expert_key = 'uav-expert' and d.version = '1.0.0';
-insert into public.eval_results (organisation_id, run_id, case_id, score, failure_class)
-select '11111111-1111-4111-8111-111111111111', 'd1260000-0000-4000-8000-000000000001', c.id, 1, null
+insert into public.eval_results (organisation_id, run_id, case_id, score, failure_class, expected_ranks, cited_expected)
+select '11111111-1111-4111-8111-111111111111', 'd1260000-0000-4000-8000-000000000001', c.id, 1, null,
+       case when c.case_type = 'answerable' then '{1}'::integer[] end, case when c.case_type = 'answerable' then true end
   from public.eval_cases c
  where c.expert_key = 'pub126-expert';
 
@@ -119,7 +120,7 @@ select is(
      '11111111-1111-4111-8111-111111111111', 'pub126-expert', '1.0.0', 'd1260000-0000-4000-8000-000000000001')
     where actual is null),
   'unsupported_normative_claims,recall_at_10',
-  '2 the two unrecorded facts stay null');
+  '2 the claim count nobody recorded and the recall stay null: cases 6-10 bind no passage (#548)');
 
 -- ---------------------------------------------------------------- 3-12 stale sources
 select is(pg_temp.gate_after($$ update public.source_versions set state = 'revoked', revoked_at = now()
@@ -169,7 +170,7 @@ select is(
      '11111111-1111-4111-8111-111111111111', 'pub126-expert', '1.0.0', 'd1260000-0000-4000-8000-000000000001')
     where not passed),
   'unsupported_normative_claims,recall_at_10',
-  '13 with every source current, only the two unrecorded facts refuse');
+  '13 with every source current, only those two unmeasured facts refuse');
 select is_empty(
   $$ select p.proname || ':' || a.grantee::text
        from pg_proc p
