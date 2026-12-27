@@ -304,6 +304,10 @@ select is_empty($$
            -- RLS executes as the querying role (it answers only about the caller's own access). 038.
            ('public.cite_source_object_v1(uuid, uuid)'::regprocedure),
            ('public.user_may_read_knowledge_object(text)'::regprocedure),
+           -- T-213 (`20261227000000_review_file_open.sql`, #848, ADR-0028): a reviewer opens the file of a
+           -- waiting version, and the Storage predicate for it, granted for the same reason. 189.
+           ('public.open_review_file_v1(uuid, uuid)'::regprocedure),
+           ('public.user_may_review_knowledge_object(text)'::regprocedure),
            -- T-312 PR-2 (`20261125100000_evals.sql`): draft/review/list/export RPCs plus the RLS
            -- predicate `member_has_evals_review` (granted like is_active_member — policies invoke it).
            ('public.member_has_evals_review(uuid, text)'::regprocedure),

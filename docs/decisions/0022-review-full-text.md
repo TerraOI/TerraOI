@@ -29,7 +29,7 @@ ADR-0019 decision 6 shows a reviewer at most the first 4,000 characters of a wai
 ## Consequences
 
 - A reviewer can walk the whole extracted text before deciding.
-- Opening the uploaded file remains undecided (#848).
+- The uploaded file has its own read, decided on 2026-12-24: [ADR-0028](0028-reviewer-opens-the-uploaded-file.md).
 
 ## Alternatives considered
 
