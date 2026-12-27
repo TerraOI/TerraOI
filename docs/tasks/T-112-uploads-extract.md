@@ -50,9 +50,8 @@ All eight are ticked, each with the test that proves it. Two limits cover the wh
 not repeated item by item:
 
 - The handler-side items are proven at the seam (`handleBeginUpload` / `handleCompleteUpload`)
-  against the fake `UploadStore` of `upload-session.test.ts`. `uploadDeps()` still returns null
-  (`upload-adapters.ts:19-21`) until those adapters are wired, so the deployed routes answer 503 and
-  nothing here is proven over HTTP.
+  against the fake `UploadStore` of `upload-session.test.ts`. The routes are wired
+  through `uploadDepsForRequest` (`upload-adapters.ts`), and answer 503 while a binding is missing.
 - The SQL items run only in CI's `database` job: there is no Docker on this machine (FAQ-0009), so
   no `pnpm db:test` number exists for them locally.
 
