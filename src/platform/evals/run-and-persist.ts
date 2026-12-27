@@ -32,7 +32,7 @@ function composeChainFromConfig(chainConfig: Record<string, unknown>): readonly 
 export type EvalAskerChoice =
   | {
       /** Chat's own search, compose and verify code, as the user `accessToken` belongs to. */
-      pipeline: Pick<EvalPipelineAskerConfig, "dataApi" | "loadRelease" | "gateway">;
+      pipeline: Pick<EvalPipelineAskerConfig, "dataApi" | "loadRelease" | "loadEvalRelease" | "gateway">;
       gatewayDeps?: undefined;
       gatewayTiming?: undefined;
     }
