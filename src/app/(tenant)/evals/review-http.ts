@@ -5,7 +5,7 @@ import { MAX_QUOTE_CHARS, MAX_QUOTES } from "@/components/evals/evidence-limits"
 import { buildSessionReader, chatPostgrestBase, type ChatEnv } from "@/platform/chat/adapters";
 import type { TenantContext } from "@/contracts/tenant-context";
 import type { ChatSessionRead } from "@/platform/chat/http";
-import { approveEvalCaseWithEvidence, EvidenceQuotes } from "@/platform/evals/approve-with-evidence";
+import { approveEvalCaseWithEvidence, EvidenceQuotes, type EvidenceQuote } from "@/platform/evals/approve-with-evidence";
 import { getEvalCaseReview, type EvalCaseReview, type EvalCaseReviewDeps } from "@/platform/evals/eval-case-review";
 import { reviewEvalCase } from "@/platform/evals/review-eval-case";
 import { issueSessionCsrfToken, verifySessionCsrfToken } from "@/platform/identity/csrf";
@@ -189,7 +189,7 @@ async function approveWithEvidence(
   context: TenantContext,
   accessToken: string,
   evalCase: EvalCaseReview,
-  evidence: EvidenceQuotes,
+  evidence: ReadonlyArray<EvidenceQuote>,
   rpc: EvalCaseReviewDeps,
 ): Promise<Response> {
   const outcome = await approveEvalCaseWithEvidence(context, accessToken, { evalCase, evidence }, rpc);
