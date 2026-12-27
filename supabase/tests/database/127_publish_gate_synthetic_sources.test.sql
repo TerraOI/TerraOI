@@ -184,6 +184,7 @@ select ('c1270000-0000-4000-8000-' || lpad(i::text, 12, '0'))::uuid,
            'expectedSource', 'SYNTH-127-ONE page:1',
            'expectedFixtures', jsonb_build_array('SYNTH-127-ONE'))
          else jsonb_build_object('isolationBait', i between 26 and 30, 'citationRequired', false,
+           'expectedFixtures', '[]'::jsonb, -- what a case for real documents holds (#999)
            'expectedSource', 'DOC-127-TWO sourceVersionId:71270000-0000-4000-8000-000000000002')
        end,
        '00000000-0000-4000-8000-0000000000a1', 'builder-agent', '2026-12-23',

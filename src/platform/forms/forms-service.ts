@@ -17,7 +17,7 @@ import {
   type TenantFailureReason,
 } from "@/platform/tenancy/resolve-tenant-context";
 
-import type { FormDraft, FormsRpcClient, FormsRpcFailure, FormsRpcFailureKind } from "./forms-rpc";
+import type { DraftRef, FormDraft, FormsRpcClient, FormsRpcFailure, FormsRpcFailureKind } from "./forms-rpc";
 import {
   extractFormFields,
   pickDeclaredFormValues,
@@ -64,8 +64,8 @@ export type FormDetailView =
       fields: FormFieldSpec[];
       csrfToken: string;
       supersedesSubmissionId?: string;
-      /** A reopened draft's id (#220 N1): submitting it captures that draft instead of saving a new one. */
-      draftSubmissionId?: string;
+      /** A reopened draft (#220 N1): saving and submitting use this row at this revision (#677). */
+      draft?: DraftRef;
       /** Values to prefill from a reopened draft or the submission being corrected (#220 N1, N2). */
       initialValues?: FormValues;
     }
@@ -273,7 +273,7 @@ export async function buildFormDetailView(input: {
     if (draft === undefined) return { kind: "not_found", message: "That draft is not available." };
     return {
       ...ready,
-      draftSubmissionId: draft.id,
+      draft: { submissionId: draft.id, revision: draft.revision },
       initialValues: pickDeclaredFormValues(fields, draft.values),
       ...(draft.supersedesSubmissionId === null ? {} : { supersedesSubmissionId: draft.supersedesSubmissionId }),
     };
@@ -305,24 +305,22 @@ const FormActionBodySchema = z.strictObject({
   templateId: z.uuid(),
   templateVersion: VersionTag,
   values: z.record(z.string(), z.unknown()),
-  submissionId: z.uuid().optional(),
+  /** The stored draft that the page has open, at the revision it opened or last saved (#677). */
+  draft: z.strictObject({ submissionId: z.uuid(), revision: z.int().positive() }).optional(),
   supersedesSubmissionId: z.uuid().optional(),
 });
 
 /**
- * #640: the stored draft is the posted form when it is on the posted version, carries the same
- * correction link, and holds the same value for every declared field. Form values are flat
- * primitives, so a field-by-field `Object.is` over both key sets is exact: a field only one
+ * #640: the stored draft holds the same value as the post for every declared field. Form values are
+ * flat primitives, so a field-by-field `Object.is` over both key sets is exact: a field only one
  * side holds compares a value with `undefined`. Posted values that fail validation never
  * match: the save-and-submit path then reports the field errors.
  */
 function draftMatchesPost(
   template: FormTemplate,
   draft: FormDraft,
-  posted: { templateVersion: string; values: Record<string, unknown>; supersedesSubmissionId?: string },
+  posted: { templateVersion: string; values: Record<string, unknown> },
 ): boolean {
-  if (draft.templateVersion !== posted.templateVersion) return false;
-  if ((draft.supersedesSubmissionId ?? undefined) !== posted.supersedesSubmissionId) return false;
   const validated = validateFormValues(template, posted.templateVersion, posted.values);
   if (!validated.ok) return false;
   const stored = pickDeclaredFormValues(extractFormFields(template), draft.values);
@@ -359,6 +357,7 @@ function statusForRpcFailure(kind: FormsRpcFailureKind): number {
     case "validation":
       return 422;
     case "version_closed":
+    case "draft_changed":
     case "rejected":
       return 409;
     case "tenancy":
@@ -469,17 +468,50 @@ export async function handleFormAction(input: {
     });
   }
 
-  if (body.data.action === "draft") {
-    const result = await ports.formsRpc.saveDraft({
+  // A named draft must be one of the caller's own on this template, version and correction link, which
+  // stay fixed (#677), so the record is never another form answered under this one's name (#640).
+  // An id that is not in the list is refused, not saved as a new submission: a captured draft leaves
+  // the list, so a retry after a lost response would otherwise capture the same form twice.
+  const draft = body.data.draft;
+  let stored: FormDraft | undefined;
+  if (draft !== undefined) {
+    const drafts = await ports.formsRpc.listDrafts({
       context: auth.context,
       accessToken: auth.accessToken,
-      template,
-      templateVersion: body.data.templateVersion,
-      values: body.data.values,
-      ...(body.data.supersedesSubmissionId === undefined
-        ? {}
-        : { supersedesSubmissionId: body.data.supersedesSubmissionId }),
+      templateId: template.id,
     });
+    if (!drafts.ok) {
+      return jsonReply(statusForRpcFailure(drafts.kind), { ok: false, code: drafts.kind, message: drafts.message });
+    }
+    stored = drafts.drafts.find(
+      (candidate) =>
+        candidate.id === draft.submissionId &&
+        candidate.templateVersion === body.data.templateVersion &&
+        (candidate.supersedesSubmissionId ?? undefined) === body.data.supersedesSubmissionId,
+    );
+    if (stored === undefined) {
+      return jsonReply(409, {
+        ok: false,
+        code: "draft_unavailable",
+        message: "This draft was already submitted or is no longer available. Open the form again to start a new one.",
+      });
+    }
+  }
+
+  const toSave = {
+    context: auth.context,
+    accessToken: auth.accessToken,
+    template,
+    templateVersion: body.data.templateVersion,
+    values: body.data.values,
+    ...(draft === undefined ? {} : { draft }),
+    ...(body.data.supersedesSubmissionId === undefined
+      ? {}
+      : { supersedesSubmissionId: body.data.supersedesSubmissionId }),
+  };
+
+  if (body.data.action === "draft") {
+    const result = await ports.formsRpc.saveDraft(toSave);
     if (!result.ok) {
       return jsonReply(statusForRpcFailure(result.kind), {
         ok: false,
@@ -492,54 +524,18 @@ export async function handleFormAction(input: {
       ok: true,
       state: "draft",
       submissionId: result.submissionId,
+      revision: result.revision,
       templateId: template.id,
       templateVersion: template.version,
     });
   }
 
-  // #640: a named draft is submitted as stored only when it is what this request posts. Otherwise
-  // the posted values are saved and submitted, so the immutable record is what was on screen and
-  // never another template's draft answered under this one's name.
-  // An id that is not in the list is refused, not saved as a new submission: a captured draft leaves
-  // the list, so a retry after a lost response would otherwise capture the same form twice.
-  let draftToSubmit: string | undefined;
-  if (body.data.submissionId !== undefined) {
-    const drafts = await ports.formsRpc.listDrafts({
-      context: auth.context,
-      accessToken: auth.accessToken,
-      templateId: template.id,
-    });
-    if (!drafts.ok) {
-      return jsonReply(statusForRpcFailure(drafts.kind), { ok: false, code: drafts.kind, message: drafts.message });
-    }
-    const named = drafts.drafts.find((draft) => draft.id === body.data.submissionId);
-    if (named === undefined) {
-      return jsonReply(409, {
-        ok: false,
-        code: "draft_unavailable",
-        message: "This draft was already submitted or is no longer available. Open the form again to start a new one.",
-      });
-    }
-    if (draftMatchesPost(template, named, body.data)) draftToSubmit = named.id;
-  }
-
+  // #640: the record is what was on screen. A draft that already holds the posted values is submitted
+  // as it is; otherwise the posted values are saved first, over the named draft or as a new one.
   const result =
-    draftToSubmit !== undefined
-      ? await ports.formsRpc.submitDraft({
-          context: auth.context,
-          accessToken: auth.accessToken,
-          submissionId: draftToSubmit,
-        })
-      : await ports.formsRpc.saveAndSubmit({
-          context: auth.context,
-          accessToken: auth.accessToken,
-          template,
-          templateVersion: body.data.templateVersion,
-          values: body.data.values,
-          ...(body.data.supersedesSubmissionId === undefined
-            ? {}
-            : { supersedesSubmissionId: body.data.supersedesSubmissionId }),
-        });
+    draft !== undefined && stored !== undefined && draftMatchesPost(template, stored, body.data)
+      ? await ports.formsRpc.submitDraft({ context: auth.context, accessToken: auth.accessToken, draft })
+      : await ports.formsRpc.saveAndSubmit(toSave);
 
   if (!result.ok) {
     return jsonReply(statusForRpcFailure(result.kind), {
@@ -547,7 +543,7 @@ export async function handleFormAction(input: {
       code: result.kind,
       message: result.message,
       ...(result.fieldErrors === undefined ? {} : { fieldErrors: result.fieldErrors }),
-      ...(result.draftSubmissionId === undefined ? {} : { draftSubmissionId: result.draftSubmissionId }),
+      ...(result.draft === undefined ? {} : { draft: result.draft }),
     });
   }
 

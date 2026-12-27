@@ -28,6 +28,7 @@ export default function DevSignInPage() {
             status="idle"
             magicLinkAction={previewAction}
             passwordAction={previewAction}
+            passwordResetAction={previewAction}
             microsoftAction={previewAction}
           />
         </section>

@@ -100,6 +100,12 @@ describe("the reply-to is read from the tenant's stored brand row", () => {
     expect((await read(payload)).outcome).toEqual({ ok: true, replyTo: { host: HOST_A, address: null } });
   });
 
+  it("reads an address of 254 characters, the most the column holds (#685, pgTAP 026 57)", async () => {
+    const address = `${"a".repeat(237)}@company1.example`;
+    expect(address).toHaveLength(254);
+    expect((await read([row(address)])).outcome).toEqual({ ok: true, replyTo: { host: HOST_A, address } });
+  });
+
   it("only the address leaves the row: no other stored column is in the result", async () => {
     const { outcome } = await read([row(REPLY_TO)]);
     expect(JSON.stringify(outcome)).toBe(JSON.stringify({ ok: true, replyTo: { host: HOST_A, address: REPLY_TO } }));

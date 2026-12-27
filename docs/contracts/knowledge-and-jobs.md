@@ -108,6 +108,11 @@ replayed or stale message cannot process another tenant's object or resurrect a 
   file is or may be missing (#971), and an uploader reads where they
   may upload through `list_upload_collections_v1` ([ADR-0019](../decisions/0019-document-page-reads.md)).
   Approve and publish are two calls: an approved version stays in the queue until it is published.
+- A version never replaces an equal or newer one, on the worker path or the reviewer path. The reviewer path
+  refuses both the approval and the publish with `22023` and DETAIL `newer_version`; the version can still
+  be rejected. Both paths write `knowledge.source_version.published` in the publishing transaction. A
+  reviewer's event has `policy: "reviewer_publish"`
+  ([#631](https://github.com/TerraOI/TerraOI/issues/631); 050 54-66).
 - `executor: local_box` is valid **only** for `extract`: inference and OCR are separate
   processes on the box, and OCR load must not starve chat (§13).
 - `dataClass: restricted` cannot be enqueued in M1 (§12.4). Lifting that needs an ADR.

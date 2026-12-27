@@ -1,11 +1,11 @@
--- T-312 (#548 part 2, #1009 option 1, ADR-0027): the answers of a pipeline run, and who may read one.
--- Migration: 20261226130000_eval_answers.sql. Slot 183. Written first.
+-- T-312 (#548 part 2, #1009, ADR-0027): the answers of a pipeline run, and who may read one.
+-- Migration: 20261227080000_eval_answers.sql. Slot 183. Written first.
 -- a1 is in Site A and a2 is not; both hold evals.review. a3 is suspended, a4 is in Site A without
 -- evals.review, b1 is company2's reviewer. All text is synthetic (AGENTS.md §4.7).
 begin;
 create extension if not exists pgtap with schema extensions;
 
-select plan(42);
+select plan(44);
 
 -- ---------------------------------------------------------------- helpers
 create function pg_temp.as_user(p_sub text) returns void language plpgsql as $$
@@ -187,7 +187,7 @@ select is(
   pg_temp.value_after($$ update public.expert_definitions set status = 'published' where expert_key = 'pub183-expert';
     select pg_temp.refused(pg_temp.answer(null)) $$,
     '(select count(*) from public.eval_answers) || (select max(expert_key) from public.eval_runs where created_at = now())'),
-  '8:7pub183-expert', '12 a run of a release that is already published is recorded, and its answers are not stored');
+  '8:8pub183-expert', '12 a run of a release that is already published is recorded with its answers too');
 
 -- ---------------------------------------------------------------- 13-24 who reads one
 select is(pg_temp.reads('a1', pg_temp.run()), '123457', '13 a lead who may open every source reads each stored answer');
@@ -212,7 +212,7 @@ select is(pg_temp.reads_after($$ select public.review_reclass_v1('11111111-1111-
   '23457', '21 a source raised above the stored class hides the answer');
 select is(pg_temp.reads_after($$ delete from public.project_memberships
     where user_id = '00000000-0000-4000-8000-0000000000a1' and project_id = '41000000-0000-4000-8000-000000000001' $$, 'a1', pg_temp.run()),
-  '14', '22 a lead who leaves the project loses the answers with it');
+  '14', '22 a lead who loses one source loses every answer composed from it, also beside a source they keep (2)');
 select is(pg_temp.reads('a1', (select id::uuid from t_smoke)) || pg_temp.reads('a1', gen_random_uuid()), '',
   '23 a smoke-test run and an unknown run give nothing');
 select is(pg_temp.reads_after($$ update public.eval_answers set input_version_ids = array[gen_random_uuid()] $$, 'a1', pg_temp.run()),
@@ -286,20 +286,36 @@ select is(pg_temp.reads_after($$ update public.eval_answers set created_at = now
   '', '34 an answer 90 days old is not returned, before any clean-up');
 select is(pg_temp.reads_after($$ update public.eval_answers set created_at = now() - interval '89 days' $$, 'a1', pg_temp.run()),
   '123457', '35 one a day younger is');
-select is(
-  pg_temp.reads_after($$ update public.expert_definitions set status = 'published' where expert_key = 'pub183-expert' $$, 'a1', pg_temp.run())
-  || pg_temp.reads_after($$ update public.expert_definitions set status = 'withdrawn' where expert_key = 'pub183-expert' $$, 'a1', pg_temp.run()),
-  '', '36 nor is one whose release was published or withdrawn');
+create function pg_temp.reads_on_day(p_day integer, p_status text) returns text language sql as $$
+  select pg_temp.reads_after(format($q$
+    update public.eval_answers set created_at = now() - %s * interval '1 day';
+    update public.expert_definitions set status = %L where expert_key = 'pub183-expert' $q$, p_day, p_status), 'a1', pg_temp.run());
+$$;
+select is(array[pg_temp.reads_on_day(89, 'published'), pg_temp.reads_on_day(89, 'withdrawn')],
+  array['123457', '123457'], '36 an answer of a published or withdrawn release is still read on day 89 (#1009)');
+select is(array[pg_temp.reads_on_day(91, 'published'), pg_temp.reads_on_day(91, 'withdrawn')],
+  array['', ''], '36a and not on day 91');
+select is(pg_temp.value_after($$
+    update public.expert_definitions set status = 'published' where expert_key = 'pub183-expert';
+    insert into toi_control.expert_publications (expert_key, expert_version, evidence_organisation_id, eval_run_id,
+      corpus_generation, checks, approved_by, approval_reference, actor_role)
+    values ('pub183-expert', '1.0.0', '11111111-1111-4111-8111-111111111111', pg_temp.run(),
+      'synth-corpus-183', '[]', 'Synthetic Owner', 'https://example.test/approvals/183', 'postgres') $$,
+    $$ pg_temp.mark('a1', 1) || '|' || pg_temp.reads('a1', pg_temp.run()) $$),
+  '23514 a release was published with this eval run|123457',
+  '36b the run a release was published with takes no mark, while its answers can still be read');
 update public.eval_answers set created_at = now() - interval '91 days'
  where result_id in (select id from public.eval_results where case_id in (pg_temp.k(1), pg_temp.k(2)) and run_id = pg_temp.run());
 select is(eval_maintenance.prune_eval_answers() || ':' || pg_temp.reads('a1', pg_temp.run()), '2:3457',
   '37 the clean-up deletes the answers past their time and leaves the others');
 update public.expert_definitions set status = 'withdrawn' where expert_key = 'pub183-expert';
+create temporary table t_kept on commit drop as select eval_maintenance.prune_eval_answers() as n;
+update public.eval_answers set created_at = now() - interval '91 days';
 create temporary table t_pruned on commit drop as select eval_maintenance.prune_eval_answers() as n;
-select is((select n from t_pruned) || ':' || (select count(*) from public.eval_answers) || ':'
+select is((select n from t_kept) || ',' || (select n from t_pruned) || ':' || (select count(*) from public.eval_answers) || ':'
           || (select count(*) from public.eval_results where run_id = pg_temp.run()) || ':'
-          || (select count(*) from public.eval_marks where run_id = pg_temp.run()), '5:0:7:2',
-  '38 a withdrawn release loses its answers and keeps its results and marks');
+          || (select count(*) from public.eval_marks where run_id = pg_temp.run()), '0,5:0:7:2',
+  '38 a withdrawn release keeps its answers until their time, and its results and marks after it');
 
 -- ---------------------------------------------------------------- 39-41 privileges
 select is_empty($$ select r || ':' || p from unnest(array['anon', 'authenticated', 'service_role']) r,

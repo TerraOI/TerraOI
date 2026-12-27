@@ -366,7 +366,7 @@ $fn$;
 --   T-203         91-97 add no row: they list the conversations above as a2, a4 and a1
 --   #628, #629    conversation 4a000000-…-020 (a2), runs 4b000000-…-021 to …026
 --   #680          conversations 4a000000-…-030 (a4, Site A), …031 (a4, no project), …032 (a2, refused)
-select plan(116);
+select plan(118);
 
 -- ================================================================ 1-8 the shape of the surface
 -- 1-4 a red run here says "the migration did not land", which is a different diagnosis from "the
@@ -1647,6 +1647,36 @@ select is(
 reset role;
 select is((select count(*)::int from public.conversations where id = '4a000000-0000-4000-8000-000000000032'), 0,
   '116 and the refused new conversation was not created');
+
+-- ================================================================ 117-118 the history list reads one user's rows (#689)
+reset role;
+select is((select pg_get_indexdef(to_regclass('public.conversations_owner_activity_idx'))),
+  'CREATE INDEX conversations_owner_activity_idx ON public.conversations USING btree '
+  || '(organisation_id, user_id, last_activity_at DESC)',
+  '117 the index has the columns of the history list, in the order it filters and sorts by (#689)');
+
+update public.conversations c set last_activity_at = '2026-11-01T00:00:00Z'::timestamptz + o.n * interval '1 day'
+  from (select id, row_number() over (order by md5(id::text)) as n from public.conversations
+         where organisation_id = '11111111-1111-4111-8111-111111111111'
+           and user_id = '00000000-0000-4000-8000-0000000000a2') o
+ where c.id = o.id;
+create temp table t_newest_first as
+  select string_agg(id::text, ',' order by last_activity_at desc) as ids, count(*) as n
+    from public.conversations
+   where organisation_id = '11111111-1111-4111-8111-111111111111'
+     and user_id = '00000000-0000-4000-8000-0000000000a2';
+grant select on t_newest_first to authenticated;
+set local role authenticated;
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a2';
+select pg_temp.try_clear_scope();
+select ok((select n > 2 and ids = (
+             select string_agg(c.value ->> 'id', ',' order by c.position)
+               from jsonb_array_elements(public.chat_list_conversations_v1(
+                      '11111111-1111-4111-8111-111111111111', 100) -> 'conversations')
+                    with ordinality as c(value, position))
+             from t_newest_first),
+  '118 the list is the caller''s own conversations, newest first');
+reset role;
 
 select * from finish();
 rollback;

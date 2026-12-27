@@ -220,6 +220,15 @@ describe("PilotForm", () => {
     expect(screen.getByRole("alert").textContent).toBe("Verification failed. Try again.");
   });
 
+  it("shows a cut-off request as a connection fault, not as a mistake in the form (#996)", async () => {
+    respond(400, { error: "Your request did not arrive in full. Check your connection and try again." });
+    render(<PilotForm siteKey="site-key" />);
+    loadWidget();
+    fill();
+    await act(async () => fireEvent.click(send()));
+    expect(screen.getByRole("alert").textContent).toBe("Your request did not arrive in full. Check your connection and try again.");
+  });
+
   it("shows the unavailable message when the network fails", async () => {
     vi.spyOn(globalThis, "fetch").mockRejectedValue(new TypeError("Failed to fetch"));
     render(<PilotForm siteKey="site-key" />);

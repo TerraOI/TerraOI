@@ -56,7 +56,7 @@ describe("FormDetailPage", () => {
       template: uav,
       fields: extractFormFields(uav),
       csrfToken: "csrf-123",
-      draftSubmissionId: DRAFT_ID,
+      draft: { submissionId: DRAFT_ID, revision: 2 },
       initialValues: { airframe_check: "Saved before reload", battery_pct: 77, weather_notes: "Calm" },
     });
     requestHeaders = new Headers({ [ROUTED_HOST_HEADER]: "company1.terraoi.app" });
@@ -118,7 +118,7 @@ describe("FormDetailPage, moving between a form's query strings", () => {
       ),
     );
     const { rerender } = render(
-      await pageFor({ draft: DRAFT_ID }, { draftSubmissionId: DRAFT_ID, initialValues: VALUES }),
+      await pageFor({ draft: DRAFT_ID }, { draft: { submissionId: DRAFT_ID, revision: 2 }, initialValues: VALUES }),
     );
     fireEvent.click(screen.getByRole("button", { name: "Submit form" }));
     const link = await screen.findByRole("link", { name: /create correction/i });
@@ -135,7 +135,7 @@ describe("FormDetailPage, moving between a form's query strings", () => {
     const { rerender } = render(await pageFor({}, {}));
     typeAirframe("Typed into the fresh form");
 
-    rerender(await pageFor({ draft: DRAFT_ID }, { draftSubmissionId: DRAFT_ID, initialValues: VALUES }));
+    rerender(await pageFor({ draft: DRAFT_ID }, { draft: { submissionId: DRAFT_ID, revision: 2 }, initialValues: VALUES }));
     expect(airframe()).toBe("As submitted");
     expect(screen.getByRole("status").textContent).toContain(DRAFT_ID);
 
@@ -147,7 +147,7 @@ describe("FormDetailPage, moving between a form's query strings", () => {
 
   it.each([
     ["fresh form", {}, {}],
-    ["draft", { draft: DRAFT_ID }, { draftSubmissionId: DRAFT_ID, initialValues: VALUES }],
+    ["draft", { draft: DRAFT_ID }, { draft: { submissionId: DRAFT_ID, revision: 2 }, initialValues: VALUES }],
     ["correction", { supersedes: FOREIGN_ID }, { supersedesSubmissionId: FOREIGN_ID, initialValues: VALUES }],
   ])("keeps typed values when the same %s re-renders", async (_label, query, view) => {
     const { rerender } = render(await pageFor(query as Record<string, string>, view));

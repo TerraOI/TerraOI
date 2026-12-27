@@ -45,12 +45,12 @@ export default async function FormDetailPage({
           // "Create correction" and draft links change only the query string, which keeps this component
           // mounted: the key gives each draft and correction its own state. Both ids, in fixed places,
           // because a submitted draft keeps its id and its correction must still be a different form.
-          key={`draft:${view.draftSubmissionId ?? ""}|supersedes:${view.supersedesSubmissionId ?? ""}`}
+          key={`draft:${view.draft?.submissionId ?? ""}|supersedes:${view.supersedesSubmissionId ?? ""}`}
           template={view.template}
           fields={view.fields}
           csrfToken={view.csrfToken}
           supersedesSubmissionId={view.supersedesSubmissionId}
-          draftSubmissionId={view.draftSubmissionId}
+          draft={view.draft}
           initialValues={view.initialValues}
         />
       );

@@ -1,7 +1,7 @@
 -- T-312 (#548, part 2, third of three PRs): a person marks the answers of a publishing run, and the gate reads the marks.
 -- Rulings: https://github.com/TerraOI/TerraOI/issues/548 (owner, 2026-12-24 and 2026-12-25).
--- PROVISIONAL on #1009: who the lead is, marking one's own run, changing a mark, and what needs one follow the
--- four assumptions stated there. Nothing here stores, returns or shows an answer.
+-- #1009 (owner, 2026-12-27) accepts its four smaller points: who the lead is, marking one's own run, changing a
+-- mark, and what needs one. Nothing here stores, returns or shows an answer.
 -- Edits no merged migration. The two gate functions are redefined with `create or replace` on their existing
 -- signatures, each from its newest definition, and their grants are restated.
 --
