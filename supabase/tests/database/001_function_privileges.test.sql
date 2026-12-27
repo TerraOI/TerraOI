@@ -349,6 +349,9 @@ select is_empty($$
            ('public.review_reclass_v1(uuid, uuid, text)'::regprocedure),
            -- T-312 PR-5 (`20261126140000_eval_run_writers.sql`): append-only F35 run writer.
            ('public.record_eval_run_v1(uuid, jsonb, jsonb)'::regprocedure),
+           -- T-312, #548 (`20261226100000_eval_release_read.sql`): checks evals.review and returns a one-time
+           -- ticket for one registered release, and nothing of the release. 179.
+           ('public.open_eval_expert_release_v1(uuid, text, text)'::regprocedure),
            -- T-312 PR-9 (`20261126170000_draft_eval_case_from_feedback.sql`): #102 pilot loop.
            ('public.draft_eval_case_from_feedback_v1(uuid, jsonb)'::regprocedure),
            -- T-302 PR-1 (`20261203224000_chat_feedback.sql`): rate one's own delivered answer.
