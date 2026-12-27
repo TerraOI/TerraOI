@@ -8,14 +8,17 @@ const TOKEN = "invitation-token-0123456789-abcdefghijklmno";
 
 let calls: Array<{ url: string; init?: RequestInit; addressAtCall: string }>;
 let status: number;
+let body: string | null;
 
 beforeEach(() => {
   calls = [];
   status = 204;
+  body = null;
   vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
     calls.push({ url, init, addressAtCall: window.location.href });
     if (status === 0) throw new Error("offline");
-    return { status } as Response;
+    // `Response` refuses to build a redirect the browser hides, so only the fields the page reads are given.
+    return { status, json: async () => JSON.parse(body ?? "") as unknown } as Response;
   });
 });
 afterEach(() => {
@@ -54,6 +57,26 @@ describe("OpenInvitation (#558)", () => {
       expect(calls).toEqual([]);
       expect(go).not.toHaveBeenCalled();
       expect(window.location.hash).toBe("");
+      cleanup();
+    }
+  });
+
+  it("shows a dropped connection as one, and keeps an incomplete link's own sentence (#996)", async () => {
+    status = 400;
+    body = JSON.stringify({ error: "body_incomplete" });
+    const go = openLink(`#${TOKEN}`);
+    expect((await screen.findByRole("alert")).textContent).toBe("Your invitation could not be opened. Check your connection and try again.");
+    status = 204;
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(go).toHaveBeenCalledWith("/account?joined=1"));
+    cleanup();
+
+    for (const other of [null, "null", "<p>Bad request</p>", JSON.stringify({ error: "other" })]) {
+      status = 400;
+      body = other;
+      openLink(`#${TOKEN}`);
+      expect((await screen.findByRole("alert")).textContent).toContain("This invitation link is not complete.");
+      expect(screen.queryByRole("button")).toBeNull();
       cleanup();
     }
   });

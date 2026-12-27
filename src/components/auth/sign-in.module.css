@@ -160,6 +160,24 @@
   margin-bottom: 8px;
 }
 
+/* "Forgot password?": a quiet text control under the password form. */
+.forgot {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  margin: 8px 0; /* room for the focus ring */
+  border-radius: var(--radius-control);
+  color: var(--slate);
+  font-size: 0.875rem;
+  text-decoration: underline;
+  cursor: pointer;
+  list-style: none;
+}
+
+.forgot::-webkit-details-marker {
+  display: none;
+}
+
 /* Chevron showing the toggle is expandable; points up once open. */
 .secondary::after {
   content: "";
@@ -210,6 +228,7 @@
 .primary:focus-visible,
 .microsoft:focus-visible,
 .secondary:focus-visible,
+.forgot:focus-visible,
 .input:focus-visible {
   /* Two-tone so it stays visible whatever the tenant accent is: a fixed graphite ring,
      then an accent halo outside it. */
