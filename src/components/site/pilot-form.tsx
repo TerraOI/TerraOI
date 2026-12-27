@@ -40,6 +40,7 @@ const SERVICES = [
 /** Fixed copy per status; the response body's own text is never shown. */
 function messageFor(status: number, body: { error?: unknown }): string {
   if (status === 400 && body.error === INQUIRY_COPY.verificationFailed) return INQUIRY_COPY.verificationFailed;
+  if (status === 400 && body.error === INQUIRY_COPY.cutOff) return INQUIRY_COPY.cutOff;
   if (status === 400) return INQUIRY_COPY.checkForm;
   if (status === 413) return INQUIRY_COPY.tooLarge;
   if (status === 429) return INQUIRY_COPY.rateLimited;

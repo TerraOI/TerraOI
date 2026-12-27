@@ -33,6 +33,7 @@ vi.mock("@/platform/identity/adapters", () => ({
 }));
 
 import type { LoginViewPorts } from "@/platform/identity/login-view";
+import { handlePasswordResetRequest, type PasswordResetPorts } from "@/platform/identity/password-reset";
 import { issueSession } from "@/platform/identity/session";
 import { handleSignOut } from "@/platform/identity/sign-out";
 import { createTokenCipher, type SessionStore, type StoredSession } from "@/platform/identity/session-store";
@@ -184,7 +185,7 @@ describe("/login surface selection", () => {
     buildLoginView.mockResolvedValue({ kind: "sign_in", csrfToken: "csrf-test-token", outcome: null });
     await renderPage({ [ROUTED_HOST_HEADER]: "company1.terraoi.app" });
     const actions = [...document.querySelectorAll("form")].map((form) => form.getAttribute("action"));
-    expect(actions).toEqual(["/auth/magic-link", "/auth/password"]);
+    expect(actions).toEqual(["/auth/magic-link", "/auth/password", "/auth/password-reset"]);
   });
 
   it("renders neither form when CSRF cannot be issued", async () => {
@@ -192,6 +193,17 @@ describe("/login surface selection", () => {
     await renderPage({ [ROUTED_HOST_HEADER]: "company1.terraoi.app" });
     expect(document.querySelector("form")).toBeNull();
     expect(screen.queryByLabelText("Password")).toBeNull();
+    expect(screen.queryByText("Forgot password?")).toBeNull();
+  });
+
+  it("wires the reset form to POST /auth/password-reset with the same CSRF token (#590)", async () => {
+    buildLoginView.mockResolvedValue({ kind: "sign_in", csrfToken: "csrf-test-token", outcome: null });
+    await renderPage({ [ROUTED_HOST_HEADER]: "company1.terraoi.app" });
+    expect(screen.getByText("Forgot password?")).toBeTruthy();
+    const form = screen.getByLabelText("Email address").closest("form");
+    expect(form?.getAttribute("action")).toBe("/auth/password-reset");
+    expect(form?.getAttribute("method")).toBe("post");
+    expect((form?.querySelector('input[name="csrf_token"]') as HTMLInputElement | null)?.value).toBe("csrf-test-token");
   });
 
   it("shows invalid_credentials and keeps both forms, the password one open", async () => {
@@ -326,6 +338,63 @@ describe("LoginPage → real buildLoginView composition", () => {
     expect(screen.queryByLabelText("Password")).toBeNull();
     expect(screen.queryByText("Sign in with Microsoft")).toBeNull();
   }
+
+  // #590: the form the page renders, sent to the real handler, then the page its answer leads to.
+  it("known, unknown and badly formed reset addresses all lead to the same check-email page, with no address in the URL", async () => {
+    const known = "worker@company1.test";
+    const sent: string[] = [];
+    const resetPorts: PasswordResetPorts = {
+      now: () => NOW,
+      signingSecret: () => SECRET,
+      findHost: async () => ({ organisationId: C1, organisationStatus: "active" }),
+      rateLimitKey: async ({ host, material }) => `${host}|${material}`,
+      allowIpRequest: async () => true,
+      allowEmailRequest: async () => true,
+      allowRequest: async () => true,
+      // The provider refuses a repeat email only when the address has an account (#764).
+      sendPasswordRecovery: async ({ email }) => {
+        sent.push(email);
+        return email === known ? "throttled" : "accepted";
+      },
+      revokeUserSessions: async () => true,
+    };
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      await useRealGate(fakePorts());
+      const pages: string[] = [];
+      const locations: string[] = [];
+      for (const address of [known, "nobody@example.test", "not-an-address"]) {
+        await renderPage({ [ROUTED_HOST_HEADER]: "company1.terraoi.app" });
+        const field = screen.getByLabelText("Email address") as HTMLInputElement;
+        field.value = address;
+        const form = field.closest("form")!;
+        const url = new URL(form.getAttribute("action")!, "https://company1.terraoi.app");
+        expect(url.href).toBe("https://company1.terraoi.app/auth/password-reset");
+        const body = new URLSearchParams([...new FormData(form)].map(([name, value]) => [name, String(value)]));
+        const response = await handlePasswordResetRequest({
+          request: new Request(url, {
+            method: form.method,
+            headers: { origin: url.origin, "content-type": "application/x-www-form-urlencoded" },
+            body: body.toString(),
+          }),
+          ports: resetPorts,
+        });
+        expect(response.status).toBe(303);
+        const location = new URL(response.headers.get("location")!);
+        locations.push(location.href);
+        cleanup();
+        await renderPage({ [ROUTED_HOST_HEADER]: "company1.terraoi.app" }, location.searchParams.get("outcome")!);
+        pages.push(document.body.innerHTML);
+        expect(screen.getByRole("heading", { name: "Check your email" })).toBeTruthy();
+        cleanup();
+      }
+      expect(sent).toEqual([known, "nobody@example.test"]);
+      expect(locations).toEqual(Array(3).fill("https://company1.terraoi.app/login?outcome=link_sent"));
+      expect(new Set(pages).size).toBe(1);
+    } finally {
+      log.mockRestore();
+    }
+  });
 
   const microsoftForm = () => document.querySelector('form[action="/auth/entra"]');
 
