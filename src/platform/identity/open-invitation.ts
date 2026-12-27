@@ -7,7 +7,7 @@ import { clearInvitationCookie, invitationCookie, isInvitationToken } from "./in
 import { readLiveSessionTokens, type TokenRefreshProvider } from "./session";
 import type { SessionStore, TokenCipher } from "./session-store";
 import type { SignInCompletionPorts } from "./signin-completion";
-import { MAX_BODY_BYTES, resolveActiveTenantHost, type HostLookupPorts } from "./signin-request";
+import { MAX_BODY_BYTES, reportMisroutedHttp, resolveActiveTenantHost, type HostLookupPorts } from "./signin-request";
 
 /**
  * `POST /auth/invitation`: the `/invitation` page hands over the token it took from the link (#558).
@@ -27,6 +27,9 @@ export interface OpenInvitationPorts extends HostLookupPorts, Pick<SignInComplet
   findMembership(organisationId: string, accessToken: string): Promise<MembershipRecord | null>;
 }
 
+/** The page shows this 400 as a connection fault. A bare 400 means that the link is not complete (#996). */
+const bodyIncomplete = () => Response.json({ error: "body_incomplete" }, { status: 400, headers: NO_STORE });
+
 function done(cookies: readonly CookieSpec[]): Response {
   const headers = new Headers(NO_STORE);
   for (const cookie of cookies) headers.append("set-cookie", serializeSetCookie(cookie));
@@ -44,8 +47,15 @@ export async function handleOpenInvitation(input: {
   if (!tenant.ok) return tenant.response;
   const { host, organisation } = tenant;
   if (request.headers.get("origin") !== `https://${host}`) return statusOnly(403);
+  // No cookie can keep the token on this request, so it stays with the page for another try (#996).
+  if (reportMisroutedHttp({ request, host, step: "invitation" })) return statusOnly(503);
 
-  const body = await readCappedBody(request, MAX_BODY_BYTES);
+  let body: string | null;
+  try {
+    body = await readCappedBody(request, MAX_BODY_BYTES);
+  } catch {
+    return bodyIncomplete();
+  }
   if (body === null) return statusOnly(413);
   const token = new URLSearchParams(body).get("token");
   if (!isInvitationToken(token)) return statusOnly(400);

@@ -66,7 +66,7 @@ async function setupFixture(overrides: Partial<FormsPorts> = {}) {
     ok: true,
     template: templateId === UAV_TEMPLATE_ID ? UAV_TEMPLATE : null,
   }));
-  const saveDraft = vi.fn().mockResolvedValue({ ok: true, submissionId: SUBMISSION_ID });
+  const saveDraft = vi.fn().mockResolvedValue({ ok: true, submissionId: SUBMISSION_ID, revision: 1 });
   const submitDraft = vi.fn().mockResolvedValue({ ok: true, submissionId: SUBMISSION_ID });
   const saveAndSubmit = vi.fn().mockResolvedValue({ ok: true, submissionId: SUBMISSION_ID });
   const listDrafts = vi.fn().mockResolvedValue({ ok: true, drafts: [] });
@@ -108,7 +108,7 @@ async function setupFixture(overrides: Partial<FormsPorts> = {}) {
   };
 }
 
-/** One of the caller's drafts as `list_form_drafts_v1` returns it, id SUBMISSION_ID on UAV v1. */
+/** One of the caller's drafts as `list_form_drafts_v2` returns it, id SUBMISSION_ID on UAV v1. */
 function storedDraft(
   values: Record<string, unknown>,
   overrides: Partial<{ templateVersion: string; supersedesSubmissionId: string | null }> = {},
@@ -117,6 +117,7 @@ function storedDraft(
     id: SUBMISSION_ID,
     templateId: UAV_TEMPLATE_ID,
     templateVersion: overrides.templateVersion ?? "v1",
+    revision: 1,
     values,
     supersedesSubmissionId: overrides.supersedesSubmissionId ?? null,
     updatedAt: "2026-12-22T00:00:00.000Z",
@@ -249,6 +250,7 @@ describe("draft reopen and correction prefill (#220 N1, N2)", () => {
     id: DRAFT_ID,
     templateId: UAV_TEMPLATE_ID,
     templateVersion: "v1",
+    revision: 2,
     values: { ...STORED, retired_field: "dropped" },
     supersedesSubmissionId: PRIOR_ID,
     updatedAt: "2026-12-04T09:30:00.000Z",
@@ -299,7 +301,7 @@ describe("draft reopen and correction prefill (#220 N1, N2)", () => {
     expect(view.kind).toBe("ready");
     if (view.kind === "ready") {
       expect(view.initialValues).toEqual(STORED);
-      expect(view.draftSubmissionId).toBe(DRAFT_ID);
+      expect(view.draft).toEqual({ submissionId: DRAFT_ID, revision: 2 });
       // The draft's own link wins over a ?supersedes= in the URL.
       expect(view.supersedesSubmissionId).toBe(PRIOR_ID);
     }
@@ -320,7 +322,7 @@ describe("draft reopen and correction prefill (#220 N1, N2)", () => {
       supersedesSubmissionId: null,
       updatedAt: "2026-12-03T08:00:00.000Z",
     };
-    // Newest first, as list_form_drafts_v1 orders them: the newest draft must not win.
+    // Newest first, as list_form_drafts_v2 orders them: the newest draft must not win.
     listDrafts.mockResolvedValue({ ok: true, drafts: [uavDraft, olderDraft] });
 
     const view = await buildFormDetailView({
@@ -332,7 +334,7 @@ describe("draft reopen and correction prefill (#220 N1, N2)", () => {
 
     expect(view.kind).toBe("ready");
     if (view.kind === "ready") {
-      expect(view.draftSubmissionId).toBe(OLDER_ID);
+      expect(view.draft).toEqual({ submissionId: OLDER_ID, revision: 2 });
       expect(view.initialValues).toEqual(OLDER_VALUES);
       expect(view.supersedesSubmissionId).toBeUndefined();
     }
@@ -416,7 +418,7 @@ describe("draft reopen and correction prefill (#220 N1, N2)", () => {
     if (view.kind === "ready") {
       expect(view.supersedesSubmissionId).toBe(PRIOR_ID);
       expect(view.initialValues).toEqual(STORED);
-      expect(view.draftSubmissionId).toBeUndefined();
+      expect(view.draft).toBeUndefined();
     }
     expect(getSubmittedValues).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -596,7 +598,7 @@ describe("handleFormAction (POST /forms/submit)", () => {
     expect(draftRes.status).toBe(201);
     expect(draftRes.headers.get("cache-control")).toBe("no-store");
     const draftJson = (await draftRes.json()) as { ok: boolean; state: string; submissionId: string };
-    expect(draftJson).toMatchObject({ ok: true, state: "draft", submissionId: SUBMISSION_ID });
+    expect(draftJson).toMatchObject({ ok: true, state: "draft", submissionId: SUBMISSION_ID, revision: 1 });
     expect(saveDraft).toHaveBeenCalledWith(
       expect.objectContaining({
         accessToken: "supa-access-1",
@@ -619,7 +621,7 @@ describe("handleFormAction (POST /forms/submit)", () => {
           csrfToken,
           templateId: UAV_TEMPLATE_ID,
           templateVersion: "v1",
-          submissionId: SUBMISSION_ID,
+          draft: { submissionId: SUBMISSION_ID, revision: 1 },
           values: { airframe_check: "Tether checked", battery_pct: 91, weather_notes: "Calm" },
         }),
       }),
@@ -631,15 +633,17 @@ describe("handleFormAction (POST /forms/submit)", () => {
     expect(submitDraft).toHaveBeenCalledWith(
       expect.objectContaining({
         accessToken: "supa-access-1",
-        submissionId: SUBMISSION_ID,
+        draft: { submissionId: SUBMISSION_ID, revision: 1 },
         context: expect.objectContaining({ organisationId: COMPANY1_ORG }),
       }),
     );
   });
 
-  describe("#640: submitting a named draft submits what was posted", () => {
+  describe("a named draft: saved in place (#677), and submitted as posted (#640)", () => {
     const POSTED = { airframe_check: "Tether checked", battery_pct: 91, weather_notes: "Calm" };
     const CORRECTED_ID = "aa000000-0000-4000-8000-0000000000c1";
+
+    const NAMED = { submissionId: SUBMISSION_ID, revision: 1 };
 
     async function submitNamed(
       fixture: Awaited<ReturnType<typeof setupFixture>>,
@@ -654,7 +658,7 @@ describe("handleFormAction (POST /forms/submit)", () => {
             csrfToken: fixture.csrfToken,
             templateId: UAV_TEMPLATE_ID,
             templateVersion: "v1",
-            submissionId: SUBMISSION_ID,
+            draft: NAMED,
             values: POSTED,
             ...extra,
           }),
@@ -670,11 +674,11 @@ describe("handleFormAction (POST /forms/submit)", () => {
       expect(res.status).toBe(200);
       expect(fixture.listDrafts).toHaveBeenCalledWith(expect.objectContaining({ templateId: UAV_TEMPLATE_ID }));
       expect(fixture.submitDraft).toHaveBeenCalledTimes(1);
-      expect(fixture.submitDraft).toHaveBeenCalledWith(expect.objectContaining({ submissionId: SUBMISSION_ID }));
+      expect(fixture.submitDraft).toHaveBeenCalledWith(expect.objectContaining({ draft: NAMED }));
       expect(fixture.saveAndSubmit).not.toHaveBeenCalled();
     });
 
-    it("posted values that differ from the stored draft are saved and submitted; the stale draft is not", async () => {
+    it("posted values that differ from the stored draft are saved over it and submitted", async () => {
       const fixture = await setupFixture();
       fixture.listDrafts.mockResolvedValue({ ok: true, drafts: [storedDraft({ ...POSTED, battery_pct: 40 })] });
       const res = await submitNamed(fixture);
@@ -682,7 +686,7 @@ describe("handleFormAction (POST /forms/submit)", () => {
       expect(fixture.submitDraft).not.toHaveBeenCalled();
       expect(fixture.saveAndSubmit).toHaveBeenCalledTimes(1);
       expect(fixture.saveAndSubmit).toHaveBeenCalledWith(
-        expect.objectContaining({ templateVersion: "v1", values: POSTED, template: expect.objectContaining({ id: UAV_TEMPLATE_ID }) }),
+        expect.objectContaining({ draft: NAMED, templateVersion: "v1", values: POSTED, template: expect.objectContaining({ id: UAV_TEMPLATE_ID }) }),
       );
     });
 
@@ -693,17 +697,55 @@ describe("handleFormAction (POST /forms/submit)", () => {
       fixture.listDrafts.mockResolvedValue({ ok: true, drafts: [storedDraft(partial)] });
       await submitNamed(fixture);
       expect(fixture.submitDraft).not.toHaveBeenCalled();
-      expect(fixture.saveAndSubmit).toHaveBeenCalledWith(expect.objectContaining({ values: POSTED }));
+      expect(fixture.saveAndSubmit).toHaveBeenCalledWith(expect.objectContaining({ draft: NAMED, values: POSTED }));
     });
 
-    it("a draft on an older version is never submitted under the posted one; the posted values are", async () => {
+    it("saving a named draft writes over that draft, and answers its new revision", async () => {
       const fixture = await setupFixture();
-      fixture.listDrafts.mockResolvedValue({ ok: true, drafts: [storedDraft({ ...POSTED }, { templateVersion: "v0" })] });
-      const res = await submitNamed(fixture);
-      expect(res.status).toBe(200);
-      expect(fixture.submitDraft).not.toHaveBeenCalled();
-      expect(fixture.saveAndSubmit).toHaveBeenCalledWith(expect.objectContaining({ values: POSTED }));
-      expect(await res.json()).toMatchObject({ templateId: UAV_TEMPLATE_ID, templateVersion: "v1" });
+      fixture.listDrafts.mockResolvedValue({ ok: true, drafts: [storedDraft({ ...POSTED, battery_pct: 40 })] });
+      fixture.saveDraft.mockResolvedValue({ ok: true, submissionId: SUBMISSION_ID, revision: 2 });
+      const res = await submitNamed(fixture, { action: "draft" });
+      expect(res.status).toBe(201);
+      expect(await res.json()).toMatchObject({ state: "draft", submissionId: SUBMISSION_ID, revision: 2 });
+      expect(fixture.saveDraft).toHaveBeenCalledWith(expect.objectContaining({ draft: NAMED, values: POSTED }));
+    });
+
+    it("a draft that changed somewhere else is a 409 with its own sentence, on save and on submit", async () => {
+      const message = "This draft was changed somewhere else. Open it again to see the latest version.";
+      const changed = { ok: false, kind: "draft_changed", message };
+      for (const [action, stored] of [["draft", 40], ["submit", 40], ["submit", 91]] as const) {
+        const fixture = await setupFixture();
+        fixture.listDrafts.mockResolvedValue({ ok: true, drafts: [storedDraft({ ...POSTED, battery_pct: stored })] });
+        for (const rpc of [fixture.saveDraft, fixture.submitDraft, fixture.saveAndSubmit]) rpc.mockResolvedValue(changed);
+        const res = await submitNamed(fixture, { action });
+        expect(res.status).toBe(409);
+        expect(await res.json()).toEqual({ ok: false, code: "draft_changed", message });
+      }
+    });
+
+    it("a submit that fails after the save answers the draft to retry with", async () => {
+      const fixture = await setupFixture();
+      fixture.listDrafts.mockResolvedValue({ ok: true, drafts: [storedDraft({ ...POSTED, battery_pct: 40 })] });
+      const draft = { submissionId: SUBMISSION_ID, revision: 2 };
+      fixture.saveAndSubmit.mockResolvedValue({ ok: false, kind: "tenancy", message: "No permission.", draft });
+      expect(await (await submitNamed(fixture)).json()).toEqual({ ok: false, code: "tenancy", message: "No permission.", draft });
+    });
+
+    it("a draft id without a revision is refused before any form RPC", async () => {
+      const fixture = await setupFixture();
+      expect((await submitNamed(fixture, { draft: { submissionId: SUBMISSION_ID } })).status).toBe(400);
+      expect(fixture.listDrafts).not.toHaveBeenCalled();
+    });
+
+    it("a draft on another version is refused, and nothing is saved or submitted", async () => {
+      for (const action of ["draft", "submit"]) {
+        const fixture = await setupFixture();
+        fixture.listDrafts.mockResolvedValue({ ok: true, drafts: [storedDraft({ ...POSTED }, { templateVersion: "v0" })] });
+        const res = await submitNamed(fixture, { action });
+        expect(res.status).toBe(409);
+        expect(await res.json()).toMatchObject({ code: "draft_unavailable" });
+        for (const rpc of [fixture.saveDraft, fixture.submitDraft, fixture.saveAndSubmit]) expect(rpc).not.toHaveBeenCalled();
+      }
     });
 
     it("an id that is not one of the caller's drafts of this template is refused, and nothing is captured", async () => {
@@ -723,7 +765,7 @@ describe("handleFormAction (POST /forms/submit)", () => {
 
     it("a retry after a submit whose response was lost captures the form once", async () => {
       const fixture = await setupFixture();
-      // As `list_form_drafts_v1` does: a submission stops being a draft once it is captured.
+      // As `list_form_drafts_v2` does: a submission stops being a draft once it is captured.
       let captured = false;
       fixture.listDrafts.mockImplementation(async () => ({ ok: true, drafts: captured ? [] : [storedDraft({ ...POSTED })] }));
       fixture.submitDraft.mockImplementation(async () => {
@@ -736,7 +778,7 @@ describe("handleFormAction (POST /forms/submit)", () => {
       expect(fixture.saveAndSubmit).not.toHaveBeenCalled();
     });
 
-    it("a correction draft matches only when the posted correction link is the draft's", async () => {
+    it("a correction draft is used only with its own correction link, which stays fixed", async () => {
       const same = await setupFixture();
       same.listDrafts.mockResolvedValue({ ok: true, drafts: [storedDraft({ ...POSTED }, { supersedesSubmissionId: CORRECTED_ID })] });
       await submitNamed(same, { supersedesSubmissionId: CORRECTED_ID });
@@ -745,9 +787,9 @@ describe("handleFormAction (POST /forms/submit)", () => {
 
       const dropped = await setupFixture();
       dropped.listDrafts.mockResolvedValue({ ok: true, drafts: [storedDraft({ ...POSTED }, { supersedesSubmissionId: CORRECTED_ID })] });
-      await submitNamed(dropped);
+      expect((await submitNamed(dropped)).status).toBe(409);
       expect(dropped.submitDraft).not.toHaveBeenCalled();
-      expect(dropped.saveAndSubmit).toHaveBeenCalledWith(expect.not.objectContaining({ supersedesSubmissionId: expect.anything() }));
+      expect(dropped.saveAndSubmit).not.toHaveBeenCalled();
     });
 
     it("a draft list that cannot be read refuses rather than guessing", async () => {
