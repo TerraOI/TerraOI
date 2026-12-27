@@ -1,11 +1,12 @@
 -- T-312 (#548 part 2): which asker produced a run, the ranks of the expected passages, and the gate on both.
 -- Migration: 20261226090000_eval_scoring.sql. Slot 178. Written first.
 -- a1 is in Site A with evals.review admin; a2 is a reviewer outside Site A; b1 is company2's reviewer.
+-- a4 is an active member without evals.review.
 -- Fixture: a synthetic expert with 40 approved cases. All text is synthetic (AGENTS.md §4.7).
 begin;
 create extension if not exists pgtap with schema extensions;
 
-select plan(39);
+select plan(41);
 
 -- ---------------------------------------------------------------- helpers
 create function pg_temp.as_user(p_sub uuid) returns void language plpgsql as $$
@@ -320,6 +321,16 @@ select ok(
   and not has_any_column_privilege('anon', 'public.eval_results', 'select')
   and not has_any_column_privilege('service_role', 'public.eval_results', 'select'),
   '39 nobody else gained a privilege on eval_results');
+
+-- ---------------------------------------------------------------- 40-41 who may record a run
+-- The list of results is empty, so no check on a case can refuse the call first.
+select pg_temp.as_user('00000000-0000-4000-8000-0000000000a4');
+select is(pg_temp.record('{"asker": "pipeline"}'), '42501',
+  '40 an active member without evals.review cannot record a run, even one with no results');
+select pg_temp.as_user('00000000-0000-4000-8000-0000000000a2');
+select matches(pg_temp.record('{"asker": "pipeline"}'), '^[0-9a-f]{8}-',
+  '41 control: a reviewer records the same run');
+reset role;
 
 select * from finish();
 rollback;
