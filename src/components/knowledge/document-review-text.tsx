@@ -49,6 +49,7 @@ const ReviewTextAnswer = z.strictObject({
       table: z.string().nullable(),
       text: z.string(),
       lowOcrConfidence: z.boolean(),
+      includesHidden: z.boolean(),
     }),
   ),
 });
@@ -267,6 +268,7 @@ export function DocumentReviewText({ sourceVersionId, name, hasFile }: { sourceV
               {unit.section !== null || unit.table !== null ? (
                 <p className={formStyles.helpText}>{[unit.section, unit.table].filter((v) => v !== null).join(" · ")}</p>
               ) : null}
+              {unit.includesHidden ? <p className={styles.warning}>Includes hidden cells</p> : null}
               <p className={styles.unitText}>{unit.text}</p>
             </div>
           ))}

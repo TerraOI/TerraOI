@@ -294,6 +294,10 @@ select is_empty($$
            -- #971 (`20261226040000_review_missing_text.sql`): v2 plus whether text or content is missing. Its two
            -- helpers are granted to nobody. 173.
            ('public.list_knowledge_review_queue_v3(uuid)'::regprocedure),
+           -- #463 (`20261227010000_review_hidden_cells.sql`): v3, and the full-text read below, plus whether the
+           -- text includes hidden cells. Their helper is granted to nobody. 190.
+           ('public.list_knowledge_review_queue_v4(uuid)'::regprocedure),
+           ('public.read_knowledge_review_text_v2(uuid, uuid, integer)'::regprocedure),
            -- #848 (`20261223180000_knowledge_review_text.sql`, ADR-0022): the full extracted text of a waiting
            -- version for its reviewer. SECURITY DEFINER, `p_organisation_id` first; 124.
            ('public.read_knowledge_review_text_v1(uuid, uuid, integer)'::regprocedure),

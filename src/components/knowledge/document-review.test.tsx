@@ -30,6 +30,7 @@ const item = (over: Partial<ReviewQueueItem> = {}): ReviewQueueItem => ({
   earlierCopy: null,
   textMissing: null,
   contentMayBeMissing: false,
+  includesHidden: false,
   ...over,
 });
 const show = (...items: ReviewQueueItem[]) => render(<DocumentReview items={items} hasMore={false} />);
@@ -124,6 +125,17 @@ describe("DocumentReview", () => {
   it("says nothing about missing content when none is reported (#971)", () => {
     show(item());
     expect(text()).not.toContain("missing");
+  });
+
+  it("says beside the text, before the approve button, that it includes hidden cells (#463)", () => {
+    show(item({ includesHidden: true }));
+    const said = screen.getByText(/^Includes hidden cells\./);
+    const approve = screen.getByRole("button", { name: /Approve and publish/ });
+    expect(said.compareDocumentPosition(approve) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(approve.getAttribute("aria-disabled")).toBe("false");
+    cleanup();
+    show(item());
+    expect(text()).not.toContain("hidden");
   });
 
   it("renders a file name and extracted text as text", () => {
