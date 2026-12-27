@@ -7,7 +7,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 
-select plan(18);
+select plan(20);
 
 create function pg_temp.vid(n int) returns uuid
 language sql immutable as $fn$ select ('71000000-0000-4000-8000-0000001900' || lpad(n::text, 2, '0'))::uuid $fn$;
@@ -33,13 +33,14 @@ begin
 end;
 $fn$;
 
-create function pg_temp.art(n int, p_index int, p_locator jsonb, p_generation text default 'v1')
+create function pg_temp.art(n int, p_index int, p_locator jsonb, p_generation text default 'v1',
+  p_index_generation int default 1, p_stage text default 'extract')
 returns void language sql as $fn$
   insert into public.extraction_artifacts (
     organisation_id, source_version_id, stage, parser_generation, index_generation, artifact_index,
     locator, body_text, notes, producer, data_class, fence
   )
-  select v.organisation_id, v.id, 'extract', p_generation, 1, p_index, p_locator, 'Unit ' || p_index, '[]',
+  select v.organisation_id, v.id, p_stage, p_generation, p_index_generation, p_index, p_locator, 'Unit ' || p_index, '[]',
          'cloud_worker', v.data_class, 1
     from public.source_versions v where v.id = pg_temp.vid(n);
 $fn$;
@@ -82,7 +83,7 @@ end;
 $fn$;
 
 -- ---------------------------------------------------------------- fixtures (as the migration owner)
-select pg_temp.mk(n) from generate_series(1, 9) n;
+select pg_temp.mk(n) from generate_series(1, 11) n;
 -- 1: hidden and visible units. Artifact indexes have a gap, so unit_index is not artifact_index.
 select pg_temp.art(1, 0, '{"table": "S!A2"}'), pg_temp.art(1, 4, '{"table": "S!A3:B3", "hidden": true}'),
        pg_temp.art(1, 5, '{"table": "S!A4"}'), pg_temp.art(1, 9, '{"hidden": true}');
@@ -98,6 +99,11 @@ select pg_temp.art(5, 0, '{}'), pg_temp.passage(5, 0, '{"hidden": true}');
 select pg_temp.art(8, i, case when i = 13 then '{"hidden": true}' else '{}' end::jsonb) from generate_series(0, 14) i;
 -- 9: a mark that is not a boolean still counts.
 select pg_temp.art(9, 0, '{"hidden": "yes"}');
+-- 10: extracted twice. Only the later set is shown, and its marks differ from the earlier set's.
+select pg_temp.art(10, 0, '{"hidden": true}'), pg_temp.art(10, 1, '{}'),
+       pg_temp.art(10, 0, '{}', 'v1', 2), pg_temp.art(10, 1, '{"hidden": true}', 'v1', 2);
+-- 11: another stage's marks do not count.
+select pg_temp.art(11, 0, '{}'), pg_temp.art(11, 0, '{"hidden": true}', 'v1', 1, 'index');
 
 -- b1 may review in their own tenant, so nothing but the tenant keeps them out.
 insert into public.organisation_roles (id, organisation_id, key, name) values
@@ -116,8 +122,8 @@ grant insert, select on t_out to authenticated;
 set local request.jwt.claim.role = 'authenticated';
 set local role authenticated;
 set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a1';
-insert into t_out select 'card_' || n, pg_temp.card(n) from generate_series(1, 9) n;
-insert into t_out select 'text_' || n, pg_temp.marked(n) from generate_series(1, 9) n;
+insert into t_out select 'card_' || n, pg_temp.card(n) from generate_series(1, 11) n;
+insert into t_out select 'text_' || n, pg_temp.marked(n) from generate_series(1, 11) n;
 insert into t_out values ('text_8_next', pg_temp.marked(8, 1)), ('past_the_end', pg_temp.marked(1, 5));
 do $do$ begin perform public.clear_tenant_scope(); end $do$;
 insert into t_out select 'v3', md5(string_agg(to_jsonb(q)::text, '~' order by q.ordinality))
@@ -127,11 +133,11 @@ insert into t_out select 'v4', md5(string_agg((to_jsonb(q) - 'includes_hidden'):
   from public.list_knowledge_review_queue_v4('11111111-1111-4111-8111-111111111111') with ordinality q;
 do $do$ begin perform public.clear_tenant_scope(); end $do$;
 insert into t_out select 'read_v1', string_agg(md5(to_jsonb(r)::text), '~' order by n, r.ordinality)
-  from generate_series(1, 9) n,
+  from generate_series(1, 11) n,
        public.read_knowledge_review_text_v1('11111111-1111-4111-8111-111111111111', pg_temp.vid(n), 0) with ordinality r;
 do $do$ begin perform public.clear_tenant_scope(); end $do$;
 insert into t_out select 'read_v2', string_agg(md5((to_jsonb(r) - 'includes_hidden')::text), '~' order by n, r.ordinality)
-  from generate_series(1, 9) n,
+  from generate_series(1, 11) n,
        public.read_knowledge_review_text_v2('11111111-1111-4111-8111-111111111111', pg_temp.vid(n), 0) with ordinality r;
 set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a2';
 insert into t_out values ('a2', pg_temp.card(1) || ' ' || pg_temp.marked(1));
@@ -181,6 +187,9 @@ select is(
       and p.proname in ('list_knowledge_review_queue_v4', 'read_knowledge_review_text_v2', 'review_hidden_units')),
   'list_knowledge_review_queue_v4:true:search_path=public, pg_temp read_knowledge_review_text_v2:true:search_path=public, pg_temp review_hidden_units:false:search_path=public, pg_temp',
   '18 the two reads run as their owner with a fixed search_path; the helper does not');
+
+select is(pg_temp.got('text_10') || ' ' || pg_temp.got('card_10'), '1 true', '19 a document extracted twice shows the marks of the later set, in their own places');
+select is(pg_temp.got('text_11') || ' ' || pg_temp.got('card_11'), 'none false', '20 the marks of another stage do not count');
 
 select * from finish();
 rollback;
