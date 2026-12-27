@@ -38,7 +38,7 @@ describe("the SQL publication gate and evaluatePublishGate (F36, §14.1)", () =>
     expect(JSON.parse(literal?.[1] ?? "null")).toEqual(PILOT_ENTRY_THRESHOLDS);
   });
 
-  it("run the same checks in the same order, plus the SQL-only evidence check", () => {
+  it("run the same checks in the same order, plus the SQL-only evidence and asker checks", () => {
     const sqlChecks = [...newestBody("toi_control.expert_publish_gate_v1(").matchAll(/\(\d+, '([a-z0-9_]+)',/g)].map(
       (match) => match[1],
     );
@@ -47,7 +47,7 @@ describe("the SQL publication gate and evaluatePublishGate (F36, §14.1)", () =>
       results: [],
       unsupportedNormativeClaimsDisplayed: 0,
     }).checks.map((check) => check.id);
-    expect(sqlChecks).toEqual([...tsChecks, "evidence_complete"]);
+    expect(sqlChecks).toEqual([...tsChecks, "evidence_complete", "real_pipeline"]);
   });
 
   it("counts a case only while its sources are current and none is synthetic (#817)", () => {
@@ -80,8 +80,7 @@ describe("the SQL publication gate and evaluatePublishGate (F36, §14.1)", () =>
     );
   });
 
-  it("keeps the two unrecorded facts null and grants no role execute on the gate (#817)", () => {
-    expect(newestBody("toi_control.eval_run_recall_at_10_v1(")).toMatch(/select null::numeric/);
+  it("keeps the unrecorded claim count null and grants no role execute on the gate (#817)", () => {
     expect(newestBody("toi_control.eval_run_unsupported_claims_v1(")).toMatch(/select null::bigint/);
     const grants = readdirSync(MIGRATIONS)
       .filter((name) => name.endsWith(".sql"))
