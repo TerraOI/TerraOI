@@ -17,6 +17,12 @@ import { scoreEvalCase, type EvalCaseObservation, type EvalCaseScore } from "./s
 
 export type EvalRunStatus = "completed" | "discarded" | "failed";
 
+/**
+ * Which asker produced a run (#548). Only a `pipeline` run can pass the publication gate. It is a
+ * statement by this code: the database cannot check which code ran.
+ */
+export type EvalAskerKind = "pipeline" | "smoke_test";
+
 export interface EvalRunRow {
   expertKey: ExpertKey;
   expertVersion: string;
@@ -24,6 +30,9 @@ export interface EvalRunRow {
   corpusGeneration: string;
   /** Deterministic F35 case order for this execution. */
   caseOrder: string[];
+  asker: EvalAskerKind;
+  /** What the first case whose search named any index generation searched. Empty when none did. */
+  indexGenerations: number[];
   status: EvalRunStatus;
   /** Per-case scores bound to this run's corpus generation. Empty when discarded. */
   results: EvalCaseScore[];
@@ -62,11 +71,15 @@ export interface EvalCaseAskContext {
 export type EvalCaseObservationResult = EvalCaseObservation & {
   /** If set and differs from the run's corpusGeneration, the whole run is discarded. */
   observedCorpusGeneration?: string;
+  /** The index generations this case's search named. A search that found nothing names none. */
+  indexGenerations?: readonly number[];
 };
 
-export type EvalCaseAsker = (
-  ctx: EvalCaseAskContext,
-) => EvalCaseObservationResult | Promise<EvalCaseObservationResult>;
+export interface EvalCaseAsker {
+  (ctx: EvalCaseAskContext): EvalCaseObservationResult | Promise<EvalCaseObservationResult>;
+  /** Set by the asker itself, so a run cannot name another. Absent means a smoke test. */
+  readonly kind?: EvalAskerKind;
+}
 
 /** Wired by PR-10 when `askCase` is omitted; see `createEvalGatewayAsker` (dynamic import avoids a cycle). */
 export interface EvalGatewayWire {
@@ -97,7 +110,8 @@ export interface RunExpertEvalInput {
 
 /**
  * F35 `runExpertEval` — binds the run row, deterministic order, optional per-case scoring.
- * Results are bound to `corpusGeneration`; drift mid-run discards the run.
+ * Results are bound to `corpusGeneration`; drift mid-run discards the run. So does a case that searched
+ * other index generations than the first case did (#548).
  */
 export async function runExpertEval(input: RunExpertEvalInput): Promise<EvalRunRow> {
   if (input.expertVersion.trim().length === 0) {
@@ -124,6 +138,8 @@ export async function runExpertEval(input: RunExpertEvalInput): Promise<EvalRunR
     chainConfig: input.chainConfig,
     corpusGeneration: input.corpusGeneration,
     caseOrder,
+    asker: input.askCase?.kind ?? ("smoke_test" as const),
+    indexGenerations: [] as number[],
   };
 
   let askCase = input.askCase;
@@ -163,6 +179,13 @@ export async function runExpertEval(input: RunExpertEvalInput): Promise<EvalRunR
       observation.observedCorpusGeneration !== undefined &&
       observation.observedCorpusGeneration !== input.corpusGeneration
     ) {
+      return { ...base, status: "discarded", results: [], ...audited() };
+    }
+
+    const searched = [...new Set(observation.indexGenerations)].sort((a, b) => a - b);
+    if (base.indexGenerations.length === 0) {
+      base.indexGenerations = searched;
+    } else if (searched.length > 0 && searched.join() !== base.indexGenerations.join()) {
       return { ...base, status: "discarded", results: [], ...audited() };
     }
 
