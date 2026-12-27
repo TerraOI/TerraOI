@@ -48,7 +48,7 @@ describe("EvidencePicker, approving", () => {
     answer({ ok: true });
     approve();
     const done = await screen.findByRole("heading", { name: "Case approved" });
-    expect(document.activeElement).toBe(done);
+    await waitFor(() => expect(document.activeElement).toBe(done));
     const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
     expect(url).toBe("/evals/decide");
     expect(JSON.parse(String(init.body))).toEqual({
