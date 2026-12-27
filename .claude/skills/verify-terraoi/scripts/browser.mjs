@@ -143,6 +143,15 @@ export async function openBrowser({ host, port }, { width = 1280, height = 900 }
         await evaluate("document.activeElement.select()");
         await send("Input.insertText", { text: value });
       },
+      /** One real key press, to wherever the focus is. */
+      async press(key) {
+        const known = { Tab: { windowsVirtualKeyCode: 9 }, Enter: { windowsVirtualKeyCode: 13, text: "\r" } }[key];
+        if (!known) throw new Error(`press() knows Tab and Enter, not ${key}`);
+        await send("Input.dispatchKeyEvent", { type: "keyDown", key, code: key, ...known });
+        await send("Input.dispatchKeyEvent", { type: "keyUp", key, code: key, windowsVirtualKeyCode: known.windowsVirtualKeyCode });
+      },
+      /** Types into the focused field. */
+      type: (value) => send("Input.insertText", { text: value }),
       async screenshot(file) {
         const { data } = await send("Page.captureScreenshot", { format: "png", captureBeyondViewport: true });
         writeFileSync(file, Buffer.from(data, "base64"));

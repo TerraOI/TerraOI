@@ -53,7 +53,21 @@ The packet's failure test, as expected outcomes. **Observed (CI)** means a test 
 | Link replayed on the wrong host | No session on the other host | Lane 1 (T-102) | `complete-magic-link.test.ts` "refuses tenant A's link and state cookie on tenant B's host" | Observed (CI) |
 | Suspended tenant mid-pilot | Unknown-address page, nothing about the tenant | `OWNER` (who suspended it) | Signed in: `resolve-tenant-context.test.ts` "a suspended tenant produces nothing even for a member who was valid yesterday"; `login-view.test.ts` "a suspended tenant is tenant_not_live whatever the session says". Page: `src/app/(tenant)/login/page.test.tsx` "shows the unknown-address page for a suspended tenant" | Observed (CI) |
 | Killed provider mid-pilot | The provider reads `off` (`lifecycle_switch_state_v1`, and `provider_switch_state_v1` for the gateway) | On-call builder; `OWNER` for the flip | `100_lifecycle_switches` tests 23, 32; `src/platform/gateway/provider-switch.test.ts` (the gateway skips the provider). Nothing in production calls the gateway, and what the employee sees is unbuilt (no chat answer, T-117, #297) | Observed (CI) for the switch read and the gateway skip; Unverified (not built) for the message |
-| Bounced invite | Not defined | Lane 1 (T-105) | No bounce handling on `main` (the Postmark adapter only sends, [#461](https://github.com/TerraOI/TerraOI/issues/461)); the invitation page says "sent" when the provider accepted the email, which is not proof of delivery | Unverified: not built |
+| Bounced invite | The invitation stays pending until it is accepted or expires. The admin sees no delivery status. Every pending invitation shows the same hint: "If they haven't received it, check the address and send the invitation again." If Postmark refuses a later send to that address, the page shows the one message for every failed send. Neither text says whether the address has an account | `OWNER`, who checks the bounce ([steps](#an-invitation-that-did-not-arrive)) | Owner decision on [#461](https://github.com/TerraOI/TerraOI/issues/461). `(tenant)/admin/members/page.test.tsx` (the hint on pending invitations); `admin-ui.test.tsx` "says the email was not sent, gives no reason, and keeps the address for another try"; `admin-members-post.test.ts` "a failed send keeps the invitation, and says only that the email was not sent" | Observed (CI) for the page; a real bounce is Unverified (needs a verified sender) |
+
+### An invitation that did not arrive
+
+M1 does not detect bounces ([#461](https://github.com/TerraOI/TerraOI/issues/461)). "Invitation sent" means that Postmark accepted the email, not that it arrived.
+
+1. The admin asks the person to look in their spam folder, checks the address in the invitation list, and sends the invitation again. The new link replaces the old one.
+2. If it still does not arrive, the admin reports it to support with the workspace name and the time of the last invitation. Do not put the address in a GitHub issue.
+3. `OWNER`: in the Postmark dashboard, open the server that sends for this environment, then its message activity, and search for the address.
+4. `OWNER`: act on what Postmark shows.
+   - **Bounced, wrong address:** the admin invites the correct address. The invitation to the wrong one expires.
+   - **Bounced, right address:** Postmark may have stopped sending to it. Ask the person to have their mail administrator accept email from the sending domain, reactivate the address in Postmark, then ask the admin to invite again.
+   - **Delivered:** the email is in the person's mailbox or was filtered there.
+   - **Not found:** the email was never accepted. Check the "Email transport" line in [T-004](../tasks/T-004-infrastructure.md).
+5. Tell the admin only that the address could not be reached, or that the email was delivered. Never say whether the address has a TerraOI account.
 
 ## Owner-step table
 

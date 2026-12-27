@@ -4,6 +4,13 @@ Lane: 1 · Week: 3 · Protected: yes (`supabase/migrations/`) · Depends on: T-1
 Gated by decisions: all three closed with rulings, checked 2026-11-17 — [#51](https://github.com/TerraOI/TerraOI/issues/51) option 1 (extracted `body_text` is written at capture for text-like payloads, which is what this packet already assumes), [#39](https://github.com/TerraOI/TerraOI/issues/39) the merged capture predicate stands and a seeded `contributor` role is wanted (still absent from `supabase/seed.sql`, so a form submitter with `knowledge.write` is built in-transaction in pgTAP), [#64](https://github.com/TerraOI/TerraOI/issues/64) option 2 — the app sends email, transport owned by T-105 (open as #139), so no notification ships in this SQL slice.
 Plan refs: §7.6, §6.1 (Forms group), §6.2, §16 (Forms/OCR row), §15.0 ("2–3 seeded forms"), §20.3; F33 over [T-112](./T-112-uploads-extract.md)/[T-113](./T-113-chunk-embed-publish.md)'s capture and publish path
 
+## Rulings
+[#677 ruling](https://github.com/TerraOI/TerraOI/issues/677) (owner decision, 2026-12-24), built in `20261226140000_form_draft_update.sql`, 080 tests 181 to 201.
+- **A draft is updated in place.** Its author may change the values. The template, version, author and correction link stay fixed. A submitted row never changes.
+- **Every save raises the revision by one.** Saving and submitting name the revision the author had open, and SQL checks it under the row lock. On a mismatch nothing changes, and the author sees "This draft was changed somewhere else. Open it again to see the latest version."
+- **Submitting with edits** saves them over the draft and then submits it. If the submit fails, the draft keeps the edits.
+- **To drop later:** `submit_form_v1` and `list_form_drafts_v1`, once no deployed app calls them.
+
 ## Goal
 An employee opens a **platform-seeded form** in the tenant shell — a UAV pre-flight checklist and a GPR
 field log at minimum — fills it against one exact template version, and submitting creates an immutable

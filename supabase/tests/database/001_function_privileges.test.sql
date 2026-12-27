@@ -219,6 +219,11 @@ select is_empty($$
            ('public.exact_lookup_v1(uuid, text[], uuid, uuid[], text, integer)'::regprocedure),
            ('public.save_form_draft_v1(uuid, uuid, text, jsonb, uuid)'::regprocedure),
            ('public.submit_form_v1(uuid, uuid)'::regprocedure),
+           -- T-301 #677 (`20261226140000_form_draft_update.sql`): saving over a draft, submitting one
+           -- revision, and the list that returns it. 080 tests 181-200.
+           ('public.update_form_draft_v1(uuid, uuid, integer, jsonb)'::regprocedure),
+           ('public.submit_form_v2(uuid, uuid, integer)'::regprocedure),
+           ('public.list_form_drafts_v2(uuid, uuid)'::regprocedure),
            -- T-301 #220 N1/N2 (`20261204110000_forms_draft_read.sql`): the caller's own drafts and a
            -- readable submitted row's values. SECURITY INVOKER under the form_submissions RLS,
            -- `p_organisation_id` first, scope set inside (FAQ-0011); 080 tests 130-154.

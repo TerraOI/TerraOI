@@ -40,6 +40,8 @@ export type SignInPageProps = {
   csrfToken?: string;
   /** Password submit target from T-201; same string rules as `magicLinkAction`. */
   passwordAction?: SignInFormAction | string;
+  /** Reset-link request target (`POST /auth/password-reset`, #590); same string rules. Shows only with the password form. */
+  passwordResetAction?: SignInFormAction | string;
   /** Microsoft start target from T-201 (`POST /auth/entra`); same string rules as `magicLinkAction`. */
   microsoftAction?: SignInFormAction | string;
 };
