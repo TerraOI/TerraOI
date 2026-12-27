@@ -148,8 +148,7 @@ Derived-output invalidation reads the `data_class` and source-version dependency
       embedding, the next try indexes the document at the new class, a class that may not be embedded stores no vectors,
       attempts stay limited, and other refusals keep their code; `147_raise_during_index_write.test.sql`: with two
       database sessions, a write that waits for the raise gets the same answer ([#941](https://github.com/TerraOI/TerraOI/issues/941))
-- [ ] positive: a reviewer reads a waiting document's full extracted text, page by page, and the
-      uploaded file is not opened ([#848](https://github.com/TerraOI/TerraOI/issues/848), [#857](https://github.com/TerraOI/TerraOI/pull/857), slot `124`)
+- [ ] positive: a reviewer reads a waiting document's full extracted text, page by page ([#848](https://github.com/TerraOI/TerraOI/issues/848), [#857](https://github.com/TerraOI/TerraOI/pull/857), slot `124`)
 - [x] positive and negative: `189_review_file_open.test.sql`: a reviewer opens a waiting file and leaves one record; another
       tenant, another project, a suspended member and a member without review permission get nothing; it ends after a
       rejection; an ordinary member still cannot read a waiting file ([#848](https://github.com/TerraOI/TerraOI/issues/848))

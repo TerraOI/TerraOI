@@ -137,6 +137,7 @@ function ReviewCard({
 
   const approved = item.approved || approvedHere;
   const hasText = item.passageCount > 0;
+  const hasFile = item.kind === "upload";
 
   async function run(action: Action): Promise<void> {
     if (busy.current) return;
@@ -211,8 +212,8 @@ function ReviewCard({
       )}
       {item.lowOcrConfidence ? (
         <p className={styles.message}>
-          Part of this document is a scan that was hard to read. Ask for the original and compare the text before you
-          approve it: the file cannot be opened here.
+          Part of this document is a scan that was hard to read. {hasFile ? "Open the file" : "Ask for the original"} and
+          compare the text before you approve it.
         </p>
       ) : null}
       {item.textMissing === null ? null : (
@@ -220,7 +221,8 @@ function ReviewCard({
           {item.textMissing === "certain"
             ? "Some of this document's text is missing."
             : "Some of this document's text may be missing."}{" "}
-          The full text says where, if that is known. Ask for the original and compare before you approve.
+          The full text says where, if that is known. {hasFile ? "Open the file" : "Ask for the original"} and compare
+          before you approve.
         </p>
       )}
       {item.contentMayBeMissing ? <p className={styles.message}>Some content of this file may be missing.</p> : null}
@@ -238,7 +240,18 @@ function ReviewCard({
       ) : (
         <p className={styles.message}>No text was extracted, so this document cannot be published.</p>
       )}
-      <DocumentReviewText sourceVersionId={item.sourceVersionId} name={name} />
+      <DocumentReviewText sourceVersionId={item.sourceVersionId} name={name} hasFile={hasFile} />
+      {hasFile ? (
+        // A button, as for a cited source: the address is not a link to share, and each click asks the server.
+        <button
+          type="button"
+          className={`${formStyles.secondaryButton} ${styles.reader}`}
+          aria-label={`Open the file in a new tab: ${name}`}
+          onClick={() => window.open(`/api/knowledge/review/file/${encodeURIComponent(item.sourceVersionId)}`, "_blank", "noopener")}
+        >
+          Open the file
+        </button>
+      ) : null}
 
       {approved ? (
         <div className={formStyles.actions}>{button("publish", "Publish", true)}</div>
