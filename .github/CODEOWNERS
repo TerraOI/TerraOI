@@ -44,6 +44,9 @@
 /scripts/publish-staging-trial.mjs   @wyu610
 # The TLS options that script and the other owner scripts connect with (#873).
 /scripts/owner-db.mjs                @wyu610
+# The other two owner scripts: they create tenants and change a tenant's brand (#1028).
+/scripts/provision-tenant.mjs        @wyu610
+/scripts/set-tenant-brand.mjs        @wyu610
 # The tenancy lint rule, the list of tests that run, and the security headers (#655). Not package.json.
 /eslint.config.mjs             @wyu610
 /vitest.config.ts              @wyu610
