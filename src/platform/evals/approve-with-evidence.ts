@@ -43,6 +43,7 @@ export const EvidenceQuote = z.strictObject({
 });
 export type EvidenceQuote = z.infer<typeof EvidenceQuote>;
 export const EvidenceQuotes = z.array(EvidenceQuote).min(1).max(10);
+export type EvidenceQuotes = z.infer<typeof EvidenceQuotes>;
 
 export const APPROVE_WITH_EVIDENCE_MESSAGE = {
   evidence_invalid: "Attach between 1 and 10 quotes, each of 1 to 4,000 characters taken from a passage.",

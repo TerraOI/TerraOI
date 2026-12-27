@@ -38,7 +38,7 @@ export const EARLIER_APPROVAL = {
   last_reviewed_at: "2026-12-01T10:00:00+00:00",
 };
 
-/** An approvable case, valid under `EvalCase` once approved: it needs a citation and has one bound. F34 drafts carry `expectedEvidence: []`. */
+/** A case valid under `EvalCase` once approved: it needs a citation and has one bound. F34 drafts carry `expectedEvidence: []`. SQL approves it only with evidence chosen again (ADR-0018 §3). */
 export function detailRow(overrides: Record<string, unknown> = {}) {
   return {
     ...listRow(),
@@ -67,3 +67,6 @@ export function detailRow(overrides: Record<string, unknown> = {}) {
     ...overrides,
   };
 }
+
+/** A case that needs no citation and holds no evidence, so it is approved without any. */
+export const NO_CITATION = { payload: { ...detailRow().payload, citationRequired: false, expectedEvidence: [] } };

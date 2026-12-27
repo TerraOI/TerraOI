@@ -1,13 +1,17 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { contextFor } from "@/platform/chat/chat-fixtures";
+import { verifySessionCsrfToken } from "@/platform/identity/csrf";
 
-import { AUTHOR, CASE_ID, EARLIER_APPROVAL, ORG, REVIEWER, detailRow } from "../../review-fixtures";
+import { AUTHOR, CASE_ID, EARLIER_APPROVAL, ORG, REVIEWER, VERSION_ID, detailRow } from "../../review-fixtures";
 
+const SECRET = "synthetic-signing-secret-0123456789abcdef";
+const SESSION_COOKIE = `__Host-toi_session=${"a".repeat(43)}`;
 const readChatPageState = vi.fn();
-vi.mock("next/headers", () => ({ headers: async () => new Headers() }));
+const chatEnv = vi.fn();
+vi.mock("next/headers", () => ({ headers: async () => new Headers({ cookie: SESSION_COOKIE }) }));
 vi.mock("next/navigation", () => ({
   redirect: (location: string) => {
     throw new Error(`NEXT_REDIRECT:${location}`);
@@ -16,7 +20,7 @@ vi.mock("next/navigation", () => ({
 vi.mock("@/platform/chat/adapters", async () => ({
   ...(await vi.importActual<typeof import("@/platform/chat/adapters")>("@/platform/chat/adapters")),
   readChatPageState: (...args: unknown[]) => readChatPageState(...args),
-  chatEnv: () => ({ SUPABASE_URL: "https://project.supabase.test", SUPABASE_ANON_KEY: "synthetic-publishable-key" }),
+  chatEnv: () => chatEnv(),
 }));
 
 import EvidencePage from "./page";
@@ -30,6 +34,11 @@ const withPayload = (payload: Record<string, unknown>) => ({ payload: { ...detai
 
 beforeEach(() => {
   vi.stubGlobal("fetch", fetchMock);
+  chatEnv.mockReturnValue({
+    SUPABASE_URL: "https://project.supabase.test",
+    SUPABASE_ANON_KEY: "synthetic-publishable-key",
+    IDENTITY_SESSION_KEY: SECRET,
+  });
   readChatPageState.mockResolvedValue({
     kind: "ready",
     context: contextFor({ userId: REVIEWER }),
@@ -74,6 +83,35 @@ describe("/evals/[caseId]/evidence", () => {
     await show(detailRow(overrides));
     expect(screen.getByRole("status").textContent).toMatch(message);
     expect(screen.queryByRole("button")).toBeNull();
+  });
+
+  it("approves with a token for this session", async () => {
+    await show(detailRow());
+    const place = { page: 1, section: null, table: null, dataClass: "internal" };
+    const chunkId = "81000000-0000-4000-8000-000000000004";
+    const answers = [
+      { hits: [{ sourceVersionId: VERSION_ID, chunkId, excerpt: "Two.", byFileName: false, ...place }], more: false, narrowed: true },
+      { fileName: null, versionNumber: 1, passages: [{ chunkId, chunkIndex: 0, text: "Two.", ...place }], nextIndex: null },
+      { ok: true },
+    ];
+    for (const answer of answers) fetchMock.mockResolvedValueOnce(new Response(JSON.stringify(answer)));
+    fireEvent.change(screen.getByLabelText("Words to look for"), { target: { value: "two" } });
+    fireEvent.click(screen.getByRole("button", { name: "Search" }));
+    fireEvent.click(await screen.findByRole("button", { name: /^Open/ }));
+    fireEvent.click(await screen.findByRole("button", { name: /^Use the whole passage/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Approve with these quotes" }));
+    await screen.findByRole("heading", { name: "Case approved" });
+    const [, init] = fetchMock.mock.calls.at(-1) as [string, RequestInit];
+    const { csrfToken } = JSON.parse(String(init.body)) as { csrfToken: string };
+    const now = Math.floor(Date.now() / 1000);
+    const check = { token: csrfToken, host: "company1.terraoi.app", secret: SECRET, now, cookieHeader: SESSION_COOKIE };
+    expect(await verifySessionCsrfToken(check)).toEqual({ ok: true });
+  });
+
+  it("says that the service is unavailable when it has no signing key", async () => {
+    chatEnv.mockReturnValue({ SUPABASE_URL: "https://project.supabase.test", SUPABASE_ANON_KEY: "synthetic-publishable-key" });
+    await show(detailRow());
+    expect(screen.getByRole("status").textContent).toMatch(/temporarily unavailable/);
   });
 
   it("gives an unknown and a withheld case one answer", async () => {
