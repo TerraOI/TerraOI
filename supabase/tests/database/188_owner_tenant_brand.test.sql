@@ -9,7 +9,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 
-select plan(42);
+select plan(43);
 
 -- ---------------------------------------------------------------- helpers (pg_temp, security invoker)
 -- Dynamic SQL, so the EXECUTE privilege is checked against the current role on every call.
@@ -241,7 +241,9 @@ insert into t_bad
       (30, 'a logo over 64 KiB', '22023', s.brand, jsonb_set(s.assets, '{0,contentBase64}',
            to_jsonb(encode(convert_to(repeat('a', 65537), 'UTF8'), 'base64')))),
       (31, 'a file type that is not an image', '23514', s.brand || '{"logoName": "logo.html"}',
-           jsonb_set(s.assets, '{0,name}', '"logo.html"'))
+           jsonb_set(s.assets, '{0,name}', '"logo.html"')),
+      (43, 'a logo that imports a style sheet', '22023', s.brand, jsonb_set(s.assets, '{0,contentBase64}',
+           to_jsonb(encode(convert_to('<svg><style>@import "x.css";</style></svg>', 'UTF8'), 'base64'))))
     ) v (n, what, expected, brand, assets);
 grant select on t_bad to toi_control_plane;
 
