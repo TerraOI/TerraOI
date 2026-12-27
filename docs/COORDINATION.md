@@ -219,6 +219,7 @@ One file per packet under `supabase/tests/database/`. Claim a new number in the 
 | 173 | `173_review_missing_text` | T-205 with T-213 ([#971](https://github.com/TerraOI/TerraOI/issues/971); the review queue says that text or other content of a document is or may be missing, by the full-text read's rule) |
 | 174 | `174_review_queue_reads` | T-302b with T-213 ([#983](https://github.com/TerraOI/TerraOI/issues/983); the review queue and its names check each cited source once per query, and every person reads the same notes as before) |
 | 178 | `178_eval_scoring` | T-312 ([#548](https://github.com/TerraOI/TerraOI/issues/548) part 2; which asker produced a run, the ranks of the expected passages, and the gate on both) |
+| 179 | `179_eval_release_read` | T-312 with T-311 ([#548](https://github.com/TerraOI/TerraOI/issues/548); an eval run reads one release that is not published yet, and chat does not) |
 | 184 | `184_eval_case_edit` | T-312 ([#674](https://github.com/TerraOI/TerraOI/issues/674)) |
 
 Five pgTAP traps, the first two of which each cost [#149](https://github.com/TerraOI/TerraOI/pull/149) a full CI round, written down so they stop being tribal knowledge:
