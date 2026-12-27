@@ -1,15 +1,22 @@
 # Protected paths need the supervisor's approval (plan §20.1). This file is the one list (#63):
 # scripts/provenance.mjs reads it, and main-guard flags a protected change merged without a
 # supervisor approval on its final commit. Anchored literal paths only; a glob fails the guard closed.
-# Code-owner review itself takes effect when branch protection on main is available.
+# The ruleset `protect-main` also asks for a code-owner review before a merge.
 # Builders: add yourselves to the lane paths below once your GitHub handles are known.
 
 /supabase/migrations/          @wyu610
+# The access tests of AGENTS.md section 4 rule 2 (#655).
+/supabase/tests/               @wyu610
 /src/contracts/                @wyu610
 /src/platform/tenancy/         @wyu610
 /src/platform/identity/        @wyu610
 /src/platform/policy/          @wyu610
 /src/platform/gateway/         @wyu610
+# The pilot intake, which has no lane (#35), and the trusted-host proxy (ADR-0006) (#655).
+/src/platform/site/            @wyu610
+/src/proxy.ts                  @wyu610
+/src/proxy.test.ts             @wyu610
+/src/proxy.loopback.test.ts    @wyu610
 /src/app/api/jobs/              @wyu610
 /src/app/api/knowledge/         @wyu610
 /workers/                      @wyu610
@@ -37,6 +44,10 @@
 /scripts/publish-staging-trial.mjs   @wyu610
 # The TLS options that script and the other owner scripts connect with (#873).
 /scripts/owner-db.mjs                @wyu610
+# The tenancy lint rule, the list of tests that run, and the security headers (#655). Not package.json.
+/eslint.config.mjs             @wyu610
+/vitest.config.ts              @wyu610
+/next.config.ts                @wyu610
 /AGENTS.md                     @wyu610
 /wrangler.jsonc                @wyu610
 /docs/plan/                    @wyu610

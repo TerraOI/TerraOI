@@ -389,7 +389,7 @@ pnpm exec wrangler secret list --env staging | node scripts/check-release-prefli
 
 **The owner decided on 2026-12-22** that this repository stays **public** until the build and the proof of concept are complete, and then becomes private.
 
-**Now, while it is public.** Rulesets work on the Free plan, none exists yet, and `main` is unprotected. Create the `protect-main` ruleset as T-004 describes. Everything pushed, and every issue, pull request and Actions log, is readable by anyone. AGENTS §4 rules 6 and 7 (no secrets, no real client documents) are therefore the only barrier.
+**Now, while it is public.** Rulesets work on the Free plan. The owner created `protect-main` on 2026-12-25, as T-004 describes. Everything pushed, and every issue, pull request and Actions log, is readable by anyone. AGENTS §4 rules 6 and 7 (no secrets, no real client documents) are therefore the only barrier.
 
 **Later, when it goes private.** Do these in order, because GitHub [ignores environment secrets and protection rules](https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments) in a private repository on the Free plan. All five staging secrets are environment secrets, so `deploy-staging.yml` would skip the deploy without failing.
 
