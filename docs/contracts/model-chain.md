@@ -93,6 +93,13 @@ A provider that answers 429 is out of quota for a window, never for good
 configured `cooldownMs` when it names none. A reached Claude spend limit, whether a 429 or one of the
 two documented 400s ([#636](https://github.com/TerraOI/TerraOI/issues/636)), is held for one hour at a
 time. A later success clears the mark. The mark lives in the isolate, like the circuit.
+
+The chain also reads what the extraction Worker's minute check stored
+([#1036](https://github.com/TerraOI/TerraOI/issues/1036)), once per request. A provider whose newest
+scheduled check says down is skipped as `unhealthy`, so nobody waits for an offline box. This is a
+hint, not a control. A check older than 150 seconds says nothing, a read that fails or takes more than
+one second changes nothing, and when no other provider may answer, the one reported down is still
+tried. Clearance, tier and the kill switch decide as before.
 Reservations, actual usage and which tier answered go to the run audit — never into `Answer`.
 
 Input units are estimated by one function, `src/platform/gateway/input-estimate.ts`

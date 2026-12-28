@@ -5,7 +5,7 @@ Plan refs: §7.2 steps 4–8, §12.4 (pinned embeddings and embedding clearance)
 
 ## Supervisor rulings to apply (2026-12-23)
 [#535](https://github.com/TerraOI/TerraOI/issues/535), decided by the owner: **forms first.** The outbox dispatch queues one `index` job for a submitted form, at the active `corpus` generation; with no active index its event waits. An upload's capture event is marked processed with no new job. The index job reads the form's stored text as one artifact. Built in `20261225160000_form_ingestion.sql`, tests in `160`.
-- **Approved notes wait:** their events stay unprocessed until the condition in [#938](https://github.com/TerraOI/TerraOI/issues/938) is built. The "not searchable yet" texts listed in #535 change with that work.
+- **Then approved notes.** Their conditions ([#537](https://github.com/TerraOI/TerraOI/issues/537), [#673](https://github.com/TerraOI/TerraOI/issues/673), [#938](https://github.com/TerraOI/TerraOI/issues/938)) are merged, so a note takes the same path. The publication policy did not change: the approval of a submission is not a review of the document. Built in `20261228010000_note_ingestion.sql`, tests in `197`.
 
 ## Supervisor rulings to apply (2026-12-24)
 [#720](https://github.com/TerraOI/TerraOI/issues/720), decided by the owner. **M1 ships without a way to switch the active index generation back.** Chat uses word search only ([#297](https://github.com/TerraOI/TerraOI/issues/297) D-10), so the active generation affects no answer, and nothing on `main` builds a second one.

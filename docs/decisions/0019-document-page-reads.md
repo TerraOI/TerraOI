@@ -57,3 +57,9 @@ v2 stays, because v3 calls it and the deployed page refuses a column it does not
 ## Amendment (2026-12-27, [#463](https://github.com/TerraOI/TerraOI/issues/463)): the queue says that a document includes hidden cells
 
 Owner decision (2026-12-24): hidden spreadsheet cells are extracted and marked, and the review page shows the mark beside the text. `list_knowledge_review_queue_v4` returns v3's rows with `includes_hidden`, true when any unit of the current text holds a hidden cell. It covers the whole document, not only the start of the text on the card, because a reviewer can approve without opening the full text. The full text shows which units ([ADR-0022](0022-review-full-text.md) decision 9). Approval is not blocked. v3 stays, because v4 calls it.
+
+## Amendment (2026-12-28, [#708](https://github.com/TerraOI/TerraOI/issues/708)): the queue says what kind of source a document is
+
+Owner decision (2026-12-24): a reviewer says how authoritative a source is, when approving it. `list_knowledge_review_queue_v5` returns v4's rows with `authority` and `authority_choices`, the values this reviewer may set, so the page repeats no rule. `set_source_authority_v1` decides again on the write. `may_decide` is now also false for the uploader of a version whose authority needs another reviewer, because `review_decision_v1` refuses that person. v4 stays, because v5 calls it.
+
+`list_published_sources_v1` lists the published versions this reviewer can read, newest first, 50 at a time, with the same two columns, so the value can change later. It is its own page and its own read, so the queue does not get slower.

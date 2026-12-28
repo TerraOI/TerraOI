@@ -16,7 +16,7 @@ import type { HealthReader } from "./route";
  * `gateway_config.record_provider_health_v1` (#134). Tests use `InMemoryHealthObservationSink` or
  * `createPersistingHealthObservationSink`; production wires the latter over CONFIG_DB as
  * `toi_gateway_config`. Circuit / unhealthy state that chain walking reads stays on `CircuitBook`
- * for the life of the isolate (#45).
+ * for the life of the isolate (#45). `reported-down.ts` adds what the stored scheduled checks say (#1036).
  */
 
 export type HealthStatus =

@@ -1,6 +1,7 @@
 import { z } from "zod";
 
 import type { TenantContext } from "@/contracts/tenant-context";
+import { SourceAuthority } from "@/platform/retrieval/source-authority";
 import {
   withTenantRpc,
   type BackendFailureReason,
@@ -53,6 +54,7 @@ export interface ReviewRpcFailure {
 }
 
 export type ReviewVoidOutcome = { ok: true } | ReviewRpcFailure;
+export type SetAuthorityOutcome = { ok: true; changed: boolean } | ReviewRpcFailure;
 export type ReviewIdOutcome = { ok: true; id: string } | ReviewRpcFailure;
 
 /** Fixed employee-safe messages: no SQLSTATE, table, host or tenant name. */
@@ -186,11 +188,20 @@ export interface ReclassCollectionInput {
   newDataClass: string;
 }
 
+export interface SetSourceAuthorityInput {
+  context: TenantContext;
+  accessToken: string;
+  sourceVersionId: string;
+  authority: SourceAuthority;
+}
+
 export interface ReviewRpcClient {
   reviewDecision(input: ReviewDecisionInput): Promise<ReviewIdOutcome>;
   publishKnowledgeVersion(input: PublishVersionInput): Promise<ReviewIdOutcome>;
   revokeSource(input: RevokeSourceInput): Promise<ReviewVoidOutcome>;
   reclassCollection(input: ReclassCollectionInput): Promise<ReviewIdOutcome>;
+  /** `changed` is false when the version already had this value (#708). */
+  setSourceAuthority(input: SetSourceAuthorityInput): Promise<SetAuthorityOutcome>;
 }
 
 export function createReviewRpcClient(deps: ReviewRpcDeps): ReviewRpcClient {
@@ -328,6 +339,22 @@ export function createReviewRpcClient(deps: ReviewRpcDeps): ReviewRpcClient {
       );
       if (!outcome.ok) return mapTenantRpcFailure(outcome);
       return parseUuidReturn(outcome.data);
+    },
+
+    async setSourceAuthority(input) {
+      if (!UUID.safeParse(input.sourceVersionId).success || !SourceAuthority.safeParse(input.authority).success) {
+        return { ok: false, kind: "validation", message: SAFE_REVIEW_RPC_MESSAGE.validation };
+      }
+      const outcome = await withTenantRpc(
+        input.context,
+        "set_source_authority_v1",
+        { p_source_version_id: input.sourceVersionId, p_authority: input.authority },
+        input.accessToken,
+        config,
+      );
+      if (!outcome.ok) return mapTenantRpcFailure(outcome);
+      if (typeof outcome.data !== "boolean") return mapBackendFailure("invalid_response");
+      return { ok: true, changed: outcome.data };
     },
   };
 }

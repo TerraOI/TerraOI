@@ -8,7 +8,7 @@ Plan refs: §12.4 (chain rows 4–5 and the clearance matrix), §16 (Model chain
 These supersede anything below that disagrees.
 - **Box-offline drill** ([#74](https://github.com/TerraOI/TerraOI/issues/74)): a numbered task — runbook in `docs/runbooks/`, offline detected within one check interval, `client_confidential` advances to Claude and never DeepSeek/OpenRouter, `restricted` returns `unavailable`, scanned-PDF `extract` waits as queued and is never re-routed, result in `docs/status/`. Stopping the box is an owner action.
 
-- **Provider health check** ([#1036](https://github.com/TerraOI/TerraOI/issues/1036), owner decision 2026-12-27): the extraction Worker's cron runs the scheduled check every minute, so this packet may edit `workers/` for it. A failed call is stored only as a change: one row when a circuit opens and one when it closes. Each app isolate has its own circuits, so an outage can give one pair of rows per isolate. **Owed, as its own step:** the chain reading the stored state.
+- **Provider health check** ([#1036](https://github.com/TerraOI/TerraOI/issues/1036), owner decision 2026-12-27): the extraction Worker's cron runs the scheduled check every minute, so this packet may edit `workers/` for it. A failed call is stored only as a change: one row when a circuit opens and one when it closes. Each app isolate has its own circuits, so an outage can give one pair of rows per isolate. The chain reads the stored scheduled checks, by the rules in [model-chain.md](../contracts/model-chain.md).
 
 ## Goal
 The two cheapest cloud fallbacks become real, and health becomes something the platform knows instead of
