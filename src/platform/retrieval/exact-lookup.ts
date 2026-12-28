@@ -10,6 +10,8 @@ import {
   type TenantRpcFailure,
 } from "@/platform/tenancy/tenant-rpc";
 
+import { SourceAuthority } from "./source-authority";
+
 /**
  * T-216 PR-2: typed caller of `public.exact_lookup_v1` (plan §8.1 step 4).
  * Deterministic identifier match before hybrid search. Same tenancy rules as search-corpus.ts.
@@ -58,6 +60,7 @@ export interface ExactHit {
   contentHash: string | null;
   publishedAt: string | null;
   serviceKey: string | null;
+  authority: SourceAuthority;
   matchKind: ExactMatchKind;
   rank: number;
 }
@@ -110,6 +113,7 @@ const HitRow = z.looseObject({
   o_content_hash: z.string().nullable(),
   o_published_at: z.string().nullable(),
   o_service_key: z.string().nullable(),
+  o_authority: SourceAuthority,
   o_match_kind: z.enum(["body_phrase", "filename", "provision", "equipment_model"]),
   o_rank: Int,
 });
@@ -302,6 +306,7 @@ export function createExactLookupClient(deps: ExactLookupDeps): ExactLookupClien
           contentHash: parsed.data.o_content_hash,
           publishedAt: parsed.data.o_published_at,
           serviceKey: parsed.data.o_service_key,
+          authority: parsed.data.o_authority,
           matchKind: parsed.data.o_match_kind,
           rank: parsed.data.o_rank,
         });

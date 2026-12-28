@@ -14,6 +14,7 @@ import {
   type SearchCorpusCall,
   type SearchCorpusResult,
 } from "./search-corpus";
+import type { SourceAuthority } from "./source-authority";
 
 /**
  * T-114 half 2, written first (packet "Acceptance tests", the unit half; plan §8.2, §6.2; ADR-0008).
@@ -134,6 +135,7 @@ function chunkRow(overrides: Record<string, unknown> = {}): Record<string, unkno
     o_content_hash: "a".repeat(64),
     o_published_at: "2026-10-01T08:00:00+00:00",
     o_service_key: "uav",
+    o_authority: "vendor_manual",
     o_index_generation: 2,
     o_lane: "both",
     o_rank: 1,
@@ -158,6 +160,7 @@ function diagnosticsRow(status: string, signals: Record<string, unknown> = {}): 
     o_content_hash: null,
     o_published_at: null,
     o_service_key: null,
+    o_authority: null,
     o_index_generation: null,
     o_lane: null,
     o_lexical_rank: null,
@@ -312,13 +315,32 @@ describe("search_corpus_v1 client: local refusals (no socket opened)", () => {
     expect(failureOf(zero).reason).toBe("limit_out_of_range");
   });
 
-  it("authority filters are refused, not dropped: passing them would silently widen the answer", async () => {
-    // The migration raises 22023 for the same reason (§7.1 has no column yet). A client that
-    // accepted the filter and searched without it would return more than the caller asked for.
+  it("an unknown authority in the filter is refused, not dropped: dropping it would widen the answer", async () => {
     const { fetchImpl, calls } = rowsTransport([chunkRow()]);
-    const result = await client(fetchImpl).search(baseCall({ authorityFilters: ["vendor_manual"] }));
+    const result = await client(fetchImpl).search(
+      baseCall({ authorityFilters: ["vendor_manual", "sop"] as unknown as SourceAuthority[] }),
+    );
     expect(calls).toHaveLength(0);
-    expect(failureOf(result).reason).toBe("authority_filters_unsupported");
+    expect(failureOf(result).reason).toBe("authority_filter_unknown");
+  });
+
+  it("a known authority filter is sent as it is, and an empty one as no filter (#708)", async () => {
+    const { fetchImpl, calls } = rowsTransport([chunkRow()]);
+    await client(fetchImpl).search(baseCall({ authorityFilters: ["vendor_manual", "regulation"] }));
+    await client(fetchImpl).search(baseCall({ authorityFilters: [] }));
+    expect(calls.map((call) => (JSON.parse(call.body) as Record<string, unknown>).p_authority_filters)).toEqual([
+      ["vendor_manual", "regulation"],
+      null,
+    ]);
+  });
+
+  it("each passage carries its source's authority, and a row without a known one fails the search (#708)", async () => {
+    const good = await client(rowsTransport([chunkRow()]).fetchImpl).search(baseCall());
+    expect(good.evidence.map((chunk) => chunk.authority)).toEqual(["vendor_manual"]);
+    for (const value of [undefined, null, "sop"]) {
+      const bad = await client(rowsTransport([chunkRow({ o_authority: value })]).fetchImpl).search(baseCall());
+      expect(failureOf(bad).reason).toBe("response_shape");
+    }
   });
 
   it("a malformed id or date is caught locally rather than sent as a cast error", async () => {
@@ -575,7 +597,7 @@ describe("search_corpus_v1 client: rows, evidence and diagnostics", () => {
       [1, sourceLate, versionLate, chunkLate, provision(30)],
       [2, sourceEarly, versionEarly, chunkEarly, provision(50)],
     ]);
-    // No authority filter exists to have chosen between them (#161): the diagnostics say none applied.
+    // No authority filter chose between them: the diagnostics say none applied.
     expect(result.diagnostics.filters.authorityFiltersApplied).toBe(false);
   });
 });
