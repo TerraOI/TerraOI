@@ -1286,7 +1286,7 @@ select is(
   (select jsonb_array_length(checks) from toi_control.expert_publications
     where expert_key = 'pub090-expert' and expert_version = '2.0.0'
       and not jsonb_path_exists(checks, '$[*] ? (@.passed != true)')),
-  9, '124 the record keeps all nine checks, each passed');
+  10, '124 the record keeps all ten checks, each passed');
 select ok(
   (select r.already_published and not p.already_published
       and r.publication_id = p.publication_id and r.approved_by = 'Synthetic Owner'
