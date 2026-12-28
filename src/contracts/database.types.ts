@@ -1683,6 +1683,9 @@ isOneToOne: false
 "form_template_is_wellformed":
 { Args: { "p_json_schema": Json,"p_ui_hints": Json }; Returns: boolean
                            },
+"form_template_max_lengths_are_valid":
+{ Args: { "p_json_schema": Json }; Returns: boolean
+                           },
 "form_template_value_is_safe":
 { Args: { "p_value": Json }; Returns: boolean
                            },

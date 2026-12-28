@@ -99,6 +99,11 @@ function asFieldKind(raw: unknown): FormFieldKind {
   }
 }
 
+/** The database has the same rule: `form_template_max_lengths_are_valid` (#1037). */
+function isValidMaxLength(raw: unknown): raw is number {
+  return typeof raw === "number" && Number.isInteger(raw) && raw >= 1 && raw <= MAX_SUBMISSION_JSON_CHARS;
+}
+
 /**
  * Extract the small JSON Schema subset supported by `save_form_draft_v1` in deterministic display
  * order (`uiHints.order`, then field name).
@@ -132,14 +137,15 @@ export function extractFormFields(template: FormTemplate): FormFieldSpec[] {
     }
     const kind = asFieldKind(declaration["type"]);
     const rawMax = declaration["maxLength"];
-    const maxLength =
-      typeof rawMax === "number" && Number.isInteger(rawMax) && rawMax > 0 ? rawMax : undefined;
+    if (rawMax !== undefined && !isValidMaxLength(rawMax)) {
+      throw new Error("Form template maxLength must be a whole number from 1 to 100000.");
+    }
     const hint = template.uiHints[name];
     fields.push({
       name,
       kind,
       required: requiredSet.has(name),
-      ...(maxLength !== undefined ? { maxLength } : {}),
+      ...(rawMax !== undefined ? { maxLength: rawMax } : {}),
       order: hint?.order ?? 999,
       ...(hint?.placeholder !== undefined ? { placeholder: hint.placeholder } : {}),
       ...(hint?.helpText !== undefined ? { helpText: hint.helpText } : {}),
