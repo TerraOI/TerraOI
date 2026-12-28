@@ -39,10 +39,14 @@ $$;
 create function pg_temp.c(p_n text) returns uuid language sql as $$
   select ('81000000-0000-4000-8000-000000' || p_n)::uuid;
 $$;
+-- The revision a reviewer would have read just before deciding.
+create function pg_temp.rev(p_case uuid) returns integer language sql security definer as $$
+  select c.revision from public.eval_cases c where c.id = p_case;
+$$;
 create function pg_temp.bind(p_n text, p_version text, p_chunk text, p_quote text) returns text
 language plpgsql as $$
 begin
-  perform public.approve_eval_case_with_evidence_v1('11111111-1111-4111-8111-111111111111', pg_temp.k(p_n),
+  perform public.approve_eval_case_with_evidence_v2('11111111-1111-4111-8111-111111111111', pg_temp.k(p_n), pg_temp.rev(pg_temp.k(p_n)),
     jsonb_build_array(jsonb_build_object(
       'sourceVersionId', '71000000-0000-4000-8000-000000000' || p_version,
       'chunkId', '81000000-0000-4000-8000-' || p_chunk, 'quotedText', p_quote)));
@@ -53,7 +57,7 @@ end;
 $$;
 create function pg_temp.review(p_n text, p_decision text) returns text language plpgsql as $$
 begin
-  perform public.review_eval_case_v1('11111111-1111-4111-8111-111111111111', pg_temp.k(p_n), p_decision, '{}'::jsonb);
+  perform public.review_eval_case_v2('11111111-1111-4111-8111-111111111111', pg_temp.k(p_n), pg_temp.rev(pg_temp.k(p_n)), p_decision, '{}'::jsonb);
   return 'ok';
 exception when others then
   return sqlstate || ': ' || sqlerrm;

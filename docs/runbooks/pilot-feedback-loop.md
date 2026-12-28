@@ -17,7 +17,7 @@
 ## What "done" looks like for one rehearsal cycle
 
 1. One "Suggest correction" on a **synthetic** staging tenant produces a `draft` case.
-2. The case carries a locator (collection / source version / chunk id shape as the contract requires, in `expectedEvidence`; the only UUID allowed in `expectedSource` is a source version id) and **zero** quoted client sentences. On `main` the draft function writes no locator (step 3), and it stores the question and correction text as typed, so record the locator half as **not met**; the rehearsal uses synthetic text only.
+2. The case carries a locator (collection / source version / chunk id shape as the contract requires, in `expectedEvidence`; the only UUID allowed in `expectedSource` is a source version id) and **zero** quoted client sentences. The draft function writes no locator (step 3), so the reviewer adds it before approval (ruling on [#1097](https://github.com/TerraOI/TerraOI/pull/1097), 2026-12-28). It stores the question and correction text as typed, so the rehearsal uses synthetic text only.
 3. The next F35 run's result set does not contain that case, before or after an eligible reviewer sets `approvedBy` / `approvedAt` (pilot cases are omitted from export, #102).
 4. The register row cites the run ids and labels the cycle Observed or Planned with the named blocker.
 

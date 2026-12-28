@@ -326,7 +326,6 @@ select is_empty($$
            -- predicate `member_has_evals_review` (granted like is_active_member — policies invoke it).
            ('public.member_has_evals_review(uuid, text)'::regprocedure),
            ('public.create_eval_case_draft_v1(uuid, jsonb)'::regprocedure),
-           ('public.review_eval_case_v1(uuid, uuid, text, jsonb)'::regprocedure),
            ('public.list_eval_cases_v1(uuid, text)'::regprocedure),
            ('public.export_approved_eval_cases_v1(uuid)'::regprocedure),
            -- T-312 for T-303 (`20261223130000_eval_case_source_readability.sql`, #306, ADR-0016): the scoped
@@ -335,9 +334,8 @@ select is_empty($$
            ('public.get_eval_case_review_v1(uuid, uuid)'::regprocedure),
            ('public.eval_case_source_state(uuid)'::regprocedure),
            -- T-312 (`20261223220000_eval_evidence_binding.sql`, #674, ADR-0018): approve a case with evidence
-           -- (`p_organisation_id` first). Its three helpers are granted to nobody. 092.
-           ('public.approve_eval_case_with_evidence_v1(uuid, uuid, jsonb)'::regprocedure),
-           -- T-312 (`20261226150000_eval_case_edit.sql`, #674): the same three calls, with the revision that the
+           -- through v2 below. Neither v1 nor its three helpers are granted to anybody. 092.
+           -- T-312 (`20261226150000_eval_case_edit.sql`, #674): the decisions and the case read, with the revision that the
            -- reviewer read. Their helpers and the trigger are granted to nobody. 184.
            ('public.review_eval_case_v2(uuid, uuid, integer, text, jsonb)'::regprocedure),
            ('public.approve_eval_case_with_evidence_v2(uuid, uuid, integer, jsonb)'::regprocedure),

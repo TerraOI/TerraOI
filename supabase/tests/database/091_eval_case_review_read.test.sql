@@ -19,12 +19,16 @@ begin
 end;
 $$;
 
+-- The revision a reviewer would have read just before deciding.
+create function pg_temp.rev(p_case uuid) returns integer language sql security definer as $$
+  select c.revision from public.eval_cases c where c.id = p_case;
+$$;
 -- 'ok', or the SQLSTATE and the message: both must match for two refusals to be indistinguishable.
 create function pg_temp.review(p_case uuid, p_decision text,
                                p_org uuid default '11111111-1111-4111-8111-111111111111') returns text
 language plpgsql as $$
 begin
-  perform public.review_eval_case_v1(p_org, p_case, p_decision, '{}'::jsonb);
+  perform public.review_eval_case_v2(p_org, p_case, pg_temp.rev(p_case), p_decision, '{}'::jsonb);
   return 'ok';
 exception when others then
   return sqlstate || ': ' || sqlerrm;
