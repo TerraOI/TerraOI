@@ -956,9 +956,10 @@ select ('c0900000-0000-4000-8000-' || lpad(i::text, 12, '0'))::uuid,
 -- Run 1 is the evidence for 2.0.0. The rest carry identical, passing results but are bound to
 -- another version, another expert, a failed run, the withdrawn version, or a second good run.
 insert into public.eval_runs (id, organisation_id, expert_key, expert_version, chain_config,
-                              corpus_generation, status, started_at, finished_at, asker)
+                              corpus_generation, status, started_at, finished_at, asker, corpus_check)
 select v.id::uuid, '11111111-1111-4111-8111-111111111111', v.expert_key, v.version, d.model_chains,
-       'synth-corpus-090-publish', v.status, now(), now(), 'pipeline'
+       'synth-corpus-090-publish', v.status, now(), now(), 'pipeline',
+       case when v.status = 'completed' then 'unchanged' end
   from public.expert_definitions d
  cross join (values
    ('d0900000-0000-4000-8000-000000000001', 'pub090-expert', '2.0.0', 'completed'),
@@ -1286,7 +1287,7 @@ select is(
   (select jsonb_array_length(checks) from toi_control.expert_publications
     where expert_key = 'pub090-expert' and expert_version = '2.0.0'
       and not jsonb_path_exists(checks, '$[*] ? (@.passed != true)')),
-  9, '124 the record keeps all nine checks, each passed');
+  10, '124 the record keeps all ten checks, each passed');
 select ok(
   (select r.already_published and not p.already_published
       and r.publication_id = p.publication_id and r.approved_by = 'Synthetic Owner'
