@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useId, useRef, useState, type FormEvent } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent } from "react";
 import type { z } from "zod";
 
 import { LiveStatus } from "@/components/a11y/live-status";
@@ -417,8 +417,8 @@ function Passage({
   onUse: (quotedText: string) => void;
 }) {
   const box = useRef<HTMLTextAreaElement>(null);
-  // React's own onBeforeInput does not see a deletion.
-  useEffect(() => {
+  // React's own onBeforeInput does not see a deletion. In a layout effect, so the box never takes an edit first.
+  useLayoutEffect(() => {
     const element = box.current;
     const refuse = (event: Event) => event.preventDefault();
     element?.addEventListener("beforeinput", refuse);
