@@ -24,7 +24,8 @@ import type {
  * A full page of exact hits falls through too (#639): a real identifier matches a few chunks, a common
  * word fills the page. A file-name match still answers alone, and the exact hits are kept for when
  * hybrid finds nothing or fails.
- * A query with a `hybrid.effectiveOn` date goes to hybrid only: the exact lane has no date bound.
+ * A query with a `hybrid.effectiveOn` date or an authority filter goes to hybrid only: the exact lane has
+ * neither.
  */
 
 export type RetrievalLane = "exact" | "hybrid";
@@ -49,7 +50,7 @@ export interface QueryPlanInput {
   /**
    * Forwarded to hybrid, which runs when exact does not answer. Its scope keys (`serviceKeys`,
    * `collectionIds`, `projectId`, `limit`) also bound the exact lane wherever the top-level key does
-   * not. A set `effectiveOn` skips the exact lane.
+   * not. A set `effectiveOn` or a non-empty `authorityFilters` skips the exact lane.
    */
   hybrid?: Omit<SearchCorpusCall, "context" | "accessToken" | "queryText">;
 }
@@ -107,6 +108,7 @@ function exactHitsToEvidence(hits: ExactHit[]): RetrievedChunk[] {
     contentHash: hit.contentHash,
     publishedAt: hit.publishedAt,
     serviceKey: hit.serviceKey,
+    authority: hit.authority,
     indexGeneration: null,
     lane: null,
     rank: hit.rank,
@@ -181,7 +183,7 @@ function exactMayStandIn(hybrid: SearchCorpusResult): boolean {
     case "query_blank":
     case "query_too_long":
     case "limit_out_of_range":
-    case "authority_filters_unsupported":
+    case "authority_filter_unknown":
     case "index_identity_missing":
     case "argument_shape":
     case "argument":
@@ -227,6 +229,10 @@ export async function planCorpusQuery(
   // would end the plan before hybrid applied it (#638).
   if (input.hybrid?.effectiveOn !== undefined) {
     return runHybrid(input, deps, scope, originalQuery, searchedQuery, "effective_on");
+  }
+  // Nor does it take an authority filter (#708): a hit could be any kind of source.
+  if ((input.hybrid?.authorityFilters?.length ?? 0) > 0) {
+    return runHybrid(input, deps, scope, originalQuery, searchedQuery, "authority_filter");
   }
 
   // An ordinary question longer than an identifier can be is not an identifier: skip the exact lane

@@ -21,8 +21,7 @@ import type { DataClass } from "@/contracts/data-class";
  *   as pass 2 already drops it, even though the frozen contract still parses one with a limitation.
  * - **A claim's `authority` is its chunk's, never the model's** (#604). Binding overwrites whatever
  *   the model wrote with the authority of the chunk cited, and rejects a claim whose cited chunks
- *   carry different authorities. Every corpus chunk is `unclassified` today (`CORPUS_AUTHORITY`);
- *   the values themselves are #708's to decide.
+ *   carry different authorities. A reviewer sets the authority of a source (#708).
  *
  * One reference that fails rejects the **whole claim**: a claim backed by one real and one invented
  * citation is not a mostly-true claim, it is an unverified one. The reasons are audit content (F40)

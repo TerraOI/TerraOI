@@ -9,6 +9,7 @@ import { ServiceKey } from "@/contracts/keys";
 import { EmbeddingIndex } from "@/contracts/provider-route";
 import { answered, fakeAdapter } from "@/platform/gateway/gateway-fixtures";
 import type { SearchCorpusCall, SearchCorpusResult } from "@/platform/retrieval/search-corpus";
+import type { SourceAuthority } from "@/platform/retrieval/source-authority";
 
 import { buildChatHttpDeps } from "./adapters";
 import {
@@ -34,7 +35,7 @@ import {
 import type { CorpusSearch } from "./deps";
 import type { ChatFrame } from "./envelope";
 import { runChat } from "./run-chat";
-import { CORPUS_AUTHORITY, createChatCorpusSearch } from "./search";
+import { createChatCorpusSearch } from "./search";
 
 /**
  * T-117 PR-2: the chat corpus search adapter, over real sockets (COORDINATION §6a). The listener is a
@@ -92,6 +93,7 @@ interface CorpusRow {
   version: string;
   text: string;
   dataClass: DataClass;
+  authority: SourceAuthority;
 }
 
 function row(overrides: Partial<CorpusRow> = {}): CorpusRow {
@@ -104,13 +106,14 @@ function row(overrides: Partial<CorpusRow> = {}): CorpusRow {
     version: SOURCE_VERSION_PUBLIC,
     text: CHUNK_TEXT,
     dataClass: "internal",
+    authority: "vendor_manual",
     ...overrides,
   };
 }
 
 const CORPUS: readonly CorpusRow[] = [
   row(),
-  row({ chunk: CHUNK_FOUR, version: SOURCE_VERSION_CONFIDENTIAL, text: `${CHUNK_TEXT} Second copy.`, dataClass: "client_confidential" }),
+  row({ chunk: CHUNK_FOUR, version: SOURCE_VERSION_CONFIDENTIAL, text: `${CHUNK_TEXT} Second copy.`, dataClass: "client_confidential", authority: "company_procedure" }),
   row({ collection: UNBOUND, chunk: "81000000-0000-4000-8000-0000000000b1", text: `UNBOUND ${CHUNK_TEXT}` }),
   row({
     service: OTHER_SERVICE,
@@ -179,6 +182,7 @@ function columns(hit: CorpusRow, index: number) {
     o_content_hash: null,
     o_published_at: "2026-11-12T00:00:00Z",
     o_service_key: hit.service,
+    o_authority: hit.authority,
     o_rank: index + 1,
   };
 }
@@ -278,13 +282,13 @@ describe("a lexical hit", () => {
   it("maps to a labelled lexical_only outcome with each pack's own data class and the generation", async () => {
     await expect(adapter().search(input())).resolves.toEqual({
       packs: [
-        { chunkId: CHUNK_ONE, sourceVersionId: SOURCE_VERSION_PUBLIC, text: CHUNK_TEXT, dataClass: "internal", authority: "unclassified" },
+        { chunkId: CHUNK_ONE, sourceVersionId: SOURCE_VERSION_PUBLIC, text: CHUNK_TEXT, dataClass: "internal", authority: "vendor_manual" },
         {
           chunkId: CHUNK_FOUR,
           sourceVersionId: SOURCE_VERSION_CONFIDENTIAL,
           text: `${CHUNK_TEXT} Second copy.`,
           dataClass: "client_confidential",
-          authority: "unclassified",
+          authority: "company_procedure",
         },
       ],
       corpusGenerations: [3],
@@ -308,14 +312,13 @@ describe("a lexical hit", () => {
   });
 });
 
-describe("authority (D-6)", () => {
-  it("is `unclassified` for every pack of both lanes, until an authority column exists", async () => {
-    expect(CORPUS_AUTHORITY).toBe("unclassified");
+describe("authority (#708)", () => {
+  it("is what each passage's source has, in both lanes", async () => {
     const lexical = await adapter().search(input());
     const exact = await adapter().search(input({ question: "grid four of the sample site" }));
-    const packs = [...lexical.packs, ...exact.packs];
-    expect(packs).toHaveLength(4);
-    expect(new Set(packs.map((pack) => pack.authority))).toEqual(new Set(["unclassified"]));
+    for (const outcome of [lexical, exact]) {
+      expect(outcome.packs.map((pack) => pack.authority)).toEqual(["vendor_manual", "company_procedure"]);
+    }
   });
 });
 
@@ -524,9 +527,17 @@ describe("through runChat", () => {
     const run = await turn({ collectionIds: [BOUND] });
     expect(run.provider.calls.length).toBeGreaterThan(0);
     const prompt = JSON.stringify(run.provider.calls);
-    expect(prompt).toContain("unclassified");
+    expect(prompt).toContain("authority=vendor_manual");
     for (const foreign of ["UNBOUND", "OTHER-SERVICE", "SITE-B", "COMPANY2"]) expect(prompt).not.toContain(foreign);
     expect(run.outcome).toMatchObject({ kind: "delivered", status: "partial" });
+  });
+
+  it("stores the claim with its source's authority, not the one the model wrote (#708)", async () => {
+    // The scripted model calls every claim a company_procedure. The cited source is a vendor manual.
+    const run = await turn({ collectionIds: [BOUND] });
+    const stored = JSON.stringify(run.store.completed);
+    expect(stored).toContain('"authority":"vendor_manual"');
+    expect(stored).not.toContain("company_procedure");
   });
 
   it("with the release's collections not supplied yet, dials no search and no model, and persists unavailable", async () => {

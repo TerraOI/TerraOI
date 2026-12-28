@@ -260,46 +260,54 @@ create function pg_temp.with_ranks(p_from integer, p_to integer, p_ranks text) r
   select format('update public.eval_results set expected_ranks = %L where run_id = %L and case_id in
     (select pg_temp.k(i) from generate_series(%s, %s) as i)', p_ranks, pg_temp.pipeline(), p_from, p_to);
 $$;
+-- The lead marks every case of a run: nothing unsupported, and every answer correct (180 tests the marks).
+create function pg_temp.mark_all(p_run uuid) returns void language sql as $$
+  insert into public.eval_marks (organisation_id, run_id, case_id, correct, unsupported_claims, marked_by)
+  select r.organisation_id, r.run_id, r.case_id, case when c.case_type = 'answerable' then true end, 0,
+         '00000000-0000-4000-8000-0000000000a2'
+    from public.eval_results r join public.eval_cases c on c.id = r.case_id
+   where r.run_id = p_run;
+$$;
 grant toi_control_plane to postgres;
 
-select is(pg_temp.gate_after('select 1', pg_temp.pipeline()), '1.0000|unsupported_normative_claims',
-  '22 a perfect pipeline run lacks one thing: the lead''s count of unsupported claims');
+select is(pg_temp.gate_after('select 1', pg_temp.pipeline()), '1.0000|unsupported_normative_claims,answerable_correct_rate',
+  '22 a perfect pipeline run lacks one thing: the lead''s marks, which give the claim count and confirm each answer');
 select is(pg_temp.publish(pg_temp.pipeline()),
-  '23514: expert release not published, unmet: unsupported_normative_claims',
-  '23 a run without the lead''s marks is refused, so nothing can be published yet');
+  '23514: expert release not published, unmet: unsupported_normative_claims, answerable_correct_rate',
+  '23 a run without the lead''s marks is refused');
 select is(pg_temp.gate_after('select 1', (select smoke::uuid from t_runs)),
-  '1.0000|unsupported_normative_claims,real_pipeline', '24 the same results from a smoke-test run are refused for that too');
+  '1.0000|unsupported_normative_claims,answerable_correct_rate,real_pipeline', '24 the same results from a smoke-test run are refused for that too');
 select is(pg_temp.gate_after('select 1', (select today::uuid from t_runs)),
-  '1.0000|unsupported_normative_claims,real_pipeline', '25 and from a run that names no asker');
+  '1.0000|unsupported_normative_claims,answerable_correct_rate,real_pipeline', '25 and from a run that names no asker');
+-- From here the pipeline run is marked.
+select pg_temp.mark_all(pg_temp.pipeline()) is null as marked;
 select is(pg_temp.gate_after(pg_temp.with_ranks(2, 2, '{10}'), pg_temp.pipeline()),
-  '1.0000|unsupported_normative_claims', '26 a passage at rank 10 counts');
+  '1.0000|', '26 a passage at rank 10 counts');
 select is(pg_temp.gate_after(pg_temp.with_ranks(2, 2, '{11}'), pg_temp.pipeline()),
-  '0.9600|unsupported_normative_claims', '27 a passage at rank 11 does not');
+  '0.9600|', '27 a passage at rank 11 does not');
 select is(pg_temp.gate_after(pg_temp.with_ranks(2, 2, '{NULL}'), pg_temp.pipeline()),
-  '0.9600|unsupported_normative_claims', '28 nor does one that was not found');
+  '0.9600|', '28 nor does one that was not found');
 select is(pg_temp.gate_after(pg_temp.with_ranks(1, 1, '{3,NULL}'), pg_temp.pipeline()),
-  '0.9800|unsupported_normative_claims', '29 one of a case''s two passages found is half of that case, not of the run');
+  '0.9800|', '29 one of a case''s two passages found is half of that case, not of the run');
 select is(pg_temp.gate_after(pg_temp.with_ranks(2, 5, '{11}'), pg_temp.pipeline()),
-  '0.8400|unsupported_normative_claims,recall_at_10', '30 a recall of 84% is refused');
+  '0.8400|recall_at_10', '30 a recall of 84% is refused');
 select is(pg_temp.gate_after(format('update public.eval_results set expected_ranks = null, cited_expected = null
     where run_id = %L and case_id = pg_temp.k(2)', pg_temp.pipeline()), pg_temp.pipeline()),
-  'null|unsupported_normative_claims,recall_at_10', '31 one answerable case with no ranks leaves the whole recall unproven');
+  'null|recall_at_10', '31 one answerable case with no ranks leaves the whole recall unproven');
 select is(pg_temp.gate_after(pg_temp.with_ranks(1, 1, '{1}'), pg_temp.pipeline()),
-  'null|unsupported_normative_claims,recall_at_10', '32 so does a list that leaves out a bound passage');
+  'null|recall_at_10', '32 so does a list that leaves out a bound passage');
 select is(pg_temp.gate_after($$ update public.eval_cases set payload = payload || '{"citationRequired": false, "expectedEvidence": []}'
     where id = pg_temp.k(2) $$, pg_temp.pipeline()),
-  'null|unsupported_normative_claims,recall_at_10', '33 so does an answerable case that binds no passage');
+  'null|recall_at_10', '33 so does an answerable case that binds no passage');
 select is(pg_temp.gate_after(format('update public.eval_results set cited_expected = false
     where run_id = %L and case_id in (select pg_temp.k(i) from generate_series(1, 6) as i)', pg_temp.pipeline()), pg_temp.pipeline()),
-  '1.0000|unsupported_normative_claims,answerable_correct_rate',
+  '1.0000|answerable_correct_rate',
   '34 six right statuses with a wrong citation are not correct answers, whatever score was stored (19 of 25)');
 
--- STAND-IN, rolled back with this file: with a count of 0 in place of the lead's marks.
-create or replace function toi_control.eval_run_unsupported_claims_v1(p_organisation_id uuid, p_run_id uuid)
-returns bigint language sql stable as $$ select 0::bigint $$;
-select is(pg_temp.publish(pg_temp.pipeline()), 'ok', '35 control: with that one fact, the pipeline run would publish');
+select is(pg_temp.publish(pg_temp.pipeline()), 'ok', '35 control: with the lead''s marks, the pipeline run publishes');
+select pg_temp.mark_all((select smoke::uuid from t_runs)) is null as marked;
 select is(pg_temp.publish((select smoke::uuid from t_runs)),
-  '23514: expert release not published, unmet: real_pipeline', '36 and the smoke-test run still would not');
+  '23514: expert release not published, unmet: real_pipeline', '36 and the smoke-test run does not, even with marks');
 
 -- ---------------------------------------------------------------- 37-39 privileges
 select is_empty(

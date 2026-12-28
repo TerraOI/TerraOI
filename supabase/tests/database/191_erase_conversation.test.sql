@@ -4,7 +4,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 
-select plan(52);
+select plan(54);
 
 -- ---------------------------------------------------------------- fixtures
 create function pg_temp.tables_with(p_mark text) returns text language plpgsql as $$
@@ -86,6 +86,15 @@ insert into public.eval_cases (id, organisation_id, case_key, expert_key, status
 insert into public.eval_reviews (organisation_id, case_id, reviewer_id, decision, edits) values
   ('11111111-1111-4111-8111-111111111111', '19100000-0000-4000-8000-0000000000f1',
    '00000000-0000-4000-8000-0000000000a1', 'edit', '{"question":"ERASE-191 edited"}');
+-- Two stored eval answers (#1016): one for the copied case, one for the case that stays.
+insert into public.eval_runs (id, organisation_id, expert_key, expert_version, corpus_generation, asker) values
+  ('19100000-0000-4000-8000-000000000031', '11111111-1111-4111-8111-111111111111', 'uav-doc-expert', '1.0.0', 'synthetic-191', 'pipeline');
+insert into public.eval_results (id, organisation_id, run_id, case_id, score) values
+  ('19100000-0000-4000-8000-000000000032', '11111111-1111-4111-8111-111111111111', '19100000-0000-4000-8000-000000000031', '19100000-0000-4000-8000-0000000000f1', 1),
+  ('19100000-0000-4000-8000-000000000033', '11111111-1111-4111-8111-111111111111', '19100000-0000-4000-8000-000000000031', '19100000-0000-4000-8000-0000000000f2', 1);
+insert into public.eval_answers (result_id, organisation_id, answer, data_class, input_version_ids) values
+  ('19100000-0000-4000-8000-000000000032', '11111111-1111-4111-8111-111111111111', '{"summary":"ERASE-191 eval answer"}', 'internal', '{}'),
+  ('19100000-0000-4000-8000-000000000033', '11111111-1111-4111-8111-111111111111', '{"summary":"KEEP-191 eval answer"}', 'internal', '{}');
 -- A note that the person saved from the answer: company knowledge with its own review and its own erasure.
 insert into public.knowledge_submissions (id, organisation_id, collection_id, author_user_id, kind, proposed_text,
                                           data_class, agent_run_id)
@@ -102,8 +111,8 @@ select (select jsonb_agg(to_jsonb(a) order by a.id) from public.run_audit_attemp
 
 -- ---------------------------------------------------------------- 1-7 before: a direct delete is refused
 select is(pg_temp.tables_with('ERASE-191'),
-  'agent_run_evidence agent_runs chat_feedback eval_cases eval_reviews messages',
-  '1 control: six tables hold the text');
+  'agent_run_evidence agent_runs chat_feedback eval_answers eval_cases eval_reviews messages',
+  '1 control: seven tables hold the text');
 select throws_ok($$delete from public.conversations where id = '19100000-0000-4000-8000-0000000000c1'$$, '23514', null,
   '2 the owner cannot delete a conversation directly');
 select throws_ok($$delete from public.messages where id = '19100000-0000-4000-8000-0000000000d2'$$, '23514', null,
@@ -142,7 +151,7 @@ select toi_control.erase_conversation_v1('11111111-1111-4111-8111-111111111111',
   '19100000-0000-4000-8000-0000000000c1', 'person', 'synthetic operator') as id;
 
 select is(pg_temp.tables_with('ERASE-191'), '', '14 no table holds the text any more');
-select is(pg_temp.tables_with('KEEP-191'), 'agent_run_evidence eval_cases knowledge_submissions messages',
+select is(pg_temp.tables_with('KEEP-191'), 'agent_run_evidence eval_answers eval_cases knowledge_submissions messages',
   '15 the other conversation, the other company and the saved note keep theirs');
 select is((select count(*)::integer from public.conversations where id = '19100000-0000-4000-8000-0000000000c1'), 0,
   '16 the conversation is gone');
@@ -248,6 +257,12 @@ select is((select string_agg(tgrelid::regclass::text || '.' || tgname, ' ' order
   || 'messages.messages_no_truncate messages.messages_refuse_delete', '51 both guards are on all three tables');
 select is((select count(*)::integer from public.conversations where id = '19100000-0000-4000-8000-0000000000c4'), 1,
   '52 and the empty conversation is still there');
+
+-- ---------------------------------------------------------------- 53-54 the eval answers (#1016)
+select is((select string_agg(result_id::text, ' ') from public.eval_answers where organisation_id = '11111111-1111-4111-8111-111111111111'),
+  '19100000-0000-4000-8000-000000000033', '53 the answer of the copied case is gone, the other one stays');
+select is((select count(*)::integer from public.eval_results where run_id = '19100000-0000-4000-8000-000000000031'), 2,
+  '54 and both results keep their scores');
 
 select * from finish();
 rollback;

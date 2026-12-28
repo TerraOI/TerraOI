@@ -2,6 +2,7 @@ import postgres from "postgres";
 
 import {
   createPersistingHealthObservationSink,
+  type HealthWriteFailed,
   type RecordProviderHealthArgs,
   type RecordProviderHealthExec,
 } from "./health-persist";
@@ -176,8 +177,11 @@ export function createRecordProviderHealthExecFromSql(
  *
  * Returns `null` when unbound — production must not substitute `InMemoryHealthObservationSink` silently.
  */
-export function createHealthObservationSinkFromConfigDb(deps: ConfigDbDeps): HealthObservationSink | null {
+export function createHealthObservationSinkFromConfigDb(
+  deps: ConfigDbDeps,
+  onWriteFailed?: HealthWriteFailed,
+): HealthObservationSink | null {
   const exec = createRecordProviderHealthExecFromSql(deps);
   if (exec === null) return null;
-  return createPersistingHealthObservationSink(exec);
+  return createPersistingHealthObservationSink(exec, onWriteFailed);
 }

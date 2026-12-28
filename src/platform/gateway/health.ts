@@ -3,8 +3,11 @@ import type { ProviderKey } from "@/contracts/keys";
 import {
   CircuitBook,
   checkProviderHealth,
+  type CircuitChange,
   type HealthProbeRegistry,
+  type HealthWriter,
 } from "./circuit";
+import type { HealthReader } from "./route";
 
 /**
  * T-314 PR-2: F37 scheduled health pass + observation sink (plan §12.4 (b), §17.1, F37).
@@ -139,24 +142,42 @@ export async function runScheduledHealthChecks(deps: {
   return results;
 }
 
-/** Passive path: mirror a call-path failure into the observation sink (error-rate / circuit open). */
-export function recordPassiveHealthObservation(
+/**
+ * F37's passive half (#1036, owner 2026-12-27): the chain's circuit book, plus one stored row when failed
+ * calls open a provider's circuit and one when a call succeeds again. A row per failure would add a
+ * database write to every failing chat.
+ *
+ * The write is not awaited, so it never holds up an answer; `waitUntil` keeps the Worker alive for it.
+ * Each isolate has its own book, so an outage that several isolates meet gives a pair of rows for each,
+ * and an isolate that ends during an outage leaves no closing row. The scheduled rows do not depend on
+ * either.
+ */
+export function storingCircuitChanges(
   book: CircuitBook,
-  providerKey: ProviderKey,
-  nowMs: number,
-  sink?: HealthObservationSink,
-): void {
-  const availability = book.availability(providerKey, nowMs);
-  const observation: HealthObservation = {
-    providerKey,
-    checkedAtMs: nowMs,
-    status: availability === "available" ? "degraded" : "down",
-    latencyMs: null,
-    circuitOpen: availability === "circuit_open",
-    observedBy: "passive",
+  sink: HealthObservationSink,
+  waitUntil?: (task: Promise<unknown>) => void,
+): HealthReader & HealthWriter {
+  const store = (providerKey: ProviderKey, nowMs: number, change: CircuitChange) => {
+    if (change === undefined) return;
+    const written = Promise.resolve(
+      sink.record({
+        providerKey,
+        checkedAtMs: nowMs,
+        status: change === "opened" ? "down" : "healthy",
+        latencyMs: null,
+        circuitOpen: change === "opened",
+        observedBy: "passive",
+      }),
+    );
+    waitUntil?.(written);
   };
-  book.notePassiveObservation(providerKey);
-  void sink?.record(observation);
+  return {
+    availability: (providerKey, nowMs) => book.availability(providerKey, nowMs),
+    quotaExhausted: (providerKey, nowMs) => book.quotaExhausted(providerKey, nowMs),
+    noteQuotaExhausted: (providerKey, nowMs, holdMs) => book.noteQuotaExhausted(providerKey, nowMs, holdMs),
+    recordSuccess: (providerKey, nowMs) => store(providerKey, nowMs, book.recordSuccess(providerKey, nowMs)),
+    recordFailure: (providerKey, nowMs, kind) => store(providerKey, nowMs, book.recordFailure(providerKey, nowMs, kind)),
+  };
 }
 
 /** Re-export so F37 callers have one import surface for the single-provider probe. */

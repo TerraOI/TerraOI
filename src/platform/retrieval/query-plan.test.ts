@@ -53,6 +53,7 @@ const HIT: ExactHit = {
   contentHash: "abc",
   publishedAt: "2026-11-01T00:00:00.000Z",
   serviceKey: "uav",
+  authority: "company_procedure",
   matchKind: "body_phrase",
   rank: 1,
 };
@@ -472,6 +473,24 @@ describe("planCorpusQuery: an as-of date skips the exact lane, which has no date
     expect(result.exactSkipReason).toBe("effective_on");
   });
 
+  it("skips the exact lane for an authority filter too, because it cannot apply one (#708)", async () => {
+    const { lookup, search, clients } = deps();
+    const result = await planCorpusQuery({ ...BASE, hybrid: { authorityFilters: ["regulation"] } }, clients);
+
+    expect(lookup).not.toHaveBeenCalled();
+    expect(search.mock.calls[0]?.[0].authorityFilters).toEqual(["regulation"]);
+    if (!result.ok || result.lane !== "hybrid") throw new Error("expected hybrid lane");
+    expect(result.exactSkipReason).toBe("authority_filter");
+  });
+
+  it("an empty authority filter is no filter, so the exact lane still answers", async () => {
+    const { lookup, clients } = deps();
+    const result = await planCorpusQuery({ ...BASE, hybrid: { authorityFilters: [] } }, clients);
+
+    expect(lookup).toHaveBeenCalledOnce();
+    expect(result.ok && result.lane === "exact" && result.evidence.map((chunk) => chunk.authority)).toEqual(["company_procedure"]);
+  });
+
   it("records the date, not the length, for a dated query longer than an identifier", async () => {
     const { lookup, search, clients } = deps();
     const longQuestion = "rotor clearance ".repeat(20);
@@ -527,6 +546,7 @@ describe("planCorpusQuery: a full page of exact hits goes on to hybrid (#639)", 
     contentHash: "def",
     publishedAt: "2026-11-01T00:00:00.000Z",
     serviceKey: "uav",
+    authority: "vendor_manual",
     indexGeneration: null,
     lane: "lexical",
     rank: 1,
@@ -643,7 +663,7 @@ describe("planCorpusQuery: a full page of exact hits goes on to hybrid (#639)", 
     "query_blank",
     "query_too_long",
     "limit_out_of_range",
-    "authority_filters_unsupported",
+    "authority_filter_unknown",
     "index_identity_missing",
     "argument_shape",
     "argument",

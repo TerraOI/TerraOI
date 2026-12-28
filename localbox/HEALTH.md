@@ -6,9 +6,9 @@ T-314 may edit **notes only** under `localbox/` (packet Owns). The OCR pull clie
 
 | Item | Rule |
 |---|---|
-| Who calls | Platform gateway F37 (`runScheduledHealthChecks`), outbound from the Worker toward the box (or a tunnel fronting it) |
-| What the box exposes | A cheap health URL the owner configures on the gateway endpoint row — **not** committed here (§4.6: no credentials, no real tunnel host in the repo) |
-| Success | HTTP 2xx within the probe timeout → `healthy: true` |
+| Who calls | The extraction Worker's cron, every minute (`workers/provider-health.ts`, [#1036](https://github.com/TerraOI/TerraOI/issues/1036)), outbound toward the box (or a tunnel fronting it) |
+| What the box exposes | `GET {base}/health`, where the owner sets the base as the secret `TOI_LOCAL_BOX_BASE_URL` — **not** committed here (§4.6: no credentials, no real tunnel host in the repo) |
+| Success | HTTP 2xx within the probe timeout of five seconds → `healthy: true` |
 | Auth failure | Non-2xx / TLS / connect error / timeout → offline (`unhealthy`), same as a dead process |
 | Secrets | Probe auth material lives in Worker secrets / `.dev.vars`, never in this tree |
 | Employee copy | Health snapshots name providers for audit only; they never feed chat progress text |

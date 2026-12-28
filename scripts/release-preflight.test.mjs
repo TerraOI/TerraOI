@@ -710,11 +710,12 @@ describe("the extraction Worker (workers/wrangler.jsonc)", () => {
     expect(lines(checkReleaseConfig(declared, "production"))).toContain("secret-declared-as-var: TOI_SUPABASE_URL");
   });
 
-  it("requires exactly the names its code reads; the four secrets are the owner's `wrangler secret put`", () => {
-    const secrets = ["TOI_SUPABASE_URL", "TOI_STORAGE_SERVICE_ROLE_KEY", "TOI_WORKER_TOKEN", "TOI_WORKERS_AI_TOKEN"];
+  it("requires exactly the names its code reads; the secrets are the owner's `wrangler secret put`", () => {
+    const secrets = ["TOI_SUPABASE_URL", "TOI_STORAGE_SERVICE_ROLE_KEY", "TOI_WORKER_TOKEN", "TOI_LOCAL_BOX_BASE_URL", ...providerSecrets("terraoi-extraction")];
     const read = new Set();
-    // The index stage hands its `env` to the gateway's embedder, which reads the embedding names (#552).
-    for (const file of [...readdirSync(workersDir), "../src/platform/gateway/embed.ts"]) {
+    // The index stage hands its `env` to the gateway's embedder, which reads the embedding names (#552). The
+    // health check hands its own to the gateway's probes (#1036).
+    for (const file of [...readdirSync(workersDir), "../src/platform/gateway/embed.ts", "../src/platform/gateway/provider-probes.ts"]) {
       // job-adapters.ts is imported by the app Worker's /api/jobs routes only, never by this Worker.
       if (!file.endsWith(".ts") || file.endsWith(".test.ts") || file === "job-adapters.ts") continue;
       for (const m of readFileSync(workersDir + file, "utf8").matchAll(/\benv\??\.([A-Z][A-Z0-9_]*)/g)) read.add(m[1]);
@@ -821,13 +822,17 @@ describe("checkProviderSecrets: each expected provider secret that is missing (#
 
   it.each([
     ["terraoi-web", "src/platform/gateway/production-bundle.ts", "GatewayBundleEnv", ["TOI_LOCAL_BOX_BASE_URL", "TOI_WORKERS_AI_ACCOUNT_ID"]],
-    ["terraoi-extraction", "src/platform/gateway/embed.ts", "EmbeddingEnv", ["TOI_WORKERS_AI_ACCOUNT_ID"]],
+    ["terraoi-extraction", "src/platform/gateway/provider-probes.ts", "ProviderProbeEnv", ["TOI_LOCAL_BOX_BASE_URL", "TOI_WORKERS_AI_ACCOUNT_ID"]],
   ])("%s: expects exactly the secrets %s declares, and not its plain vars", (worker, path, type, vars) => {
     const names = providerNames(path, type);
     const plain = names.filter((n) => /^Var\b/.test(kindOf(n)));
     expect(plain.sort()).toEqual(vars);
     const secrets = names.filter((n) => !plain.includes(n));
     for (const name of secrets) expect(kindOf(name), name).toMatch(/^Secret\b/);
+    // The extraction Worker's embedder reads a part of the same names (#552).
+    if (worker === "terraoi-extraction") {
+      expect(names).toEqual(expect.arrayContaining(providerNames("src/platform/gateway/embed.ts", "EmbeddingEnv")));
+    }
     expect(providerSecrets(worker).toSorted()).toEqual(secrets.sort());
   });
 });
