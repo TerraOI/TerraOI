@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { DataClass } from "@/contracts/data-class";
@@ -37,6 +39,8 @@ const EVAL_USER = "synthetic-eval-user-token-shape-only";
 const PROJECT_MEMBER = "synthetic-project-member-token-shape-only";
 const TICKET = "7c000000-0000-4000-8000-000000000001";
 const READS = ["list_authorized_experts_v1", "exact_lookup_v1", "search_corpus_v1"];
+/** One look at the documents that the release searches, before each case of a run and after the last. */
+const CHECK = ["list_authorized_experts_v1", "eval_corpus_state_v1"];
 
 interface Passage {
   chunkId: string;
@@ -64,6 +68,11 @@ let corpus: Passage[];
 let dialled: string[];
 let searchStatus: number;
 let recordStatus: number;
+/** What happens right before the n-th document check of a run, counted from 1. */
+let beforeCheck: Record<number, () => void>;
+let checkStatus: number;
+let checkReply: unknown;
+let checks: { body: unknown; token: string | null }[];
 /** The unpublished version the database lets this user open. */
 let unpublished: string | null;
 /** The index generation each search names, in order; null once they run out, as in a word-only search. */
@@ -75,6 +84,10 @@ beforeEach(() => {
   dialled = [];
   searchStatus = 200;
   recordStatus = 200;
+  beforeCheck = {};
+  checkStatus = 200;
+  checkReply = undefined;
+  checks = [];
   unpublished = null;
   generations = [];
   recorded = [];
@@ -96,6 +109,16 @@ async function dataApi(url: string, init?: RequestInit): Promise<Response> {
   if (rpc === "open_eval_expert_release_v1") {
     const { p_expert_version: version } = JSON.parse(String(init?.body)) as Record<string, unknown>;
     return version === unpublished ? Response.json(TICKET) : Response.json({ code: "42501" }, { status: 403 });
+  }
+  if (rpc === "eval_corpus_state_v1") {
+    const token = new Headers(init?.headers).get("authorization")?.replace("Bearer ", "") ?? "";
+    checks.push({ body: JSON.parse(String(init?.body)), token });
+    beforeCheck[checks.length]?.();
+    if (checkStatus !== 200) return Response.json({}, { status: checkStatus });
+    // The code covers what this reader may read, as the SQL does (pgTAP 211).
+    const readable = corpus.filter((row) => row.readers.includes(token)).map((row) => row.sourceVersionId + row.dataClass);
+    const state = createHash("sha256").update(readable.join()).digest("hex");
+    return Response.json(checkReply ?? [{ o_state: state, o_versions: readable.length, o_passages: readable.length }]);
   }
   if (rpc === "record_eval_run_v1") {
     recorded.push(JSON.parse(String(init?.body)));
@@ -377,7 +400,7 @@ describe("a pipeline run, scored and recorded (#548 part 2)", () => {
       evalCase({ caseId: "GPR-T002", expectedEvidence: bound(FIRST) }),
     ]);
     expect(persist).toMatchObject({ ok: true });
-    expect(dialled).toEqual([...READS, ...READS, "record_eval_run_v1"]);
+    expect(dialled).toEqual([...CHECK, ...READS, ...CHECK, ...READS, ...CHECK, "record_eval_run_v1"]);
     expect(recorded).toHaveLength(1);
     expect(recorded[0]).toMatchObject({
       p_run: { asker: "pipeline", status: "completed", index_generations: [3] },
@@ -435,6 +458,62 @@ describe("a pipeline run, scored and recorded (#548 part 2)", () => {
     corpus = [FORBIDDEN];
     await setup().runAndPersist([bait]);
     expect(recorded[0]).toMatchObject({ p_run: { asker: "pipeline" }, p_results: [{ score: 1, failure_class: null }] });
+  });
+
+  describe("the document check (#548)", () => {
+    const twoCases = [evalCase({ expectedEvidence: bound(SECOND) }), evalCase({ caseId: "GPR-T002", expectedEvidence: bound(SECOND) })];
+
+    it("asks for the documents of the release as the eval user, and never sends or returns the code", async () => {
+      const { run } = await setup().runAndPersist(twoCases);
+      expect(run.corpusCheck).toBe("unchanged");
+      expect(checks).toHaveLength(3);
+      for (const check of checks) {
+        expect(check).toEqual({
+          token: EVAL_USER,
+          body: { p_organisation_id: ORG_COMPANY1, p_service_key: "uav-compliance", p_collection_ids: [COLLECTION] },
+        });
+      }
+      expect(recorded[0]).toMatchObject({ p_run: { status: "completed", corpus_check: "unchanged" } });
+      expect(JSON.stringify([run, recorded])).not.toMatch(/[0-9a-f]{64}/);
+    });
+
+    it.each([
+      ["a publish before the second case", 2, () => corpus.push(passage(4, "Synthetic new note.")), 2],
+      ["a publish after the last search", 3, () => corpus.push(passage(4, "Synthetic new note.")), 4],
+      ["a revoked document", 2, () => corpus.shift(), 2],
+      ["a raised class", 2, () => (corpus = [{ ...FIRST, dataClass: "client_confidential" }, SECOND]), 2],
+      ["a change of the user's own access", 2, () => (corpus = [{ ...FIRST, readers: [PROJECT_MEMBER] }, SECOND]), 2],
+    ])("discards the run on %s, in a search that names no index generation", async (_name, check, change, attempts) => {
+      beforeCheck = { [check]: change };
+      await setup().runAndPersist(twoCases);
+      expect(recorded[0]).toMatchObject({ p_run: { status: "discarded", corpus_check: "changed" }, p_results: [] });
+      expect(recorded[0]?.p_run.audit_attempts).toHaveLength(attempts);
+    });
+
+    it("goes on when a document is published that the eval user may not read", async () => {
+      beforeCheck = { 2: () => corpus.push(FORBIDDEN) };
+      await setup().runAndPersist(twoCases);
+      expect(recorded[0]).toMatchObject({ p_run: { status: "completed", corpus_check: "unchanged" } });
+    });
+
+    it.each([
+      ["an outage", () => (checkStatus = 503)],
+      ["a refusal", () => (checkStatus = 403)],
+      ["no row", () => (checkReply = [])],
+      ["a code that is not a hash", () => (checkReply = [{ o_state: "", o_versions: 0, o_passages: 0 }])],
+    ])("records %s of the check as unreadable, not as a change, and calls no model", async (_name, fail) => {
+      fail();
+      const run = setup();
+      await run.runAndPersist(twoCases);
+      expect(recorded[0]).toMatchObject({ p_run: { status: "discarded", corpus_check: "unreadable" }, p_results: [] });
+      expect(run.box.calls).toEqual([]);
+    });
+
+    it("is unreadable when the release cannot be opened", async () => {
+      await setup({ expertVersion: "9.9.9" }).runAndPersist(twoCases);
+      expect(recorded[0]).toMatchObject({ p_run: { status: "discarded", corpus_check: "unreadable" } });
+      expect(checks).toEqual([]);
+    });
   });
 
   it("a run whose corpus changes is recorded as discarded, with its attempts and no results", async () => {

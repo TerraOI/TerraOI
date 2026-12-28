@@ -349,6 +349,8 @@ select is_empty($$
            -- T-315 (`20261228120000_find_versions_by_hash.sql`, ADR-0018): published versions by file hash, for the eval
            -- draft loader. SECURITY INVOKER, `p_organisation_id` first. 210.
            ('public.find_published_versions_by_hash_v1(uuid, text[])'::regprocedure),
+           -- #548: 20261228130000_eval_corpus_check.sql. Runs with the caller's own rights and needs evals.review at write.
+           ('public.eval_corpus_state_v1(uuid, text, uuid[])'::regprocedure),
            -- `20261223230000_eval_evidence_reads.sql`: a published document's chunks, for picking a quote. 093.
            ('public.read_eval_source_chunks_v1(uuid, uuid, integer, integer, uuid, integer)'::regprocedure),
            -- T-302b PR-1 (`20261126120000_knowledge_submissions.sql`): F15 submit / review / withdraw.

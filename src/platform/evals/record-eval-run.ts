@@ -56,6 +56,7 @@ export function buildRecordEvalRunBodies(
     status: run.status,
     asker: run.asker,
     index_generations: run.indexGenerations,
+    ...(run.corpusCheck === undefined ? {} : { corpus_check: run.corpusCheck }),
   };
 
   if (run.auditAttempts !== undefined) {

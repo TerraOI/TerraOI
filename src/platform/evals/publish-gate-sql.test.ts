@@ -38,7 +38,7 @@ describe("the SQL publication gate and evaluatePublishGate (F36, §14.1)", () =>
     expect(JSON.parse(literal?.[1] ?? "null")).toEqual(PILOT_ENTRY_THRESHOLDS);
   });
 
-  it("run the same checks in the same order, plus the SQL-only evidence and asker checks", () => {
+  it("run the same checks in the same order, plus the SQL-only evidence, asker and document checks", () => {
     const sqlChecks = [...newestBody("toi_control.expert_publish_gate_v1(").matchAll(/\(\d+, '([a-z0-9_]+)',/g)].map(
       (match) => match[1],
     );
@@ -47,7 +47,7 @@ describe("the SQL publication gate and evaluatePublishGate (F36, §14.1)", () =>
       results: [],
       unsupportedNormativeClaimsDisplayed: 0,
     }).checks.map((check) => check.id);
-    expect(sqlChecks).toEqual([...tsChecks, "evidence_complete", "real_pipeline"]);
+    expect(sqlChecks).toEqual([...tsChecks, "evidence_complete", "real_pipeline", "documents_unchanged"]);
   });
 
   it("counts a case only while its sources are current and none is synthetic (#817)", () => {

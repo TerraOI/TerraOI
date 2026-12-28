@@ -168,7 +168,7 @@ select pg_temp.as_user('00000000-0000-4000-8000-0000000000a1');
 create temporary table t_runs on commit drop as
   select pg_temp.record(jsonb_build_object('chain_config', chain), results) as today,
          pg_temp.record(jsonb_build_object('chain_config', chain, 'asker', 'smoke_test'), results) as smoke,
-         pg_temp.record(jsonb_build_object('chain_config', chain, 'asker', 'pipeline',
+         pg_temp.record(jsonb_build_object('chain_config', chain, 'asker', 'pipeline', 'corpus_check', 'unchanged',
                                            'index_generations', '[4, 3, 4]'::jsonb), results) as pipeline
     from t_chain, t_perfect;
 select is((select r.asker || ':' || r.index_generations::text from public.eval_runs r, t_runs t where r.id::text = t.today),
@@ -276,9 +276,9 @@ select is(pg_temp.publish(pg_temp.pipeline()),
   '23514: expert release not published, unmet: unsupported_normative_claims, answerable_correct_rate',
   '23 a run without the lead''s marks is refused');
 select is(pg_temp.gate_after('select 1', (select smoke::uuid from t_runs)),
-  '1.0000|unsupported_normative_claims,answerable_correct_rate,real_pipeline', '24 the same results from a smoke-test run are refused for that too');
+  '1.0000|unsupported_normative_claims,answerable_correct_rate,real_pipeline,documents_unchanged', '24 the same results from a smoke-test run are refused for that too');
 select is(pg_temp.gate_after('select 1', (select today::uuid from t_runs)),
-  '1.0000|unsupported_normative_claims,answerable_correct_rate,real_pipeline', '25 and from a run that names no asker');
+  '1.0000|unsupported_normative_claims,answerable_correct_rate,real_pipeline,documents_unchanged', '25 and from a run that names no asker');
 -- From here the pipeline run is marked.
 select pg_temp.mark_all(pg_temp.pipeline()) is null as marked;
 select is(pg_temp.gate_after(pg_temp.with_ranks(2, 2, '{10}'), pg_temp.pipeline()),
@@ -307,7 +307,7 @@ select is(pg_temp.gate_after(format('update public.eval_results set cited_expect
 select is(pg_temp.publish(pg_temp.pipeline()), 'ok', '35 control: with the lead''s marks, the pipeline run publishes');
 select pg_temp.mark_all((select smoke::uuid from t_runs)) is null as marked;
 select is(pg_temp.publish((select smoke::uuid from t_runs)),
-  '23514: expert release not published, unmet: real_pipeline', '36 and the smoke-test run does not, even with marks');
+  '23514: expert release not published, unmet: real_pipeline, documents_unchanged', '36 and the smoke-test run does not, even with marks');
 
 -- ---------------------------------------------------------------- 37-39 privileges
 select is_empty(

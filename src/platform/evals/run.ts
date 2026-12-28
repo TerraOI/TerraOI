@@ -23,6 +23,12 @@ export type EvalRunStatus = "completed" | "discarded" | "failed";
  */
 export type EvalAskerKind = "pipeline" | "smoke_test";
 
+/**
+ * What the run found about its documents (#548). `unreadable` is a failed read, kept apart from `changed` so
+ * that an outage is not taken for an edit.
+ */
+export type EvalCorpusCheck = "unchanged" | "changed" | "unreadable";
+
 export interface EvalRunRow {
   expertKey: ExpertKey;
   expertVersion: string;
@@ -33,6 +39,8 @@ export interface EvalRunRow {
   asker: EvalAskerKind;
   /** What the first case whose search named any index generation searched. Empty when none did. */
   indexGenerations: number[];
+  /** Absent when nobody checked, or when the run ended for another reason. Then it cannot be published with. */
+  corpusCheck?: EvalCorpusCheck;
   status: EvalRunStatus;
   /** Per-case scores bound to this run's corpus generation. Empty when discarded. */
   results: EvalCaseScore[];
@@ -79,6 +87,11 @@ export interface EvalCaseAsker {
   (ctx: EvalCaseAskContext): EvalCaseObservationResult | Promise<EvalCaseObservationResult>;
   /** Set by the asker itself, so a run cannot name another. Absent means a smoke test. */
   readonly kind?: EvalAskerKind;
+  /**
+   * One code for the documents that a case's search covers now (#548). It throws when they cannot be read.
+   * The run compares the codes and drops them. A smoke test searches nothing, so it has none.
+   */
+  readonly readCorpusState?: (release: { expertKey: ExpertKey; expertVersion: string }) => Promise<string>;
 }
 
 /** Wired by PR-10 when `askCase` is omitted; see `createEvalGatewayAsker` (dynamic import avoids a cycle). */
@@ -111,7 +124,8 @@ export interface RunExpertEvalInput {
 /**
  * F35 `runExpertEval` — binds the run row, deterministic order, optional per-case scoring.
  * Results are bound to `corpusGeneration`; drift mid-run discards the run. So does a case that searched
- * other index generations than the first case did (#548).
+ * other index generations than the first case did, and so do documents that changed between the first case and
+ * the end, or that could not be read (#548).
  */
 export async function runExpertEval(input: RunExpertEvalInput): Promise<EvalRunRow> {
   if (input.expertVersion.trim().length === 0) {
@@ -161,8 +175,27 @@ export async function runExpertEval(input: RunExpertEvalInput): Promise<EvalRunR
     return { ...base, status: "completed", results: [] };
   }
 
+  const readCorpusState = askCase.readCorpusState;
+  let startState: string | undefined;
+  const checkCorpus = async (): Promise<EvalCorpusCheck | undefined> => {
+    if (readCorpusState === undefined) return undefined;
+    try {
+      const state = await readCorpusState({ expertKey: input.expertKey, expertVersion: input.expertVersion });
+      startState ??= state;
+      return state === startState ? "unchanged" : "changed";
+    } catch {
+      return "unreadable";
+    }
+  };
+  const mustDiscard = (check: EvalCorpusCheck | undefined) => check === "changed" || check === "unreadable";
+
   const results: EvalCaseScore[] = [];
   for (const evalCase of ordered) {
+    const corpusCheck = await checkCorpus();
+    if (mustDiscard(corpusCheck)) {
+      return { ...base, status: "discarded", corpusCheck, results: [], ...audited() };
+    }
+
     const clearance = clearanceForEvalCase({
       dataClass: evalCase.dataClass,
       tenantPolicy: input.tenantPolicy,
@@ -199,7 +232,12 @@ export async function runExpertEval(input: RunExpertEvalInput): Promise<EvalRunR
     results.push(scoreEvalCase(evalCase, observation));
   }
 
-  return { ...base, status: "completed", results, ...audited() };
+  // The last search can meet a change too, so the documents are read once more.
+  const corpusCheck = await checkCorpus();
+  if (mustDiscard(corpusCheck)) {
+    return { ...base, status: "discarded", corpusCheck, results: [], ...audited() };
+  }
+  return { ...base, ...(corpusCheck && { corpusCheck }), status: "completed", results, ...audited() };
 }
 
 /**

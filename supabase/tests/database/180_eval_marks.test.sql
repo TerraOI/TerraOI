@@ -393,8 +393,9 @@ values (pg_temp.k(41), '11111111-1111-4111-8111-111111111111', 'T180-41', 'pub18
 -- Run 1 is perfect and publishes. 2 smoke test, 3 discarded, 4 failed, 5 still running, 6 a release nobody
 -- registered, 7 a second good run, 8 the run with the Site A case, 9 company2's.
 insert into public.eval_runs (id, organisation_id, expert_key, expert_version, chain_config, corpus_generation,
-                              status, finished_at, asker)
-select pg_temp.run(v.n), v.org::uuid, 'pub180-expert', v.version, d.model_chains, 'synth-corpus-180', v.status, now(), v.asker
+                              status, finished_at, asker, corpus_check)
+select pg_temp.run(v.n), v.org::uuid, 'pub180-expert', v.version, d.model_chains, 'synth-corpus-180', v.status, now(), v.asker,
+       case when v.status = 'completed' and v.asker = 'pipeline' then 'unchanged' end
   from public.expert_definitions d
  cross join (values
    (1, '11111111-1111-4111-8111-111111111111', '1.0.0', 'completed', 'pipeline'),

@@ -229,6 +229,59 @@ describe("runExpertEval scoring (F35 per-case results)", () => {
     expect(await runNaming([], [], [])).toMatchObject({ status: "completed", indexGenerations: [] });
   });
 
+  /** Two cases. Each entry is what one read of the documents gives, in order; an Error is a failed read. */
+  const runReading = async (...reads: (string | Error)[]) => {
+    const left = [...reads];
+    const asked: string[] = [];
+    const run = await runExpertEval({
+      expertKey: ExpertKey.parse("uav-expert"),
+      expertVersion: "1.0.0-test",
+      chainConfig: {},
+      corpusGeneration: "gen-a",
+      cases: ["UAV-E001", "UAV-E002"].map((caseId) => approvedCase({ caseId })),
+      askCase: Object.assign(
+        ({ evalCase }: { evalCase: EvalCase }) => {
+          asked.push(evalCase.caseId);
+          return { kind: "answer" as const, status: "answered" as const, providerKeysUsed: ["local_box"] };
+        },
+        {
+          kind: "pipeline" as const,
+          readCorpusState: async () => {
+            const next = left.shift();
+            if (next === undefined) throw new Error("the run read the documents more often than expected");
+            if (next instanceof Error) throw next;
+            return next;
+          },
+        },
+      ),
+    });
+    return { run, asked, left };
+  };
+
+  it("reads the documents before each case and after the last, and says they were unchanged (#548)", async () => {
+    const { run, asked, left } = await runReading("s1", "s1", "s1");
+    expect(run).toMatchObject({ status: "completed", corpusCheck: "unchanged" });
+    expect(run.results).toHaveLength(2);
+    expect({ asked, left }).toEqual({ asked: ["UAV-E001", "UAV-E002"], left: [] });
+    expect(JSON.stringify(run)).not.toContain("s1");
+  });
+
+  it.each([
+    ["a change between two cases", ["s1", "s2"], "changed", 1],
+    ["a change after the last search", ["s1", "s1", "s2"], "changed", 2],
+    ["a failed first read", [new Error("down")], "unreadable", 0],
+    ["a failed read between two cases", ["s1", new Error("down")], "unreadable", 1],
+    ["a failed last read", ["s1", "s1", new Error("down")], "unreadable", 2],
+  ] as const)("discards the run at once on %s (#548)", async (_name, reads, corpusCheck, askedCount) => {
+    const { run, asked } = await runReading(...reads);
+    expect(run).toMatchObject({ status: "discarded", results: [], corpusCheck });
+    expect(asked).toHaveLength(askedCount);
+  });
+
+  it("makes no statement about the documents when its asker cannot read them (#548)", async () => {
+    expect(await runNaming([3])).not.toHaveProperty("corpusCheck");
+  });
+
   it("is a smoke test unless its asker says it is the real pipeline (#548)", async () => {
     expect((await runNaming([])).asker).toBe("smoke_test");
   });

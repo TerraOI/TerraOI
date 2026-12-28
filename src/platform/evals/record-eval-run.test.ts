@@ -102,6 +102,19 @@ describe("buildRecordEvalRunBodies", () => {
     });
   });
 
+  it("sends the outcome of the document check, and nothing when nobody checked (#548)", () => {
+    const sent = (corpusCheck?: "unchanged" | "changed" | "unreadable") => {
+      const built = buildRecordEvalRunBodies({ ...RUN_ROW, corpusCheck }, { "UAV-E001": CASE_A });
+      return built.ok && built.p_run.corpus_check;
+    };
+    expect([sent("unchanged"), sent("changed"), sent("unreadable"), sent()]).toEqual([
+      "unchanged",
+      "changed",
+      "unreadable",
+      undefined,
+    ]);
+  });
+
   it("refuses when a scored case has no uuid mapping", () => {
     const outcome = buildRecordEvalRunBodies(RUN_ROW, {});
     expect(outcome).toEqual({ ok: false, reason: "case_uuid_unmapped", caseId: "UAV-E001" });

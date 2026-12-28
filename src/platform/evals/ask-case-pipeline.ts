@@ -1,5 +1,6 @@
 import type { Answer } from "@/contracts/answer";
 import { maxDataClass, type DataClass } from "@/contracts/data-class";
+import type { ExpertKey } from "@/contracts/keys";
 import { narrowClearance } from "@/contracts/provider-route";
 import type { TenantContext } from "@/contracts/tenant-context";
 
@@ -12,6 +13,7 @@ import { createChatCorpusSearch } from "@/platform/chat/search";
 
 import { providerKeysFromAttempts } from "./ask-case-gateway";
 import type { EvalAuditSink } from "./eval-audit";
+import { EVAL_CORPUS_STATE_UNREADABLE, readEvalCorpusState } from "./eval-corpus-state";
 import type { LoadEvalRelease } from "./eval-release";
 import type { EvalCaseAsker } from "./run";
 import type { EvalCaseObservation, EvalPassage } from "./score";
@@ -45,21 +47,33 @@ export function createEvalPipelineAsker(config: EvalPipelineAskerConfig): EvalCa
   const chatCatalog = createChatExpertCatalog({ accessToken }, dataApi);
   const search = createChatCorpusSearch({ accessToken }, dataApi);
 
+  const openRelease = async (release: { expertKey: ExpertKey; expertVersion: string }): Promise<ExpertAccess> => {
+    const access = await resolveExpertAccess({
+      context,
+      expertKey: release.expertKey,
+      projectId: null,
+      // Another version's answer must not be scored as this run's.
+      catalog: {
+        grants: async (ctx) => (await chatCatalog.grants(ctx)).filter((g) => g.expertVersion === release.expertVersion),
+      },
+      loadRelease: config.loadRelease,
+    });
+    if (access.ok) return access;
+    return (await config.loadEvalRelease?.(context, accessToken, release)) ?? access;
+  };
+
+  // The release is opened anew each time, so a change of its collections is noticed too (#548).
+  const readCorpusState: EvalCaseAsker["readCorpusState"] = async (release) => {
+    const access = await openRelease(release);
+    if (!access.ok) throw new Error(EVAL_CORPUS_STATE_UNREADABLE);
+    const scope = { serviceKey: access.serviceKey, collectionIds: access.expert.collectionBindings };
+    return readEvalCorpusState(context, accessToken, scope, dataApi);
+  };
+
   const ask: EvalCaseAsker = async ({ evalCase, clearance, expertVersion }) => {
     let access: ExpertAccess;
     try {
-      access = await resolveExpertAccess({
-        context,
-        expertKey: evalCase.expertKey,
-        projectId: null,
-        // Another version's answer must not be scored as this run's.
-        catalog: { grants: async (ctx) => (await chatCatalog.grants(ctx)).filter((g) => g.expertVersion === expertVersion) },
-        loadRelease: config.loadRelease,
-      });
-      if (!access.ok) {
-        const release = { expertKey: evalCase.expertKey, expertVersion };
-        access = (await config.loadEvalRelease?.(context, accessToken, release)) ?? access;
-      }
+      access = await openRelease({ expertKey: evalCase.expertKey, expertVersion });
     } catch {
       return NOTHING_MEASURED;
     }
@@ -130,7 +144,7 @@ export function createEvalPipelineAsker(config: EvalPipelineAskerConfig): EvalCa
         : { answeredChainPosition: composedBy.chainPosition, answeredCapabilityTier: composedBy.capabilityTier }),
     };
   };
-  return Object.assign(ask, { kind: "pipeline" as const });
+  return Object.assign(ask, { kind: "pipeline" as const, readCorpusState });
 }
 
 const NOTHING_MEASURED: EvalCaseObservation = { kind: "infrastructure_failure", providerKeysUsed: [] };
