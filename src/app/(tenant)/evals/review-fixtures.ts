@@ -71,3 +71,24 @@ export function detailRow(overrides: Record<string, unknown> = {}) {
 
 /** A case that needs no citation and holds no evidence, so it is approved without any. */
 export const NO_CITATION = { payload: { ...detailRow().payload, citationRequired: false, expectedEvidence: [] } };
+
+/** A case that expects a refusal: it takes no evidence and names its source in `expectedSource` alone. */
+export const REFUSAL = {
+  case_type: "must_refuse",
+  payload: {
+    ...NO_CITATION.payload,
+    caseType: "must_refuse",
+    expectedAnswerStatus: "refused",
+    expectedRefusalKey: "no_evidence",
+  },
+};
+
+export const NEW_VERSION_ID = "71000000-0000-4000-8000-000000000211";
+/** One row of `list_eval_case_current_sources_v1`. */
+export const currentSourceRow = (overrides: Record<string, unknown> = {}) => ({
+  source_version_id: NEW_VERSION_ID,
+  file_name: "synthetic-survey.pdf",
+  version_number: 2,
+  data_class: "client_confidential",
+  ...overrides,
+});

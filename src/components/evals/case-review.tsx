@@ -11,6 +11,7 @@ import styles from "../admin/admin.module.css";
 import formStyles from "../forms/forms.module.css";
 import { LiveStatus } from "@/components/a11y/live-status";
 
+import { CurrentSources, type CurrentSource } from "./current-sources";
 import { MAX_REASON_CHARS } from "./decision-limits";
 import { ORIGIN_LABEL } from "./labels";
 
@@ -44,6 +45,8 @@ export type CaseReviewCase = {
   decisionBlocked?: string;
   /** Why this case cannot be approved, only rejected; it replaces the Approve button. */
   approvalBlocked?: string;
+  /** The versions of its source published now. An approval names them, so it is refused if they change (ADR-0018). */
+  currentSources?: ReadonlyArray<CurrentSource>;
   /** The page where evidence for this case is chosen and the case approved with it. */
   evidenceHref?: string;
   /** The page where the case is corrected. An approved case has it too. */
@@ -52,7 +55,7 @@ export type CaseReviewCase = {
 
 /** Reviewer and time are recorded server-side from the session; the UI never sends them. */
 export type CaseReviewDecision =
-  | { caseId: string; revision: number; decision: "approve" }
+  | { caseId: string; revision: number; decision: "approve"; sourceVersionIds?: ReadonlyArray<string> }
   | { caseId: string; revision: number; decision: "reject"; reason: string };
 
 export type CaseReviewOutcome = { ok: true } | { ok: false; message: string };
@@ -143,6 +146,16 @@ function CaseCard({
     } catch {
       setState({ kind: "error", message: GENERIC_FAILURE });
     }
+  }
+
+  function approve() {
+    const versions = item.currentSources?.map(({ sourceVersionId }) => sourceVersionId);
+    void decide({
+      caseId: item.id,
+      revision: item.revision,
+      decision: "approve",
+      ...(versions === undefined ? {} : { sourceVersionIds: versions }),
+    });
   }
 
   function reject() {
@@ -245,6 +258,10 @@ function CaseCard({
         <p className={styles.status}>{item.approvalBlocked}</p>
       )}
 
+      {item.currentSources === undefined || state.kind === "done" ? null : (
+        <CurrentSources caseId={item.id} sources={item.currentSources} />
+      )}
+
       {state.kind === "done" || item.decisionBlocked !== undefined ? null : (
         <div className={styles.field}>
           <label className={styles.label} htmlFor={reasonId}>
@@ -304,7 +321,7 @@ function CaseCard({
             className={styles.primaryButton}
             type="button"
             disabled={locked}
-            onClick={() => void decide({ caseId: item.id, revision: item.revision, decision: "approve" })}
+            onClick={approve}
           >
             Approve
           </button>
