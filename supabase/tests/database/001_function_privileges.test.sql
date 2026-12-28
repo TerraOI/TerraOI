@@ -253,6 +253,9 @@ select is_empty($$
            ('public.chat_append_user_message_v1(uuid, uuid, text, text, text)'::regprocedure),
            ('public.chat_start_run_v1(uuid, uuid, uuid, text, text, uuid, text)'::regprocedure),
            ('public.chat_complete_run_v1(uuid, uuid, jsonb)'::regprocedure),
+           -- #1075 (`20261228090000_stored_search_text.sql`): v1 plus the search text of a follow-up. Every
+           -- check is v1's, and `p_organisation_id` is first. 207.
+           ('public.chat_complete_run_v2(uuid, uuid, jsonb, text, text, text)'::regprocedure),
            ('public.chat_load_conversation_v1(uuid, uuid)'::regprocedure),
            ('public.chat_list_conversations_v1(uuid, integer)'::regprocedure),
            ('public.chat_get_run_v1(uuid, uuid)'::regprocedure),

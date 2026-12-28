@@ -244,6 +244,7 @@ One file per packet under `supabase/tests/database/`. Claim a new number in the 
 | 200 | `200_reported_down_providers` | T-314 ([#1036](https://github.com/TerraOI/TerraOI/issues/1036); the providers that the newest scheduled check found down, for the chain) |
 | 201 | `201_refusal_reapproval` | T-312 ([#674](https://github.com/TerraOI/TerraOI/issues/674); an eval case that takes no evidence can be approved again after its source changed) |
 | 203 | `203_eval_result_class` | T-312 ([#603](https://github.com/TerraOI/TerraOI/issues/603); every eval result carries the highest class of its case, its evidence and its answer) |
+| 207 | `207_stored_search_text` | T-216 with T-407 ([#1075](https://github.com/TerraOI/TerraOI/issues/1075); the search text of a follow-up question is stored with its run, nobody reads it, and an erasure removes it) |
 
 Five pgTAP traps, the first two of which each cost [#149](https://github.com/TerraOI/TerraOI/pull/149) a full CI round, written down so they stop being tribal knowledge:
 
