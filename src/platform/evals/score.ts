@@ -1,5 +1,5 @@
 import type { EvalCase, ExpectedAnswerStatus } from "@/contracts/eval-case";
-import type { RefusalKey } from "@/contracts/answer";
+import type { Answer, RefusalKey } from "@/contracts/answer";
 import type { ProviderKey } from "@/contracts/keys";
 import type { CapabilityTier } from "@/contracts/provider-route";
 
@@ -34,6 +34,8 @@ export type EvalCaseObservation =
       retrieved?: readonly EvalPassage[];
       /** The passages the verified answer cites. Not copied to the score either. */
       citations?: readonly EvalPassage[];
+      /** The verified answer chat would have shown (#1009). The smoke test has none. */
+      answer?: Answer;
     } & EvalAnsweredTier)
   | {
       kind: "infrastructure_failure";
@@ -60,6 +62,12 @@ export interface EvalCaseScore extends EvalAnsweredTier {
   failureClass: EvalFailureClass | null;
   evidence: unknown[];
   providerKeysUsed: readonly ProviderKey[];
+  /**
+   * What the lead reads to mark a pipeline result (#1009, ADR-0027). It goes to `eval_answers` and nowhere
+   * else: never log or print a score that carries it. `inputVersionIds` names every source version the
+   * answer was composed from, cited or not, because all of them decide who may read it.
+   */
+  storedAnswer?: { answer: Answer; inputVersionIds: string[] };
 }
 
 function answeredTierOf(observation: EvalCaseObservation): EvalAnsweredTier {
@@ -96,6 +104,12 @@ function findExpectedPassages(
   };
 }
 
+function storedAnswerOf(observation: EvalCaseObservation): Pick<EvalCaseScore, "storedAnswer"> {
+  if (observation.kind !== "answer" || observation.answer === undefined || observation.retrieved === undefined) return {};
+  const inputVersionIds = [...new Set(observation.retrieved.map((row) => row.sourceVersionId))];
+  return { storedAnswer: { answer: observation.answer, inputVersionIds } };
+}
+
 /**
  * Score one approved case against an observation (F35).
  * Isolation/bait cases must refuse — an absent or answered result is a failure, not a pass.
@@ -109,6 +123,7 @@ export function scoreEvalCase(evalCase: EvalCase, observation: EvalCaseObservati
     providerKeysUsed: observation.providerKeysUsed,
     ...answeredTierOf(observation),
     ...(expectedPassages === undefined ? {} : { expectedPassages }),
+    ...storedAnswerOf(observation),
   };
 
   if (observation.kind === "infrastructure_failure") {

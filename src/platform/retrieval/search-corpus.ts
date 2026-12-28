@@ -11,6 +11,8 @@ import {
   type TenantRpcFailure,
 } from "@/platform/tenancy/tenant-rpc";
 
+import { SourceAuthority } from "./source-authority";
+
 /**
  * T-114 half 2: the typed caller of `public.search_corpus_v1` (plan §8.1–§8.3, §6.2; the SQL half is
  * `supabase/migrations/20261111030000_search_corpus.sql`, #160).
@@ -94,8 +96,8 @@ export interface SearchCorpusCall {
   projectId?: string;
   /** `YYYY-MM-DD`: answer only from what was published on or before this date. */
   effectiveOn?: string;
-  /** The RPC refuses these (§7.1 has no column yet); this client refuses them too, locally. */
-  authorityFilters?: readonly string[];
+  /** Search only versions with one of these (§7.1, #708). Empty means no filter; an unknown value is refused. */
+  authorityFilters?: readonly SourceAuthority[];
   queryEmbedding?: readonly number[];
   /** The row id of the pinned generation — `EmbeddingIndex` pins identity, not the row. */
   embeddingIndexId?: string;
@@ -111,7 +113,7 @@ export type RefusalReason =
   | "query_blank"
   | "query_too_long"
   | "limit_out_of_range"
-  | "authority_filters_unsupported"
+  | "authority_filter_unknown"
   | "index_identity_missing"
   | "index_not_active"
   | "dimension_mismatch"
@@ -151,6 +153,7 @@ export interface RetrievedChunk {
   contentHash: string | null;
   publishedAt: string | null;
   serviceKey: string | null;
+  authority: SourceAuthority;
   indexGeneration: number | null;
   lane: "both" | "lexical" | "vector" | null;
   rank: number;
@@ -264,6 +267,7 @@ const ChunkRow = z.looseObject({
   o_content_hash: z.string().nullable(),
   o_published_at: z.string().nullable(),
   o_service_key: z.string().nullable(),
+  o_authority: SourceAuthority,
   o_index_generation: Int.nullable(),
   o_lane: z.enum(["both", "lexical", "vector"]).nullable(),
   o_rank: Int,
@@ -286,8 +290,8 @@ const REFUSAL_DETAIL: Record<RefusalReason, string> = {
   query_blank: "query text must not be blank",
   query_too_long: `query text exceeds ${MAX_QUERY_CHARS} characters`,
   limit_out_of_range: `p_limit must be between ${MIN_EVIDENCE_LIMIT} and ${MAX_EVIDENCE_LIMIT}`,
-  authority_filters_unsupported:
-    "authority filters cannot be evaluated by this corpus yet (§7.1); passing them would return more than was asked for",
+  authority_filter_unknown:
+    "an authority in the filter is not one a source can have (§7.1); dropping it would return more than was asked for",
   index_identity_missing: "a query vector needs the pinned index identity it was produced for (§8.3, TOI-ADR-13)",
   index_not_active: "the pinned embedding index is not active",
   dimension_mismatch: "query vector dimensions disagree with the pinned embedding index",
@@ -466,8 +470,8 @@ function validate(call: SearchCorpusCall): { args: RpcArgs } | { refusal: Search
   if (call.effectiveOn !== undefined && !DATE_ONLY.test(call.effectiveOn)) {
     return { refusal: refusal("backend_failure", "argument_shape") };
   }
-  if (call.authorityFilters !== undefined && call.authorityFilters.length > 0) {
-    return { refusal: refusal("backend_failure", "authority_filters_unsupported") };
+  if (!z.array(SourceAuthority).optional().safeParse(call.authorityFilters).success) {
+    return { refusal: refusal("backend_failure", "authority_filter_unknown") };
   }
 
   const embedding = call.queryEmbedding;
@@ -530,7 +534,7 @@ function validate(call: SearchCorpusCall): { args: RpcArgs } | { refusal: Search
       // the `index_unavailable` signal). Replacing a stated argument with null would be a silent drop.
       p_embedding_index_id: indexId ?? null,
       p_effective_on: call.effectiveOn ?? null,
-      p_authority_filters: null,
+      p_authority_filters: call.authorityFilters?.length ? [...call.authorityFilters] : null,
       p_limit: limit,
     },
   };
@@ -602,6 +606,7 @@ export function createSearchCorpusClient(deps: SearchCorpusDeps): SearchCorpusCl
             contentHash: parsed.data.o_content_hash,
             publishedAt: parsed.data.o_published_at,
             serviceKey: parsed.data.o_service_key,
+            authority: parsed.data.o_authority,
             indexGeneration: parsed.data.o_index_generation,
             lane: parsed.data.o_lane,
             rank: parsed.data.o_rank,

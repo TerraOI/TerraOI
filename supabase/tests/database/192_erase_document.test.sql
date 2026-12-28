@@ -4,7 +4,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 
-select plan(66);
+select plan(71);
 
 -- ---------------------------------------------------------------- fixtures
 create function pg_temp.tables_with(p_mark text) returns text language plpgsql as $$
@@ -107,6 +107,9 @@ insert into public.eval_cases (id, organisation_id, case_key, expert_key, status
    '{"expectedEvidence":[{"sourceVersionId":"19200000-0000-4000-8000-0000000000b3","quotedText":"KEEP-192 quote"}]}', '00000000-0000-4000-8000-0000000000a2', 'synthetic', current_date, null, null),
   ('19200000-0000-4000-8000-000000000023', '11111111-1111-4111-8111-111111111111', 'E-192-3', 'uav-doc-expert', 'drafted', 'expert_written', 'answerable', 'ERASE-192 edited only', 'public',
    '{}', '00000000-0000-4000-8000-0000000000a2', 'synthetic', current_date, null, null);
+insert into public.eval_cases (id, organisation_id, case_key, expert_key, status, origin, case_type, question, data_class, payload, created_by, drafted_by, drafted_on, approved_by, approved_at) values
+  ('19200000-0000-4000-8000-000000000024', '11111111-1111-4111-8111-111111111111', 'E-192-4', 'uav-doc-expert', 'approved', 'expert_written', 'must_refuse', 'KEEP-192 approved question', 'public',
+   '{}', '00000000-0000-4000-8000-0000000000a2', 'synthetic', current_date, '00000000-0000-4000-8000-0000000000a1', now());
 insert into public.eval_reviews (organisation_id, case_id, reviewer_id, decision, edits) values
   ('11111111-1111-4111-8111-111111111111', '19200000-0000-4000-8000-000000000023', '00000000-0000-4000-8000-0000000000a1', 'edit',
    '{"expectedEvidence":[{"sourceVersionId":"19200000-0000-4000-8000-0000000000B1","quotedText":"ERASE-192 quote"}]}');
@@ -117,13 +120,28 @@ insert into public.eval_results (organisation_id, run_id, case_id, score, eviden
    '[{"sourceVersionId":"19200000-0000-4000-8000-0000000000b2","quotedText":"ERASE-192 quote"}]'),
   ('11111111-1111-4111-8111-111111111111', '19200000-0000-4000-8000-000000000031', '19200000-0000-4000-8000-000000000022', 1,
    '[{"sourceVersionId":"19200000-0000-4000-8000-0000000000b3","quotedText":"KEEP-192 quote"}]');
+-- Stored eval answers (#1016). 31 was composed from an older version of the document and cites nothing. 32 is
+-- for a case that quotes the document. 33 used only the other document.
+insert into public.eval_runs (id, organisation_id, expert_key, expert_version, corpus_generation, asker) values
+  ('19200000-0000-4000-8000-000000000032', '11111111-1111-4111-8111-111111111111', 'uav-doc-expert', '1.0.0', 'synthetic-192', 'pipeline'),
+  ('19200000-0000-4000-8000-000000000033', '11111111-1111-4111-8111-111111111111', 'uav-doc-expert', '1.0.0', 'synthetic-192', 'pipeline');
+insert into public.eval_results (id, organisation_id, run_id, case_id, score) values
+  ('19200000-0000-4000-8000-000000000331', '11111111-1111-4111-8111-111111111111', '19200000-0000-4000-8000-000000000032', '19200000-0000-4000-8000-000000000022', 1),
+  ('19200000-0000-4000-8000-000000000332', '11111111-1111-4111-8111-111111111111', '19200000-0000-4000-8000-000000000032', '19200000-0000-4000-8000-000000000021', 1),
+  ('19200000-0000-4000-8000-000000000333', '11111111-1111-4111-8111-111111111111', '19200000-0000-4000-8000-000000000033', '19200000-0000-4000-8000-000000000022', 1),
+  ('19200000-0000-4000-8000-000000000334', '11111111-1111-4111-8111-111111111111', '19200000-0000-4000-8000-000000000033', '19200000-0000-4000-8000-000000000023', 1),
+  ('19200000-0000-4000-8000-000000000335', '11111111-1111-4111-8111-111111111111', '19200000-0000-4000-8000-000000000033', '19200000-0000-4000-8000-000000000024', 1);
+insert into public.eval_answers (result_id, organisation_id, answer, data_class, input_version_ids) values
+  ('19200000-0000-4000-8000-000000000331', '11111111-1111-4111-8111-111111111111', '{"summary":"ERASE-192 composed"}', 'public', array['19200000-0000-4000-8000-0000000000b1', '19200000-0000-4000-8000-0000000000b3']::uuid[]),
+  ('19200000-0000-4000-8000-000000000332', '11111111-1111-4111-8111-111111111111', '{"summary":"ERASE-192 case"}', 'public', '{}'),
+  ('19200000-0000-4000-8000-000000000333', '11111111-1111-4111-8111-111111111111', '{"summary":"KEEP-192 eval answer"}', 'public', array['19200000-0000-4000-8000-0000000000b3']::uuid[]);
 insert into public.knowledge_submissions (organisation_id, collection_id, author_user_id, kind, proposed_text, data_class, cited_source_version_ids) values
   ('11111111-1111-4111-8111-111111111111', '51000000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-0000000000a2', 'note', 'KEEP-192 note', 'public', array['19200000-0000-4000-8000-0000000000b2'::uuid]);
 
 -- ---------------------------------------------------------------- 1-10 before, and refused calls
 select is(pg_temp.tables_with('ERASE-192'),
-  'agent_run_evidence agent_runs eval_cases eval_results eval_reviews extraction_artifacts knowledge_chunks knowledge_review_decisions knowledge_sources knowledge_upload_sessions messages source_versions',
-  '1 control: twelve tables hold the text');
+  'agent_run_evidence agent_runs eval_answers eval_cases eval_results eval_reviews extraction_artifacts knowledge_chunks knowledge_review_decisions knowledge_sources knowledge_upload_sessions messages source_versions',
+  '1 control: thirteen tables hold the text');
 select throws_ok($$delete from public.source_versions where id = '19200000-0000-4000-8000-0000000000b2'$$, '23001', null,
   '2 a cited version cannot be deleted directly') where current_setting('server_version_num')::int >= 180000
 union all
@@ -149,7 +167,7 @@ select is((select answer from t_first),
   '11 the answer names the three files to delete, the repeated upload included');
 select is(pg_temp.tables_with('ERASE-192'), '', '12 no table holds the text any more');
 select is(pg_temp.tables_with('KEEP-192'),
-  'agent_run_evidence agent_runs eval_cases eval_results knowledge_chunks knowledge_submissions messages source_versions', '13 the other document and what people wrote stay');
+  'agent_run_evidence agent_runs eval_answers eval_cases eval_results knowledge_chunks knowledge_submissions messages source_versions', '13 the other document and what people wrote stay');
 select is((select string_agg(state || ':' || version_number, ' ' order by version_number) from public.source_versions
             where source_id = '19200000-0000-4000-8000-0000000000a1'), 'deleting:1 deleting:2', '14 both versions stay, as deleting');
 select is((select lifecycle_state || ' ' || (deleted_at is not null)::text || ' ' || coalesce(current_version_id::text, 'none')
@@ -188,6 +206,8 @@ select is((select count(*)::integer from toi_control.erasures), 1, '36 and adds 
 insert into public.eval_results (organisation_id, run_id, case_id, score, evidence) values
   ('11111111-1111-4111-8111-111111111111', '19200000-0000-4000-8000-000000000031', '19200000-0000-4000-8000-000000000023', 1,
    '[{"sourceVersionId":"19200000-0000-4000-8000-0000000000b2","quotedText":"ERASE-192 late quote"}]');
+insert into public.eval_answers (result_id, organisation_id, answer, data_class, input_version_ids) values
+  ('19200000-0000-4000-8000-000000000334', '11111111-1111-4111-8111-111111111111', '{"summary":"ERASE-192 late answer"}', 'public', array['19200000-0000-4000-8000-0000000000b2']::uuid[]);
 -- The Storage service deletes the file and its row. Hosted Supabase refuses a direct delete of the row
 -- unless this setting is on.
 select set_config('storage.allow_delete_query', 'true', true);
@@ -254,6 +274,22 @@ select throws_ok($$update public.form_submissions set values_json = '{"a":1}' wh
 select throws_ok($$update public.form_submissions set values_json = '{}', body_text = 'Erased with its source.', created_by = '00000000-0000-4000-8000-0000000000a1' where id = '19200000-0000-4000-8000-000000000042'$$,
   '23514', null, '65 not even its author, during an erasure');
 select is((select string_agg(kind, ' ' order by kind) from toi_control.erasures where subject_id = '19200000-0000-4000-8000-0000000000a4'), 'document document_files', '66 the records are the same two');
+
+-- ---------------------------------------------------------------- 67-71 the eval answers (#1016)
+select is((select string_agg(result_id::text, ' ') from public.eval_answers where organisation_id = '11111111-1111-4111-8111-111111111111'),
+  '19200000-0000-4000-8000-000000000333', '67 only the answer that used the other document is left');
+create function pg_temp.store(p_result uuid, p_mark text, p_versions jsonb) returns void language sql as $$
+  select public.store_eval_answer(p_result, jsonb_build_object('status', 'answered', 'dataClass', 'public', 'summary', p_mark, 'claims', '[]'::jsonb), p_versions)
+$$;
+select pg_temp.store('19200000-0000-4000-8000-000000000335', 'NOTE-192 late answer', '["19200000-0000-4000-8000-0000000000b6"]');
+select is(pg_temp.tables_with('NOTE-192'), '', '68 an eval run that ends after a note was erased does not store its answer');
+select pg_temp.store('19200000-0000-4000-8000-000000000332', 'ERASE-192 late case', '[]');
+select is(pg_temp.tables_with('ERASE-192'), '', '69 nor the answer of a case that was blanked');
+select pg_temp.store('19200000-0000-4000-8000-000000000335', 'KEEP-192 control', '["19200000-0000-4000-8000-0000000000b3"]');
+select is((select answer ->> 'summary' from public.eval_answers where result_id = '19200000-0000-4000-8000-000000000335'), 'KEEP-192 control',
+  '70 control: an answer from a document that is still there is stored');
+select is((select count(*)::integer from public.eval_results where run_id in ('19200000-0000-4000-8000-000000000032', '19200000-0000-4000-8000-000000000033')), 5,
+  '71 and every result stays');
 
 select * from finish();
 rollback;

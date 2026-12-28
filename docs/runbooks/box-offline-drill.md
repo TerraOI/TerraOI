@@ -8,7 +8,7 @@ Automated proofs that do **not** need the real box live in `src/platform/gateway
 
 | # | Proof | Who / where |
 |---|---|---|
-| 1 | Box detected offline within one `checkIntervalMs` | Agent: scheduled F37 pass; Owner: staging clock |
+| 1 | Box detected offline within one check interval (one minute) | Agent: scheduled F37 pass; Owner: staging clock |
 | 2 | `client_confidential` advances to Claude; zero DeepSeek/OpenRouter calls | Agent tests + Owner staging probe |
 | 3 | `restricted` returns `unavailable` (no cloud fall-through) | Agent tests + Owner staging probe |
 | 4 | Scanned-PDF `extract` stays queued for OCR; never re-routed to a third-party OCR | Owner + T-211 job surface; see OCR half below |
@@ -17,20 +17,20 @@ Automated proofs that do **not** need the real box live in `src/platform/gateway
 ## Preconditions
 
 - Staging Worker is deployable (today blocked while any `policy-violation` issue is open — see current status register).
-- F37 scheduled health is wired (`runScheduledHealthChecks` + `checkIntervalMs` from gateway config).
+- The scheduled check runs on staging. The extraction Worker's cron does it every minute ([`workers/provider-health.ts`](../../workers/provider-health.ts), [#1036](https://github.com/TerraOI/TerraOI/issues/1036)). It needs that Worker's `CONFIG_DB`, the three `TOI_LOCAL_BOX_*` secrets and a `local_box` row in `public.model_providers` ([T-004](../tasks/T-004-infrastructure.md)). Until the owner has set them, there is no row for the box and step 1 fails.
 - DeepSeek/OpenRouter adapters are present and still `maxClearedClass: public` (T-314 PR-1).
 - Local-box health probe shape: [localbox/HEALTH.md](../../localbox/HEALTH.md).
 - Owner can stop the box process **or** point the tunnel at nothing. Do not paste Access tokens or tunnel credentials into chat, PRs or this file (AGENTS.md §4.6).
 
 ## Procedure · `OWNER`
 
-1. **Baseline (box up).** Note the current `checkIntervalMs` from staging gateway config (do not commit the value if it is environment-specific). Confirm one scheduled health observation for `local_box` reads healthy.
+1. **Baseline (box up).** The check interval is one minute, the extraction Worker's cron. Confirm that the newest `public.provider_health` row for `local_box` with `observed_by = 'scheduled'` reads `healthy` and is less than two minutes old.
 2. **Stop the box** (or break the tunnel). Timestamp `T_stop`.
-3. **Wait at most one check interval.** At `T_stop + checkIntervalMs`, confirm F37 has marked `local_box` unhealthy / circuit path skips it — without a user-visible compose timeout waiting on the box.
+3. **Wait for the next check.** The first scheduled row for `local_box` after `T_stop` must read `down`. It is written at the end of the cron run, so allow one minute, plus the time of that run's extraction work. **The chat does not read this row yet:** the app Worker keeps its own memory of failed calls, so a question can still wait for the box until its circuit opens there. Reading the stored state in the chain is a separate step (#1036).
 4. **Compose probe A — `client_confidential`.** Ask a synthetic internal question as a Company1 member cleared for that class. Expect: answer (or progress) from Claude's chain position; audit / observation shows **zero** DeepSeek and OpenRouter attempts. Employee-visible text must not name a provider ([`TierChangeReason`](../../src/contracts/chat.ts)).
 5. **Compose probe B — `restricted`.** Same path with a restricted payload. Expect: `unavailable` / no eligible provider; **zero** cloud provider calls.
 6. **OCR half — scanned PDF.** With the box still down, ensure a `local_box` `extract` job for a scan stays waiting (queued for OCR wording on the knowledge surface once T-211 ships it). Confirm no re-route to a third-party OCR executor. The box client itself has no re-route path ([`localbox/ocr-pull.ts`](../../localbox/ocr-pull.ts)); the cloud must not invent one during this drill.
-7. **Restore.** Bring the box or tunnel back. After cooldown **and** a successful health check, confirm the circuit closes and a `public` compose can use `local_box` again.
+7. **Restore.** Bring the box or tunnel back. Confirm that the next scheduled row reads `healthy`. After the cooldown the app tries the box again, and a successful call closes the circuit there: confirm that a `public` compose can use `local_box`.
 8. **Record.** Append one row to the current `docs/status/YYYY-Www.md` with: stop/restore timestamps, interval used, probe A/B outcomes (pass/fail), OCR wait confirmation, and the CI/unit suite that already covers the agent half (`pnpm exec vitest run src/platform/gateway/box-offline-drill.test.ts`).
 
 ## Agent half (no owner hardware)

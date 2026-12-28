@@ -1,33 +1,41 @@
 import { z } from "zod";
 
 import { MAX_REASON_CHARS } from "@/components/evals/decision-limits";
+import { MAX_QUOTE_CHARS, MAX_QUOTES } from "@/components/evals/evidence-limits";
 import { buildSessionReader, chatPostgrestBase, type ChatEnv } from "@/platform/chat/adapters";
+import type { TenantContext } from "@/contracts/tenant-context";
 import type { ChatSessionRead } from "@/platform/chat/http";
-import { getEvalCaseReview, type EvalCaseReviewDeps } from "@/platform/evals/eval-case-review";
+import { approveEvalCaseWithEvidence, EvidenceQuotes, type EvidenceQuote } from "@/platform/evals/approve-with-evidence";
+import { getEvalCaseReview, type EvalCaseReview, type EvalCaseReviewDeps } from "@/platform/evals/eval-case-review";
 import { reviewEvalCase } from "@/platform/evals/review-eval-case";
 import { issueSessionCsrfToken, verifySessionCsrfToken } from "@/platform/identity/csrf";
 import { readCappedBody } from "@/platform/identity/http-response";
 import { hasUsableSecret } from "@/platform/identity/signed-token";
 import { SAFE_FAILURE_MESSAGE } from "@/platform/tenancy/resolve-tenant-context";
 
-import { approvalBlock, decisionBlock, NOT_AVAILABLE_MESSAGE, UNRECOGNISED_ADVICE } from "./review-view";
+import { approvalBlock, decisionBlock, evidenceBlock, NOT_AVAILABLE_MESSAGE, UNRECOGNISED_ADVICE } from "./review-view";
 
 /**
  * `POST /evals/decide` (T-303). Order: exact Origin, JSON content type, bounded body, strict body
  * shape, verified session, CSRF token for this session, then the case as this member may read it, then
- * `review_eval_case_v1`. The organisation comes from `TenantContext` and the reviewer from the
+ * `review_eval_case_v1`, or `approve_eval_case_with_evidence_v1` for an approval that names its evidence
+ * (ADR-0018). The organisation comes from `TenantContext` and the reviewer from the
  * member's own token: the body schema is strict, so naming either is a 422.
  *
  * The case is read first because the RPC does not refuse a second decision (#674). That check is not
- * atomic: two decisions sent at the same moment can both reach the RPC. Closing it needs SQL.
+ * atomic: two decisions sent at the same moment can both reach the RPC. Closing it needs SQL. An approval
+ * with evidence is closed already: its function checks this under a lock.
  */
 
-/** 4 UTF-8 bytes a character, doubled for JSON escapes, plus room for the token and keys. */
-export const MAX_DECISION_BODY_BYTES = MAX_REASON_CHARS * 4 * 2 + 2048;
+/**
+ * JSON writes a UTF-16 unit in at most 6 bytes (`\u0001`). 200 more a quote hold its ids and keys, and 2,048
+ * the token and the rest. A reason is far shorter than the quotes.
+ */
+export const MAX_DECISION_BODY_BYTES = MAX_QUOTES * (MAX_QUOTE_CHARS * 6 + 200) + 2048;
 
 const target = { csrfToken: z.string().min(1).max(512), caseId: z.uuid() };
 const DecisionBody = z.discriminatedUnion("decision", [
-  z.strictObject({ ...target, decision: z.literal("approve") }),
+  z.strictObject({ ...target, decision: z.literal("approve"), evidence: EvidenceQuotes.optional() }),
   z.strictObject({
     ...target,
     decision: z.literal("reject"),
@@ -38,6 +46,13 @@ const EditBody = z.looseObject({ decision: z.literal("edit") });
 
 const UNAVAILABLE_MESSAGE =
   "The service is temporarily unavailable. If you typed a reason, copy it first. Then reload this page to see whether the decision was saved before you try again.";
+
+const EXPIRED_MESSAGE =
+  "This page has expired. If you typed a reason, copy it first. Then reload the page or sign in again.";
+const EVIDENCE_UNAVAILABLE_MESSAGE =
+  "The service is temporarily unavailable, so the approval could not be confirmed. Your quotes are still here. Open the case in another tab to see whether it was approved before you try again.";
+const EVIDENCE_EXPIRED_MESSAGE =
+  "This page has expired, and nothing was saved. Note the quotes you chose, then reload the page or sign in again and choose them again.";
 
 /** SQL answers a missing permission and a source withdrawn since the read with one code. */
 const REFUSED_MESSAGE =
@@ -70,18 +85,18 @@ export function decisionHttpDeps(env: Partial<ChatEnv>): DecisionHttpDeps {
   };
 }
 
-function json(status: number, body: Record<string, unknown>): Response {
+export function json(status: number, body: object): Response {
   return new Response(JSON.stringify(body), {
     status,
     headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" },
   });
 }
 
-function fail(status: number, error: string, message: string): Response {
+export function fail(status: number, error: string, message: string): Response {
   return json(status, { ok: false, error, message });
 }
 
-function sameOrigin(request: Request): boolean {
+export function sameOrigin(request: Request): boolean {
   try {
     return request.headers.get("origin") === new URL(request.url).origin;
   } catch {
@@ -116,6 +131,9 @@ export async function handleDecisionPost(request: Request, deps: DecisionHttpDep
   const body = DecisionBody.safeParse(posted);
   if (!body.success) return fail(422, "invalid", "The decision is not valid. Nothing was saved.");
   const { caseId, decision, csrfToken } = body.data;
+  const evidence = body.data.decision === "approve" ? body.data.evidence : undefined;
+  const unavailable = () =>
+    fail(503, "unavailable", evidence === undefined ? UNAVAILABLE_MESSAGE : EVIDENCE_UNAVAILABLE_MESSAGE);
 
   const session = await deps.session(request);
   if (!session.ok) {
@@ -124,11 +142,11 @@ export async function handleDecisionPost(request: Request, deps: DecisionHttpDep
   }
   const { context, accessToken } = session;
   const secret = deps.signingSecret;
-  if (accessToken === null || !hasUsableSecret(secret)) return fail(503, "unavailable", UNAVAILABLE_MESSAGE);
+  if (accessToken === null || !hasUsableSecret(secret)) return unavailable();
 
   const cookieHeader = request.headers.get("cookie");
   const csrf = await verifySessionCsrfToken({ token: csrfToken, host: context.host, secret, now: deps.now(), cookieHeader });
-  if (!csrf.ok) return fail(403, "csrf_invalid", "This page has expired. If you typed a reason, copy it first. Then reload the page or sign in again.");
+  if (!csrf.ok) return fail(403, "csrf_invalid", evidence === undefined ? EXPIRED_MESSAGE : EVIDENCE_EXPIRED_MESSAGE);
 
   const read = await getEvalCaseReview(context, accessToken, caseId, deps.rpc);
   if (!read.ok) {
@@ -137,14 +155,20 @@ export async function handleDecisionPost(request: Request, deps: DecisionHttpDep
     }
     return read.reason === "tenancy"
       ? fail(403, "not_permitted", read.employeeMessage)
-      : fail(503, "unavailable", UNAVAILABLE_MESSAGE);
+      : unavailable();
   }
   if (read.case === null) return fail(404, "not_available", `${NOT_AVAILABLE_MESSAGE} Nothing was saved.`);
 
   const blocked = decisionBlock(read.case, context.userId);
   if (blocked !== null) return fail(blocked.code === "own_draft" ? 403 : 409, blocked.code, blocked.message);
-  const unapprovable = decision === "approve" ? approvalBlock(read.case) : null;
+  const unapprovable =
+    evidence !== undefined
+      ? evidenceBlock(read.case, context.userId)
+      : decision === "approve"
+        ? approvalBlock(read.case)
+        : null;
   if (unapprovable !== null) return fail(422, unapprovable.code, `${unapprovable.message} Nothing was saved.`);
+  if (evidence !== undefined) return approveWithEvidence(context, accessToken, read.case, evidence, deps.rpc);
 
   const outcome = await reviewEvalCase(
     context,
@@ -158,5 +182,22 @@ export async function handleDecisionPost(request: Request, deps: DecisionHttpDep
   }
   return outcome.reason === "tenancy"
     ? fail(403, "not_permitted", REFUSED_MESSAGE)
-    : fail(503, "unavailable", UNAVAILABLE_MESSAGE);
+    : unavailable();
+}
+
+async function approveWithEvidence(
+  context: TenantContext,
+  accessToken: string,
+  evalCase: EvalCaseReview,
+  evidence: ReadonlyArray<EvidenceQuote>,
+  rpc: EvalCaseReviewDeps,
+): Promise<Response> {
+  const outcome = await approveEvalCaseWithEvidence(context, accessToken, { evalCase, evidence }, rpc);
+  if (outcome.ok) return json(200, { ok: true });
+  const { reason, employeeMessage } = outcome;
+  // The approval may have reached the database, so this is the one failure that cannot say "nothing was saved".
+  if (reason === "backend_failure") return fail(503, "unavailable", EVIDENCE_UNAVAILABLE_MESSAGE);
+  const place = "quoteIndex" in outcome && outcome.quoteIndex !== null ? `Quote ${outcome.quoteIndex + 1}: ` : "";
+  const refused = reason === "tenancy" || reason === "not_permitted";
+  return fail(refused ? 403 : 422, refused ? "not_permitted" : reason, `${place}${employeeMessage} Nothing was saved.`);
 }

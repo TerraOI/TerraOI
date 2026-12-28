@@ -5,7 +5,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { contextFor } from "@/platform/chat/chat-fixtures";
 import { verifySessionCsrfToken } from "@/platform/identity/csrf";
 
-import { AUTHOR, CASE_ID, EARLIER_APPROVAL, EVIDENCE, ORG, REVIEWER, VERSION_ID, detailRow, listRow } from "./review-fixtures";
+import { AUTHOR, CASE_ID, EARLIER_APPROVAL, EVIDENCE, NO_CITATION, ORG, REVIEWER, VERSION_ID, detailRow, listRow } from "./review-fixtures";
 
 const SECRET = "synthetic-signing-secret-0123456789abcdef";
 const readChatPageState = vi.fn();
@@ -60,8 +60,8 @@ describe("/evals", () => {
     expect(url).toBe("https://project.supabase.test/rest/v1/rpc/list_eval_cases_v1");
     expect(JSON.parse(String(init.body))).toEqual({ p_status: null, p_organisation_id: ORG });
     const links = screen.getAllByRole("link");
-    expect(links.map((link) => link.getAttribute("href"))).toEqual([`/evals/${CASE_ID}`, `/evals/${pilot}`]);
-    const row = links[1]?.closest("li");
+    expect(links.map((link) => link.getAttribute("href"))).toEqual(["/evals/marking", `/evals/${CASE_ID}`, `/evals/${pilot}`]);
+    const row = links[2]?.closest("li");
     expect(row?.textContent).toContain("Pilot <b>question</b>");
     expect(row?.textContent).toContain("Pilot feedback");
     expect(row?.textContent).toContain("Client confidential");
@@ -119,7 +119,7 @@ describe("/evals", () => {
 
 describe("/evals/[caseId]", () => {
   it("shows the case and posts an approval with a valid CSRF token and no reviewer", async () => {
-    fetchMock.mockResolvedValueOnce(reply([detailRow()])).mockResolvedValueOnce(reply({ ok: true }));
+    fetchMock.mockResolvedValueOnce(reply([detailRow(NO_CITATION)])).mockResolvedValueOnce(reply({ ok: true }));
     render(await casePage());
     const text = document.body.textContent ?? "";
     for (const shown of ["how many passes", "Two passes.", VERSION_ID, "SYNTH-UAV-0002 page:1", "answerable", "answered"]) {
@@ -201,14 +201,35 @@ describe("/evals/[caseId]", () => {
     expect(document.body.textContent).not.toContain(`${second}, ${first}`);
   });
 
-  it("explains before the reviewer tries that a case without evidence cannot be approved yet (#674)", async () => {
+  it("sends the reviewer of a case that needs evidence to the page where it is chosen (#674)", async () => {
     fetchMock.mockResolvedValue(reply([detailRow({ payload: { ...detailRow().payload, expectedEvidence: [] } })]));
     render(await casePage());
     expect(screen.queryByRole("button", { name: "Approve" })).toBeNull();
     expect(screen.getByRole("button", { name: "Reject" })).toBeTruthy();
-    const notice = screen.getByText(/cannot be approved yet/).textContent;
-    expect(notice).toMatch(/evidence cannot be attached here yet/i);
-    expect(notice).not.toMatch(/reject/i);
+    const notice = screen.getByText(/approved together with/).textContent;
+    expect(notice).not.toMatch(/reject|yet/i);
+    expect(screen.getByRole("link", { name: "Choose evidence" }).getAttribute("href")).toBe(`/evals/${CASE_ID}/evidence`);
+  });
+
+  it.each<[string, Record<string, unknown>]>([
+    ["the reviewer's own draft", { created_by: REVIEWER }],
+    ["a decided case", { ...EARLIER_APPROVAL }],
+    ["a revoked source", { source_state: "revoked" }],
+    ["a pilot case", { origin: "pilot", payload: { rating: "incorrect" } }],
+    ["a case to refuse", { payload: { ...NO_CITATION.payload, expectedAnswerStatus: "refused", expectedRefusalKey: "no_evidence" } }],
+  ])("offers no evidence page for %s", async (_what, overrides) => {
+    fetchMock.mockResolvedValue(reply([detailRow(overrides)]));
+    render(await casePage());
+    expect(screen.queryByRole("link", { name: "Choose evidence" })).toBeNull();
+  });
+
+  it("offers evidence beside the plain approval when a case needs none, and not after the decision", async () => {
+    fetchMock.mockResolvedValueOnce(reply([detailRow(NO_CITATION)])).mockResolvedValueOnce(reply({ ok: true }));
+    render(await casePage());
+    expect(screen.getByRole("link", { name: "Choose evidence" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+    await waitFor(() => expect(screen.getByRole("status").textContent).toBe("Approved."));
+    expect(screen.queryByRole("link", { name: "Choose evidence" })).toBeNull();
   });
 
   it("says that a rejection is final and that a corrected case is a new one", async () => {
@@ -250,8 +271,8 @@ describe("/evals/[caseId]", () => {
 
   it.each([
     ["revoked", /was revoked, so it cannot be approved/, /because the source of the case has changed since/],
-    ["superseded", /was replaced by a newer version, so it cannot be approved/, /because the source of the case has changed since/],
-    ["evidence_outdated", /evidence attached to this case does not hold now, so it cannot be approved here yet\..*Leave this case for now/, /because the evidence attached to the case does not hold now/],
+    ["superseded", /was replaced by a newer version, so it cannot be approved as it is/, /because the source of the case has changed since/],
+    ["evidence_outdated", /evidence attached to this case does not hold now, so it cannot be approved as it is\./, /because the evidence attached to the case does not hold now/],
   ])("shows an approved case whose source state is %s as returned, with the approval as history", async (source_state, why, lapsed) => {
     fetchMock.mockResolvedValue(reply([detailRow({ ...EARLIER_APPROVAL, source_state })]));
     render(await casePage());
@@ -262,6 +283,7 @@ describe("/evals/[caseId]", () => {
     expect(document.body.textContent).not.toContain("already has a decision");
     expect(screen.queryByRole("button", { name: "Approve" })).toBeNull();
     expect(screen.getByRole("button", { name: "Reject" })).toBeTruthy();
+    expect(screen.queryByRole("link", { name: "Choose evidence" }) !== null).toBe(source_state !== "revoked");
   });
 
   it("shows the latest review and offers no second decision", async () => {

@@ -164,6 +164,29 @@ describe("circuit state (plan §12.4 (b))", () => {
  * Issue #606: the book is keyed by provider and shared by every tenant in the isolate, so a failure
  * one payload caused must not count toward taking that provider away from everyone else.
  */
+describe("what a call did to the circuit is reported once per outage (#1036)", () => {
+  const fail = (book: CircuitBook, atMs: number) => book.recordFailure("local_box", atMs, "timeout");
+
+  it("many failures and failed trials after a cooldown are one opening, and the next success one closing", () => {
+    const book = new CircuitBook({ openAfterFailures: 2, cooldownMs: 1_000 });
+    expect([fail(book, 0), fail(book, 1), fail(book, 2)]).toEqual([undefined, "opened", undefined]);
+    // Half-open: the trial call fails, and the circuit opens again within the same outage.
+    expect(book.availability("local_box", 5_000)).toBe("available");
+    expect(fail(book, 5_000)).toBeUndefined();
+    expect(book.availability("local_box", 5_001)).toBe("circuit_open");
+
+    expect(book.availability("local_box", 9_000)).toBe("available");
+    expect([book.recordSuccess("local_box", 9_000), book.recordSuccess("local_box", 9_001)]).toEqual(["closed", undefined]);
+    expect([fail(book, 9_002), fail(book, 9_003)]).toEqual([undefined, "opened"]);
+  });
+
+  it("a success with no outage before it, and a failure that is not the provider's, change nothing", () => {
+    const book = new CircuitBook({ openAfterFailures: 1 });
+    expect(book.recordSuccess("claude", 0)).toBeUndefined();
+    expect(book.recordFailure("claude", 1, "invalid_output")).toBeUndefined();
+  });
+});
+
 describe("only provider faults move the circuit (issue #606)", () => {
   const POLICY = { openAfterFailures: 3, cooldownMs: 10_000 };
 

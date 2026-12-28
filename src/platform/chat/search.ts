@@ -17,12 +17,6 @@ import type { CorpusSearch, RetrievalDiagnostics, RetrievalOutcome } from "./dep
  * - **Lexical only** (D-10): no query vector is sent.
  */
 
-/**
- * D-6 (#297 ruling, 2026-12-22): no source authority is stored yet, so no chunk may claim one. The
- * composer sees this label; it must never present a vendor manual or a note as company policy.
- */
-export const CORPUS_AUTHORITY = "unclassified";
-
 export type ChatCorpusSearchConfig = Pick<ExactLookupDeps, "postgrestBaseUrl" | "publishableKey" | "fetchImpl">;
 
 type SearchInput = Parameters<CorpusSearch["search"]>[0];
@@ -108,6 +102,6 @@ function packOf(chunk: RetrievedChunk): EvidencePackEntry {
     sourceVersionId: chunk.sourceVersionId,
     text: chunk.bodyText,
     dataClass: chunk.dataClass,
-    authority: CORPUS_AUTHORITY,
+    authority: chunk.authority,
   };
 }

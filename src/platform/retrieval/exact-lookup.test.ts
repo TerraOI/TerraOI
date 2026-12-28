@@ -69,6 +69,7 @@ function row(overrides: Record<string, unknown> = {}): Record<string, unknown> {
     o_content_hash: null,
     o_published_at: null,
     o_service_key: "uav",
+    o_authority: "regulation",
     o_match_kind: "provision",
     o_rank: 1,
     ...overrides,
