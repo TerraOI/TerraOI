@@ -67,6 +67,7 @@ const chunkRow = (chunkId: unknown) => ({
   o_chunk_index: 0,
   o_locator: {},
   o_body_text: chunkId === OTHER_CHUNK ? OTHER_PASSAGE : PASSAGE,
+  o_next_index: null,
   o_data_class: "public",
 });
 const quote = (overrides: Record<string, unknown> = {}) =>

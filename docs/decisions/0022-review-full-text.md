@@ -26,10 +26,12 @@ ADR-0019 decision 6 shows a reviewer at most the first 4,000 characters of a wai
 
 8. **The review card says it too, by the same rule** (amendment for [#971](https://github.com/TerraOI/TerraOI/issues/971), 2026-12-26, `20261226040000_review_missing_text.sql`; owner decision, 2026-12-25). The rule of decision 7 moves into two helper functions, `review_text_source` and `review_text_cuts`, that this read and the review queue both call. No request role can call them, because they check no permission. This read's answers do not change.
 
+9. **The read marks text from hidden spreadsheet cells** (amendment for [#463](https://github.com/TerraOI/TerraOI/issues/463), 2026-12-27, `20261227010000_review_hidden_cells.sql`; owner decision, 2026-12-24). `read_knowledge_review_text_v2` returns v1's rows with `includes_hidden`, true when the unit's locator carries `hidden`. The page shows "Includes hidden cells" beside that unit. Who may read, the text and the paging do not change. v1 stays, because v2 calls it and the deployed page refuses a column it does not know.
+
 ## Consequences
 
 - A reviewer can walk the whole extracted text before deciding.
-- Opening the uploaded file remains undecided (#848).
+- The uploaded file has its own read, decided on 2026-12-24: [ADR-0028](0028-reviewer-opens-the-uploaded-file.md).
 
 ## Alternatives considered
 

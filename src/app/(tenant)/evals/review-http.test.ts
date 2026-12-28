@@ -53,6 +53,7 @@ const passageRow = (overrides: Record<string, unknown> = {}) => ({
   o_version_number: 2,
   o_chunk_id: CHUNK,
   o_chunk_index: 4,
+  o_next_index: null,
   o_locator: { page: 1 },
   o_body_text: PASSAGE,
   o_data_class: "client_confidential",

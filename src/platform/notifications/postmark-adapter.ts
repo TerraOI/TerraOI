@@ -1,4 +1,4 @@
-import type { EmailRejectionReason, EmailRequest, EmailTransport, TransportOutcome } from "./email";
+import type { EmailRequest, EmailTransport, TransportOutcome } from "./email";
 
 /**
  * The one provider adapter (T-105). **Postmark**, Email API:
@@ -170,13 +170,3 @@ export function createPostmarkTransport(options: PostmarkTransportOptions): Emai
     },
   };
 }
-
-/** The reason codes this adapter can produce, so a reviewer can see the mapping is closed. */
-export const POSTMARK_REASONS: readonly EmailRejectionReason[] = [
-  "not_configured",
-  "rate_limited",
-  "too_large",
-  "invalid_recipient",
-  "invalid_message",
-  "provider",
-];

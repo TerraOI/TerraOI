@@ -74,7 +74,6 @@ const kitConfig = KitConfig.parse(brandConfigJson);
 const kitTokens = KitTokens.parse(tokensJson);
 
 export const BRAND_KIT_VERSION = kitConfig.version;
-export const BRAND_TOKEN_VERSION = kitTokens.version;
 
 /** The kit's `semantic.surface`, which is what an accent color has to be legible against. */
 export const BRAND_SURFACE_COLOR = kitTokens.semantic.surface;
