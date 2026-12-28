@@ -92,6 +92,36 @@ describe("createReviewRpcClient", () => {
     expect(body2.p_reason).toBeUndefined();
   });
 
+  it("setSourceAuthority sends the version and the value, and checks both and the answer (#708)", async () => {
+    const run = (status: number, body: unknown, over: Record<string, unknown> = {}) => {
+      const t = recordingFetch(status, body);
+      const client = createReviewRpcClient({
+        postgrestBaseUrl: "https://postgrest.test",
+        publishableKey: PUBLISHABLE_KEY,
+        fetchImpl: t.fetchImpl,
+      });
+      const input = { context: context(ORG_A), accessToken: TOKEN, sourceVersionId: VERSION, authority: "vendor_manual" as const };
+      return client.setSourceAuthority({ ...input, ...over }).then((outcome) => ({ outcome, calls: t.calls }));
+    };
+    const set = await run(200, true);
+    expect(set.outcome).toEqual({ ok: true, changed: true });
+    expect(set.calls[0]?.url).toContain("/rpc/set_source_authority_v1");
+    expect(JSON.parse(String(set.calls[0]?.init?.body))).toEqual({
+      p_organisation_id: ORG_A,
+      p_source_version_id: VERSION,
+      p_authority: "vendor_manual",
+    });
+    expect((await run(200, false)).outcome).toEqual({ ok: true, changed: false });
+    expect((await run(200, null)).outcome).toMatchObject({ ok: false, kind: "backend_failure" });
+    expect((await run(403, { code: "42501", details: "needs_other_reviewer" })).outcome).toMatchObject({ ok: false, kind: "tenancy" });
+    expect((await run(400, { code: "22023", details: "not_for_this_kind" })).outcome).toMatchObject({ ok: false, kind: "rejected" });
+    for (const over of [{ sourceVersionId: "x" }, { authority: "sop" }]) {
+      const bad = await run(200, true, over);
+      expect(bad.outcome).toMatchObject({ ok: false, kind: "validation" });
+      expect(bad.calls).toHaveLength(0);
+    }
+  });
+
   it("publishKnowledgeVersion and revokeSource validate ids and map tenancy refusals", async () => {
     const ok = recordingFetch(200, VERSION);
     const client = createReviewRpcClient({

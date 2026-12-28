@@ -298,6 +298,9 @@ select is_empty($$
            -- text includes hidden cells. Their helper is granted to nobody. 190.
            ('public.list_knowledge_review_queue_v4(uuid)'::regprocedure),
            ('public.read_knowledge_review_text_v2(uuid, uuid, integer)'::regprocedure),
+           -- #708 (`20261228020000_review_authority.sql`): v4 plus the authority and the values the caller may
+           -- set. Its helper is granted to nobody. 198.
+           ('public.list_knowledge_review_queue_v5(uuid)'::regprocedure),
            -- #848 (`20261223180000_knowledge_review_text.sql`, ADR-0022): the full extracted text of a waiting
            -- version for its reviewer. SECURITY DEFINER, `p_organisation_id` first; 124.
            ('public.read_knowledge_review_text_v1(uuid, uuid, integer)'::regprocedure),

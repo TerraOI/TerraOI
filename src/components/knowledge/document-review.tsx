@@ -5,9 +5,10 @@ import { useId, useRef, useState } from "react";
 
 import { LiveStatus } from "@/components/a11y/live-status";
 import type { ReviewQueueItem } from "@/platform/knowledge/document-lists";
+import type { SourceAuthority } from "@/platform/retrieval/source-authority";
 
 import formStyles from "../forms/forms.module.css";
-import { DATA_CLASS_LABEL } from "./document-labels";
+import { DATA_CLASS_LABEL, SOURCE_AUTHORITY_LABEL } from "./document-labels";
 import styles from "./document-pages.module.css";
 import { DocumentReviewText } from "./document-review-text";
 
@@ -38,7 +39,7 @@ const OUTAGE = "This could not be confirmed because the service is unavailable. 
 const HANDLED = ["rejected", "constraint", "tenancy", "forbidden"];
 
 /** `null` when it was applied, else the failure's code. */
-async function post(step: "decision" | "publish", body: Record<string, string>): Promise<string | null> {
+async function post(step: "authority" | "decision" | "publish", body: Record<string, string>): Promise<string | null> {
   try {
     const response = await fetch(`/api/knowledge/review/${step}`, {
       method: "POST",
@@ -129,6 +130,9 @@ function ReviewCard({
   const name = nameOf(item);
   const field = useRef<HTMLTextAreaElement>(null);
   const [reason, setReason] = useState("");
+  // The value this card stored, and the one chosen since. Without either, the queue's value stands.
+  const [storedHere, setStoredHere] = useState<SourceAuthority | null>(null);
+  const [chosen, setChosen] = useState<SourceAuthority | null>(null);
   const [approvedHere, setApprovedHere] = useState(false);
   const [pending, setPending] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
@@ -138,6 +142,10 @@ function ReviewCard({
   const approved = item.approved || approvedHere;
   const hasText = item.passageCount > 0;
   const hasFile = item.kind === "upload";
+  const stored = storedHere ?? item.authority;
+  const authority = chosen ?? stored;
+  // Only the uploader of a file is offered less than a company procedure.
+  const needsOther = (hasFile || item.kind === "connector") && !item.authorityChoices.includes("company_procedure");
 
   async function run(action: Action): Promise<void> {
     if (busy.current) return;
@@ -154,7 +162,13 @@ function ReviewCard({
     let code: string | null = null;
     let isApproved = approved;
     if (action === "reject") code = await post("decision", { ...target, decision: "reject", reason: reason.trim() });
-    if (action === "approve") {
+    // Before the approval: what this reviewer publishes is what they said it is. An untouched value is not sent, so
+    // it cannot undo another reviewer's.
+    if (action !== "reject" && authority !== stored) {
+      code = await post("authority", { ...target, authority });
+      if (code === null) setStoredHere(authority);
+    }
+    if (action === "approve" && code === null) {
       code = await post("decision", { ...target, decision: "approve" });
       isApproved = code === null;
       if (isApproved) setApprovedHere(true);
@@ -204,6 +218,12 @@ function ReviewCard({
         <dd>{item.projectName === null ? "Everyone in this workspace" : `Members of ${item.projectName}`}</dd>
         <dt>Added</dt>
         <dd>{DATE.format(new Date(item.createdAt))}</dd>
+        {item.mayDecide ? null : (
+          <>
+            <dt>Kind of source</dt>
+            <dd>{SOURCE_AUTHORITY_LABEL[authority]}</dd>
+          </>
+        )}
       </dl>
       {item.earlierCopy === null ? null : (
         <p className={styles.message}>
@@ -257,6 +277,34 @@ function ReviewCard({
         >
           Open the file
         </button>
+      ) : null}
+
+      {item.mayDecide ? (
+        <div className={`${formStyles.field} ${styles.reason}`}>
+          <label className={formStyles.label} htmlFor={`${id}-authority`}>
+            Kind of source
+          </label>
+          <select
+            id={`${id}-authority`}
+            className={formStyles.input}
+            value={authority}
+            disabled={pending}
+            aria-describedby={`${id}-authority-hint`}
+            onChange={(event) => setChosen(event.target.value as SourceAuthority)}
+          >
+            {(item.authorityChoices.includes(authority) ? item.authorityChoices : [authority, ...item.authorityChoices]).map((value) => (
+              <option key={value} value={value}>
+                {SOURCE_AUTHORITY_LABEL[value]}
+              </option>
+            ))}
+          </select>
+          <p id={`${id}-authority-hint`} className={formStyles.helpText}>
+            Saved when you publish. It does not change who can read the document.
+            {needsOther
+              ? " You added this document, so only another reviewer can call it a company procedure, a client specification or a regulation."
+              : null}
+          </p>
+        </div>
       ) : null}
 
       {approved ? (

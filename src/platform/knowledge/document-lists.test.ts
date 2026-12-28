@@ -64,6 +64,8 @@ const waiting = {
   text_missing: null,
   content_may_be_missing: false,
   includes_hidden: false,
+  authority: "unclassified",
+  authority_choices: ["unclassified", "vendor_manual"],
 };
 
 describe("listUploadCollections", () => {
@@ -115,11 +117,13 @@ describe("listReviewQueue", () => {
           textMissing: null,
           contentMayBeMissing: false,
           includesHidden: false,
+          authority: "unclassified",
+          authorityChoices: ["unclassified", "vendor_manual"],
         },
       ],
     });
     expect(calls[0]).toMatchObject({
-      url: "https://postgrest.test/rpc/list_knowledge_review_queue_v4",
+      url: "https://postgrest.test/rpc/list_knowledge_review_queue_v5",
       body: { p_organisation_id: ORG },
     });
   });
@@ -169,6 +173,15 @@ describe("listReviewQueue", () => {
     });
     const unanswered = [{ ...waiting, includes_hidden: undefined }];
     expect(await listReviewQueue(caller, backend(200, unanswered).deps)).toEqual({ ok: false, reason: "unavailable" });
+  });
+
+  it.each([
+    ["an unknown authority", { authority: "sop" }],
+    ["no authority", { authority: undefined }],
+    ["an unknown choice", { authority_choices: ["unclassified", "sop"] }],
+    ["no answer on the choices", { authority_choices: undefined }],
+  ])("fails closed on %s (#708)", async (_what, over) => {
+    expect(await listReviewQueue(caller, backend(200, [{ ...waiting, ...over }]).deps)).toEqual({ ok: false, reason: "unavailable" });
   });
 
   it("reads an empty queue as empty", async () => {
