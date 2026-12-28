@@ -19,17 +19,22 @@ import proxy from "@/proxy";
 
 import nextConfig from "../next.config";
 
-// The headers of #539 over a real socket. Each request does what `next start` does with it: the
-// matching `headers()` rules are set on the response first (Next's own matcher), then the real route
-// handler answers through Next's own `sendResponse`. That function drops a handler's header when the
+// The headers of #539 and #900 over a real socket. Each request does what a server does with it: the
+// matching `headers()` rules (Next's own matcher) and the real proxy's headers are set on the response
+// first, then the real route handler answers through Next's own `sendResponse`. That function drops a handler's header when the
 // config already set one of the same name, so this shows which of two policies a browser receives.
+//
+// When the config and the proxy set the same header, Next sends the proxy's and OpenNext the config's
+// (its `routingHandler.js`). So `wire` asks once in each order, and both must give the same headers.
 //
 // Not shown here: Next's page renderer (the page is a stand-in behind the real proxy), and what
 // OpenNext and Cloudflare do on staging. No build, no fixed port, no external network.
 
 const HEADERS = {
   "x-frame-options": "DENY",
-  "content-security-policy": "frame-ancestors 'none'",
+  "content-security-policy":
+    "default-src 'self'; script-src 'nonce-*' 'strict-dynamic'; style-src 'self' 'unsafe-inline'; connect-src 'self'; " +
+    "frame-src https://challenges.cloudflare.com; object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
   "x-content-type-options": "nosniff",
   "referrer-policy": "strict-origin-when-cross-origin",
   "strict-transport-security": "max-age=31536000",
@@ -40,8 +45,7 @@ const SVG = new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg"/>'
 async function handle(request) {
   const { pathname } = new URL(request.url);
   if (pathname === "/login") {
-    const passed = proxy(new NextRequest(request));
-    return new Response("<!doctype html><title>page</title>", { headers: [...passed.headers, ["content-type", "text/html"]] });
+    return new Response("<!doctype html><title>page</title>", { headers: { "content-type": "text/html" } });
   }
   if (pathname === "/api/health") return health();
   if (pathname === "/api/knowledge/uploads") return createUpload(request);
@@ -66,7 +70,12 @@ beforeAll(async () => {
     void (async () => {
       const url = `https://company1.terraoi.app${req.url}`;
       const configured = await unstable_getResponseFromNextConfig({ url, nextConfig });
-      for (const [name, value] of configured.headers) res.setHeader(name, value);
+      const proxied = proxy(new NextRequest(url, { method: req.method }));
+      const layers = [configured.headers, proxied.headers];
+      if (req.headers["x-test-server"] === "opennext") layers.reverse();
+      for (const [name, value] of layers.flatMap((headers) => [...headers])) {
+        if (!name.startsWith("x-middleware-")) res.setHeader(name, value);
+      }
       const response = await handle(new Request(url, { method: req.method }));
       await sendResponse(new NodeNextRequest(req), new NodeNextResponse(res), response);
     })().catch((error) => res.destroy(error));
@@ -78,14 +87,21 @@ beforeAll(async () => {
 
 afterAll(() => new Promise((resolve) => server.close(resolve)));
 
-/** `headersDistinct` keeps every value that was sent, so a second, different one cannot hide. */
 async function wire(url, method = "GET") {
-  const client = httpRequest({ host: "127.0.0.1", port, path: url, method, agent: false });
+  const [next, openNext] = [await ask(url, method, "next"), await ask(url, method, "opennext")];
+  expect(openNext, "OpenNext's order gives the same answer").toEqual(next);
+  return next;
+}
+
+/** `headersDistinct` keeps every value that was sent, so a second, different one cannot hide. */
+async function ask(url, method, server) {
+  const client = httpRequest({ host: "127.0.0.1", port, path: url, method, agent: false, headers: { "x-test-server": server } });
   client.end();
   const [response] = await once(client, "response");
   response.resume();
   await once(response, "end");
-  const headers = Object.fromEntries(Object.keys(HEADERS).map((name) => [name, response.headersDistinct[name]]));
+  const headers = Object.fromEntries(Object.keys(HEADERS).map((name) => [name,
+    response.headersDistinct[name]?.map((value) => value.replace(/'nonce-[A-Za-z0-9+/]{22}=='/, "'nonce-*'"))]));
   return { status: response.statusCode, location: response.headers.location, headers };
 }
 
