@@ -4,7 +4,14 @@ import { createTenantContext } from "@/contracts/tenant-context";
 
 import { SAFE_TENANT_RPC_MESSAGE, type FetchImpl } from "@/platform/tenancy/tenant-rpc";
 
-import { DECISION_NOT_ACCEPTED_MESSAGE, reviewEvalCase, SOURCE_NOT_CURRENT_MESSAGE, STALE_CASE_MESSAGE } from "./review-eval-case";
+import {
+  DECISION_NOT_ACCEPTED_MESSAGE,
+  EDIT_NOT_ACCEPTED_MESSAGE,
+  EDIT_SOURCE_REVOKED_MESSAGE,
+  reviewEvalCase,
+  SOURCE_NOT_CURRENT_MESSAGE,
+  STALE_CASE_MESSAGE,
+} from "./review-eval-case";
 
 const ORG = "11111111-1111-4111-8111-111111111111";
 const OTHER_ORG = "22222222-2222-4222-8222-222222222222";
@@ -138,8 +145,10 @@ describe("reviewEvalCase", () => {
     expect(JSON.stringify(outcome)).not.toContain("not permitted");
   });
 
-  it.each<["approve" | "reject", string, string, string]>([
+  it.each<["approve" | "edit" | "reject", string, string, string]>([
     ["approve", "23514", "source_not_current", SOURCE_NOT_CURRENT_MESSAGE],
+    ["edit", "23514", "source_not_current", EDIT_SOURCE_REVOKED_MESSAGE],
+    ["edit", "22023", "not_accepted", EDIT_NOT_ACCEPTED_MESSAGE],
     ["reject", "23514", "backend_failure", SAFE_TENANT_RPC_MESSAGE.backend_failure],
     ["approve", "23503", "backend_failure", SAFE_TENANT_RPC_MESSAGE.backend_failure],
   ])("maps a refused %s with SQLSTATE %s to %s", async (decision, code, reason, employeeMessage) => {
@@ -165,7 +174,7 @@ describe("reviewEvalCase", () => {
     ["stale_case", "stale_case", STALE_CASE_MESSAGE],
     [null, "not_accepted", DECISION_NOT_ACCEPTED_MESSAGE],
   ])("tells a 22023 with the detail %s apart: %s", async (details, reason, employeeMessage) => {
-    for (const decision of ["approve", "edit", "reject"] as const) {
+    for (const decision of ["approve", "reject"] as const) {
       const { fetchImpl } = transport(
         () => new Response(JSON.stringify({ code: "22023", message: "relation eval_cases", details }), { status: 400 }),
       );

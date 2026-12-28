@@ -18,7 +18,7 @@ export type CaseReviewDetail = { label: string; values: ReadonlyArray<string> };
 
 /** One drafted case as the reviewer sees it. No organisation id or reviewer identity. */
 export type CaseReviewCase = {
-  /** Opaque handle echoed back to `onDecide`; never rendered, except inside `evidenceHref`. */
+  /** Opaque handle echoed back to `onDecide`; never rendered, except inside the two links below. */
   id: string;
   /** The version of the case shown here. A decision sends it back, so one on an older version is refused. */
   revision: number;
@@ -46,6 +46,8 @@ export type CaseReviewCase = {
   approvalBlocked?: string;
   /** The page where evidence for this case is chosen and the case approved with it. */
   evidenceHref?: string;
+  /** The page where the case is corrected. An approved case has it too. */
+  editHref?: string;
 };
 
 /** Reviewer and time are recorded server-side from the session; the UI never sends them. */
@@ -261,10 +263,8 @@ function CaseCard({
             disabled={locked}
           />
           <p id={hintId} className={styles.hint}>
-            Required to reject; not needed to approve. A rejection is final. Editing is not available yet
-            {item.origin === "pilot"
-              ? ", and a pilot case cannot be drafted from the same answer twice, so a corrected version has to be written as a separate case."
-              : ", so a corrected case has to be drafted as a new one."}
+            Required to reject; not needed to approve. A rejection is final.
+            {item.editHref === undefined ? null : " To correct the case, edit it instead."}
           </p>
         </div>
       )}
@@ -288,28 +288,33 @@ function CaseCard({
         ) : null}
       </LiveStatus>
 
-      {item.decisionBlocked === undefined ? (
-        <div className={styles.actions}>
-          {item.evidenceHref === undefined || locked ? null : (
-            <Link className={formStyles.secondaryButton} href={item.evidenceHref}>
-              Choose evidence
-            </Link>
-          )}
-          {item.approvalBlocked === undefined ? (
-            <button
-              className={styles.primaryButton}
-              type="button"
-              disabled={locked}
-              onClick={() => void decide({ caseId: item.id, revision: item.revision, decision: "approve" })}
-            >
-              Approve
-            </button>
-          ) : null}
+      <div className={styles.actions}>
+        {item.editHref === undefined || locked ? null : (
+          <Link className={formStyles.secondaryButton} href={item.editHref}>
+            Edit the case
+          </Link>
+        )}
+        {item.evidenceHref === undefined || locked ? null : (
+          <Link className={formStyles.secondaryButton} href={item.evidenceHref}>
+            Choose evidence
+          </Link>
+        )}
+        {item.decisionBlocked !== undefined || item.approvalBlocked !== undefined ? null : (
+          <button
+            className={styles.primaryButton}
+            type="button"
+            disabled={locked}
+            onClick={() => void decide({ caseId: item.id, revision: item.revision, decision: "approve" })}
+          >
+            Approve
+          </button>
+        )}
+        {item.decisionBlocked !== undefined ? null : (
           <button className={styles.primaryButton} type="button" disabled={locked} onClick={reject}>
             Reject
           </button>
-        </div>
-      ) : null}
+        )}
+      </div>
     </li>
   );
 }

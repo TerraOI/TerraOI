@@ -1,3 +1,6 @@
+import { z } from "zod";
+
+import type { CaseEditItem } from "@/components/evals/case-edits";
 import type { CaseReviewCase, CaseReviewDetail } from "@/components/evals/case-review";
 import { SOURCE_STATE_LABEL } from "@/components/evals/labels";
 import { EvalCase } from "@/contracts/eval-case";
@@ -18,6 +21,10 @@ export const UNRECOGNISED_ADVICE = "Reloading will not help. Report the case to 
 
 export interface DecisionBlock {
   code: "own_draft" | "already_decided";
+  message: string;
+}
+export interface EditBlock {
+  code: DecisionBlock["code"] | "source_not_current";
   message: string;
 }
 
@@ -53,12 +60,23 @@ export function decisionBlock(evalCase: EvalCaseReview, userId: string): Decisio
     return { code: "own_draft", message: "You drafted this case, so you cannot decide it." };
   }
   if (evalCase.status === "approved") {
-    return { code: "already_decided", message: "This case is already approved, so it cannot be decided again." };
+    return { code: "already_decided", message: "This case is already approved. To decide it again, edit it first." };
   }
   if (evalCase.latestReview?.decision === "reject") {
     return { code: "already_decided", message: "This case was rejected. A rejection is final." };
   }
   return null;
+}
+
+/**
+ * Why this member may not edit this case, or null (#674). An approved case can be edited; that is how it is opened
+ * again. A replaced source does not stop an edit. A revoked one does.
+ */
+export function editBlock(evalCase: EvalCaseReview, userId: string): EditBlock | null {
+  const blocked = decisionBlock({ ...evalCase, status: "drafted" }, userId);
+  if (blocked !== null) return blocked;
+  if (evalCase.sourceState !== "revoked") return null;
+  return { code: "source_not_current", message: "The source of this case was revoked, so it cannot be edited." };
 }
 
 export interface ApprovalBlock {
@@ -155,6 +173,8 @@ const WRITTEN_BY_APPROVAL: Pick<ReviewedEvalCasePayload, "expectedEvidence" | "p
 };
 
 const isKnownField = (field: string): field is keyof typeof FIELD_WORDS => Object.hasOwn(FIELD_WORDS, field);
+const fieldWords = (fields: ReadonlyArray<string>) =>
+  fields.map((field) => (isKnownField(field) ? FIELD_WORDS[field] : "another field")).join(", ");
 
 /**
  * Why this case may be rejected but not approved, or null; the page and the handler both ask this.
@@ -207,10 +227,9 @@ export function approvalBlock(evalCase: EvalCaseReview, withEvidence = false): A
         };
   }
   if (faults.size === 0) return null;
-  const named = [...faults].map((field) => (isKnownField(field) ? FIELD_WORDS[field] : "another field"));
   return {
     code: "invalid_when_approved",
-    message: `This case cannot be approved as it is stored. It has a problem in at least these parts, which are missing, not allowed, or do not fit the rest of the case: ${named.join(", ")}.`,
+    message: `This case cannot be approved as it is stored. It has a problem in at least these parts, which are missing, not allowed, or do not fit the rest of the case: ${fieldWords([...faults])}.`,
   };
 }
 
@@ -279,17 +298,21 @@ function details(evalCase: EvalCaseReview): CaseReviewDetail[] {
   });
 }
 
+/** What `review_eval_case_v2` records of an edit, by field: the old and the new value. */
+const ChangedFields = z.record(z.string(), z.unknown());
 const DECISION_LABEL = { approve: "Approved", edit: "Edited", reject: "Rejected" } as const;
 
 function latestReview(evalCase: EvalCaseReview, userId: string): CaseReviewCase["latestReview"] {
   const { latestReview: review } = evalCase;
   if (review === null) return null;
   const { reason } = review.edits;
+  const changed = review.decision === "edit" ? Object.keys(ChangedFields.catch({}).parse(review.edits.changes)) : [];
   const lapsed = review.decision === "approve" ? returnedForReview(evalCase)?.lapsed : undefined;
   return {
     summary: `${DECISION_LABEL[review.decision]} by ${review.reviewerId === userId ? "you" : "another reviewer"}`,
     reviewedAt: new Date(review.reviewedAt).toISOString(),
     ...(typeof reason === "string" ? { reason } : {}),
+    ...(changed.length === 0 ? {} : { note: `Changed: ${fieldWords(changed)}.` }),
     ...(lapsed === undefined ? {} : { note: `This approval no longer counts, because ${lapsed}.` }),
   };
 }
@@ -319,6 +342,29 @@ export function toCaseReviewCase(evalCase: EvalCaseReview, userId: string): Case
     latestReview: latestReview(evalCase, userId),
     ...(blocked === null ? {} : { decisionBlocked: blocked.message }),
     ...(approval === null ? {} : { approvalBlocked: approval.message }),
+    ...(editBlock(evalCase, userId) === null ? { editHref: `/evals/${evalCase.id}/edit` } : {}),
     ...(evidenceBlock(evalCase, userId) === null ? { evidenceHref: `/evals/${evalCase.id}/evidence` } : {}),
+  };
+}
+
+export function toCaseEditItem(evalCase: EvalCaseReview): CaseEditItem {
+  const { payload } = evalCase;
+  const loses = [
+    ...(evalCase.status === "approved" ? ["its approval"] : []),
+    ...((payload.expectedEvidence ?? []).length > 0 ? ["its evidence"] : []),
+  ];
+  return {
+    id: evalCase.id,
+    revision: evalCase.revision,
+    pilot: evalCase.origin === "pilot",
+    question: evalCase.question,
+    answerPoints: payload.expectedAnswerPoints ?? null,
+    forbiddenClaims: payload.forbiddenClaims ?? null,
+    claimTypes: payload.expectedClaimTypes ?? null,
+    caseType: evalCase.caseType,
+    expectedStatus: payload.expectedAnswerStatus ?? null,
+    refusalKey: payload.expectedRefusalKey ?? null,
+    citationRequired: payload.citationRequired ?? null,
+    loses: loses.length === 0 ? null : loses.join(" and "),
   };
 }
