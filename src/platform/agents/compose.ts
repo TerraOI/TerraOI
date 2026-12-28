@@ -245,12 +245,13 @@ export function platformSummaryFromClaims(claims: readonly Claim[]): string {
  * What the compose model may cite: a chunk of the pack, plus the **exact text** it relies on, and no
  * offset at all (ADR-0008, decided on #95). A model cannot know whether the platform measures
  * `body_text` in UTF-16 code units or in Postgres characters, and a span counted from the rendered
- * pack would match neither origin, so pass 1 derives the locator from this quote. The non-chunk kinds
+ * pack would match neither origin, so pass 1 derives the locator from this quote. Whether a passage is a
+ * saved answer is the platform's statement too, so a reply that says it is refused (ADR-0030). The non-chunk kinds
  * stay in the union so an unboundable citation is reported by pass 1 as `evidence_kind_not_bound`
  * (audit content, F40) instead of failing the whole candidate at parse time.
  */
 const CandidateEvidence = z.discriminatedUnion("kind", [
-  ChunkEvidence.omit({ span: true }),
+  ChunkEvidence.omit({ span: true, savedAnswer: true }),
   RecordEvidence,
   FormFieldEvidence,
 ]);

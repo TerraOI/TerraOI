@@ -40,13 +40,14 @@ export interface RunEvidence {
 }
 
 /**
- * What a model may cite. The chunk variant is `ChunkEvidence` with `span` removed: a model-authored
+ * What a model may cite. The chunk variant is `ChunkEvidence` without `savedAnswer`, which only the
+ * platform sets (ADR-0030), and without `span`: a model-authored
  * offset is not representable at this boundary, because "character offset" has two honest answers
  * (UTF-16 code units, as JavaScript measures `body_text`; and Postgres characters, as the database
  * counts it) and a quote taken from a rendered evidence pack matches neither. Pass 1 fills the span
  * in, so every `Claim`-typed consumer downstream sees the frozen contract's shape and nothing else.
  */
-export type UnboundChunkCitation = Omit<ChunkEvidence, "span">;
+export type UnboundChunkCitation = Omit<ChunkEvidence, "span" | "savedAnswer">;
 export type UnboundEvidenceRef = UnboundChunkCitation | Exclude<EvidenceRef, { kind: "chunk" }>;
 export type UnboundClaim = Omit<Claim, "evidence"> & { evidence: readonly UnboundEvidenceRef[] };
 

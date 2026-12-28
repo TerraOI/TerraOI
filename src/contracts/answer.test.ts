@@ -227,6 +227,14 @@ describe("Answer (plan §12.1)", () => {
     ).toThrow();
   });
 
+  it("a chunk citation may be marked as a saved answer, and only with true (ADR-0030)", () => {
+    const withMark = (mark: object) => Claim.safeParse(claimWith({ evidence: [{ ...chunkEvidence(), ...mark }] }));
+    expect(withMark({ savedAnswer: true }).data?.evidence[0]).toMatchObject({ savedAnswer: true });
+    // An answer stored before the field existed still parses, and reads as an ordinary source.
+    expect(withMark({}).data?.evidence[0]).not.toHaveProperty("savedAnswer");
+    expect(withMark({ savedAnswer: false }).success).toBe(false);
+  });
+
   it("accepts record and form-field evidence (plan §7.6, F18)", () => {
     const answer = validAnswer();
     answer.claims = [
