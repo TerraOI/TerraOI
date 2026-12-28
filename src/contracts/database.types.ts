@@ -1133,13 +1133,7 @@ isOneToOne: false
                     "attempt_id"?: string,"capability_tier"?: string,"chain_position"?: number,"created_at"?: string,"id"?: never,"matrix_revision"?: string,"model"?: string | null,"organisation_id"?: string,"outcome"?: string,"provider_key"?: string,"reconciled"?: string | null,"recorded_at"?: string,"reserved_input_units"?: number,"reserved_output_units"?: number,"run_id"?: string
                   }
                   Relationships: [
-                    {
-      foreignKeyName: "run_audit_attempts_run_fk"
-      columns: ["run_id","organisation_id"]
-isOneToOne: false
-      referencedRelation: "agent_runs"
-      referencedColumns: ["id","organisation_id"]
-    }
+                    
                   ]
                 },"run_audit_commits": {
                   Row: {
@@ -1153,13 +1147,7 @@ isOneToOne: false
                     "answer_fingerprint"?: string,"answer_status"?: string,"attempt_count"?: number,"committed_at"?: string,"compose_skipped"?: Json | null,"corpus_generations"?: (number)[],"data_class"?: string,"expert_key"?: string,"expert_versions"?: (string)[],"id"?: string,"matrix_revision"?: string | null,"organisation_id"?: string,"policy_revision_delivered"?: number,"policy_revision_started"?: number,"refusal_marker"?: string | null,"run_id"?: string,"verifier_route"?: Json | null
                   }
                   Relationships: [
-                    {
-      foreignKeyName: "run_audit_commits_run_fk"
-      columns: ["run_id","organisation_id"]
-isOneToOne: false
-      referencedRelation: "agent_runs"
-      referencedColumns: ["id","organisation_id"]
-    }
+                    
                   ]
                 },"run_audit_outcomes": {
                   Row: {
