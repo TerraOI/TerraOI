@@ -43,7 +43,7 @@ const posts = () =>
 beforeEach(() => {
   rows = {
     list_eval_marking_cases_v1: [markingCaseRow(), markingCaseRow({ case_id: NEXT_CASE_ID, case_key: "UAV-E013", ...MARKED })],
-    get_eval_case_review_v1: [approvedCaseRow()],
+    get_eval_case_review_v2: [approvedCaseRow()],
     get_eval_answer_v1: [{ answer: ANSWER, data_class: "client_confidential" }],
   };
   fetchMock.mockImplementation(async (url: string) =>
@@ -144,7 +144,7 @@ describe("reading and marking one answer", () => {
       const rpc = url.split("/rpc/")[1] ?? "";
       const reply = Response.json(rows[rpc]);
       // The list leaves out a case that was edited or approved again after the run. So it is read last.
-      if (rpc === "get_eval_case_review_v1") rows.list_eval_marking_cases_v1 = [];
+      if (rpc === "get_eval_case_review_v2") rows.list_eval_marking_cases_v1 = [];
       return reply;
     });
     const { container } = render(await answerPage());
