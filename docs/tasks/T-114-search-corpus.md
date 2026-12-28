@@ -74,9 +74,27 @@ and its line. pgTAP runs only in CI's `database` job, green on main `c39211aa` (
 - [x] revoked source stops returning results immediately (no re-index needed)
       — 037: 46-48 (`:559`-`:568`)
 - [ ] recall on the synthetic fixture set is measured and printed (Recall@10 baseline, plan §8.3)
-      — not ticked: only the scorer harness exists ([#209](https://github.com/TerraOI/TerraOI/pull/209)).
-      The baseline needs a seeded corpus, which is T-315's, and a run against a real database (see the
-      Status line)
+      — measured for the word search alone, by suite 206 in the `database` job. Not ticked: vector search is not
+      measured, because no embedding model can be called there.
+
+      | Expert | Questions | Recall@10 | First result is a cited passage |
+      |---|---|---|---|
+      | UAV | 26 | 98.1% | 23 of 26 |
+      | GPR | 27 | 92.6% | 26 of 27 |
+
+      Both are over the 85% of plan §14.1, but **this does not show that a real corpus will be**. The documents are
+      invented, and the questions were drafted beside them. The corpus has 183 passages, 106 of them blank pages, so
+      ten results are about a quarter of one expert's text. Scored against the answers of other questions, recall
+      is about 25%.
+
+      Four questions miss a passage:
+      - UAV-E021 names a site. The search then returns only passages that name it, so the general bird procedure is
+        never found. This is the identifier rule of #899.
+      - GPR-E005 and GPR-E020 find the first passage they cite but not the second.
+      - GPR-E027 is on a tie. The search breaks ties by passage id, and the suite lets cited passages lose them.
+
+      `evals/retrieval/recall-queries.json` has questions and passage ids but no passages, so it cannot be loaded.
+      It still tests the scorer.
 
 ## Done evidence
 `pnpm db:test`; `pnpm verify`; staging: the same query on company1 returns evidence rows and on
