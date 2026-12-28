@@ -190,6 +190,26 @@ export function approvalBlock(evalCase: EvalCaseReview): ApprovalBlock | null {
   };
 }
 
+/**
+ * Why no evidence can be chosen for this case, or null: what `approve_eval_case_with_evidence_v1` refuses
+ * before it looks at a quote (ADR-0018 §2, checks 3 and 4). A case whose source was replaced, or whose
+ * evidence no longer holds, does take new evidence: that is its way back.
+ */
+export function evidenceBlock(evalCase: EvalCaseReview, userId: string): string | null {
+  const decided = decisionBlock(evalCase, userId);
+  if (decided !== null) return decided.message;
+  if (evalCase.sourceState === "revoked") return "The source of this case was revoked, so it takes no evidence. It can only be rejected.";
+  if (evalCase.origin === "pilot") return "This case comes from pilot feedback, so it takes no evidence.";
+  const { expectedAnswerStatus: status } = evalCase.payload;
+  if (
+    evalCase.caseType === "must_refuse" || evalCase.caseType === "out_of_scope" ||
+    status === "refused" || status === "unavailable"
+  ) {
+    return "This case expects no answer from a document, so it takes no evidence.";
+  }
+  return null;
+}
+
 const words = (value: string) => value.replaceAll("_", " ");
 const yesNo = (value: boolean) => (value ? "yes" : "no");
 
