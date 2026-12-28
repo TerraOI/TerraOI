@@ -9,7 +9,9 @@ vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh: vi.fn() }) }));
 import { PublishedDocuments } from "./document-published";
 
 const ID = "71000000-0000-4000-8000-000000000001";
+const SOURCE = "61000000-0000-4000-8000-000000000001";
 const ITEM: PublishedSource = {
+  sourceId: SOURCE,
   sourceVersionId: ID,
   collectionName: "UAV reference",
   projectName: null,
@@ -79,7 +81,7 @@ describe("PublishedDocuments (#708)", () => {
   it("offers no choice to a person who may set none", () => {
     show({ authority: "regulation", authorityChoices: [] });
     expect(screen.queryByRole("combobox")).toBeNull();
-    expect(screen.queryByRole("button")).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Save/ })).toBeNull();
     expect(text()).toContain("Regulation");
     expect(text()).toContain("another reviewer");
   });
@@ -94,5 +96,80 @@ describe("PublishedDocuments (#708)", () => {
   it("says when there is nothing to show", () => {
     render(<PublishedDocuments items={[]} />);
     expect(text()).toContain("No published documents to show.");
+  });
+});
+
+describe("revoking a published document (#865)", () => {
+  const button = (name: string) => screen.getByRole("button", { name });
+  const ask = () => fireEvent.click(button("Revoke: synthetic.pdf"));
+  const confirm = () => fireEvent.click(button("Yes, revoke: synthetic.pdf"));
+
+  it("revokes nothing on the first click: it says what will happen and asks", () => {
+    show();
+    ask();
+    expect(fetchMock).not.toHaveBeenCalled();
+    const question = screen.getByRole("group", { name: "Revoke synthetic.pdf?" });
+    expect(question.textContent).toContain("can no longer be found or cited");
+    expect(question.textContent).toContain("uploaded and reviewed again");
+    expect(document.activeElement).toBe(question);
+  });
+
+  it("goes back without revoking, and returns the focus", () => {
+    show();
+    ask();
+    fireEvent.click(button("Keep it: synthetic.pdf"));
+    expect(screen.queryByRole("group")).toBeNull();
+    expect(document.activeElement).toBe(button("Revoke: synthetic.pdf"));
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("revokes the document once for two clicks, and then offers nothing more for it", async () => {
+    fetchMock.mockImplementation(async () => Response.json({ ok: true }));
+    show();
+    ask();
+    confirm();
+    confirm();
+    const done = await screen.findByText("Revoked. This document can no longer be found or cited.");
+    expect(sent()).toEqual([["/api/knowledge/review/revoke", { sourceId: SOURCE }]]);
+    expect(screen.queryAllByRole("button")).toEqual([]);
+    expect(screen.queryByRole("combobox")).toBeNull();
+    expect(screen.getByRole("heading", { level: 2 }).textContent).toBe("synthetic.pdf");
+    expect(document.activeElement).toBe(done);
+  });
+
+  it.each([
+    [403, "tenancy", "do not have permission to revoke"],
+    [409, "rejected", "was not revoked"],
+    [503, "backend_failure", "could not be confirmed"],
+  ])("keeps the document listed after a %i, says why, and can try again", async (status, code, words) => {
+    fetchMock.mockResolvedValueOnce(Response.json({ error: { code } }, { status }));
+    show();
+    ask();
+    confirm();
+    expect((await screen.findByRole("alert")).textContent).toContain(words);
+    expect(text()).not.toContain("Revoked.");
+    expect(screen.getByLabelText("Kind of source")).toBeTruthy();
+    fetchMock.mockResolvedValueOnce(Response.json({ ok: true }));
+    confirm();
+    await screen.findByText(/^Revoked\./);
+  });
+
+  it("is offered to the person who added the document, as the route allows", () => {
+    show({ authorityChoices: [] });
+    expect(button("Revoke: synthetic.pdf")).toBeTruthy();
+  });
+
+  it("does not revoke while a new kind of source is being saved", async () => {
+    let answer: (response: Response) => void = () => {};
+    fetchMock.mockImplementationOnce(() => new Promise<Response>((resolve) => (answer = resolve)));
+    show();
+    choose("vendor_manual");
+    save();
+    ask();
+    expect(screen.queryByRole("group")).toBeNull();
+    answer(Response.json({ changed: true }));
+    await screen.findByText("Saved as: Vendor manual.");
+    ask();
+    expect(screen.getByRole("group")).toBeTruthy();
   });
 });

@@ -20,6 +20,7 @@ export function chatRunRecord(outcome: ChatRunOutcome): Record<string, unknown> 
         status: outcome.status,
         persisted: outcome.persisted,
         ...(outcome.notComposed === undefined ? {} : { reason: outcome.notComposed }),
+        ...(outcome.searchRewrite === undefined ? {} : { searchRewrite: outcome.searchRewrite }),
         ...(outcome.audit === null ? {} : modelFacts(outcome.audit)),
       };
     case "store_failure":

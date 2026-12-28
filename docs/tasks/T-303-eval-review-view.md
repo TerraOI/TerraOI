@@ -13,7 +13,7 @@ These supersede anything below that disagrees.
 - **A case that needs evidence is approved with it.** The [format contract](../contracts/eval-case-format.md) (§3) binds `expectedEvidence` when the lead approves. The case page links to `/evals/<case id>/evidence` ([ADR-0018](../decisions/0018-eval-case-evidence-binding.md) slices 4 and 5), where the reviewer finds a passage, chooses up to ten exact quotes and approves the case with them. They post to `/evals/decide`, which calls `approve_eval_case_with_evidence_v1`. The plain Approve button is only for a case that needs no citation and holds no evidence. The page and the handler also ask the `EvalCase` contract about the approved form of the case, and refuse any case it would reject. A pilot draft is never exported and is exempt (owner's ruling, 2026-12-22, confirmed [on #674](https://github.com/TerraOI/TerraOI/issues/674#issuecomment-7998560430)): it can be approved without evidence, and without saying whether it needs a citation, if nothing else blocks it.
 - **The export keeps the quote.** `exportedCaseToEvalCaseJson` copies `quotedText` from stored evidence into the case file, and `EvalCase` rejects it there. It matters once evidence can be bound; it is Lane 2's to fix, with #674. The approval check here leaves the quote out.
 - **Second decision.** Every decision sends the revision that the page showed. SQL refuses any other one under a lock, and the page says that the case changed. A rejection is final. An approved case can only be edited while its approval counts.
-- **Revoked or superseded source.** ADR-0016 returns such a case to reviewers in its source's audience. The list and the case page show the source state. A case with a revoked source can only be rejected. One whose source was replaced, or whose stored evidence no longer holds (`evidence_outdated`), is approved again with new evidence, if it is a kind of case that takes evidence. A withheld case still looks absent, so the page gives it the same answer as an unknown id. That includes a pilot draft whose rated answer cited a source that was later revoked.
+- **Revoked or superseded source.** ADR-0016 returns such a case to reviewers in its source's audience. The list and the case page show the source state. A case with a revoked source can only be rejected. One whose source was replaced, or whose stored evidence no longer holds (`evidence_outdated`), is approved again with new evidence, if it is a kind of case that takes evidence. A case that takes no evidence, such as an expected refusal, comes back when its source was replaced or its class raised. Its page then shows the version published now, opens its text, and sends that version's id with the approval. `/evals/decide` calls `approve_eval_case_again_v1`, which refuses the approval if another version is published by then ([ADR-0018](../decisions/0018-eval-case-evidence-binding.md) section 4). A withheld case still looks absent, so the page gives it the same answer as an unknown id. That includes a pilot draft whose rated answer cited a source that was later revoked.
 - **No nav entry yet.** Nothing in the app reads whether a member holds `evals.review`; the page is reached at `/evals`. How the shell learns it is part of [#658](https://github.com/TerraOI/TerraOI/issues/658).
 
 ## Marking slice (#548, [#1009](https://github.com/TerraOI/TerraOI/issues/1009))
@@ -60,23 +60,33 @@ plan §18.3 still lists "Named UAV and GPR evaluation reviewers" as open (§20.8
 This packet assumes a permission area named by the supervisor and adds no grant of its own.
 
 ## Acceptance tests (write first)
-- [ ] positive: `src/components/evals/case-review.test.tsx` — a lead sees a drafted case with question,
+- [x] positive: `src/components/evals/case-review.test.tsx` — a lead sees a drafted case with question,
       expected answer points, expected source version and locator, and case type, and approving records
       the reviewer and the time from the session
+      — `case-review.test.tsx:45`, `:81` (no reviewer or time is sent); 090: 17, 092: 7 (both come from the session)
 - [x] positive: an **edit** returns the case to a pending decision rather than approving the old text, and
       the approved set is what Lane 2's export returns (no approved case is committed, #963)
-- [ ] negative: a company1 lead never sees a company2 case, and a case id from another tenant returns no row
+- [x] negative: a company1 lead never sees a company2 case, and a case id from another tenant returns no row
       and no existence signal
-- [ ] negative: a case whose expected source is a Site A `client_confidential` version is hidden from a
+      — 091: 14 (`:317`), 27 (`:424`); 090: 18
+- [x] negative: a case whose expected source is a Site A `client_confidential` version is hidden from a
       reviewer outside Site A and shown to a member of it; approving can never attach a source version the
       reviewer may not read
+      — 091: 4-10 (hidden), 14, 16 (shown to a member); 092: 19, 20, 25 (nothing unreadable can be attached)
 - [ ] negative: a `suspended` membership (`left@company1.test`) sees and decides nothing, a member without the
       review permission gets no nav entry and a refusal from the RPC, only `agent_drafted` cases appear as
       drafts, and a case drafted from a collection the reviewer cannot see is not listed even for a guessed id
-- [ ] failure: approving a case whose expected source has been revoked (T-213) is refused; a second decision on
+      — not ticked: the navigation entry waits for [#658](https://github.com/TerraOI/TerraOI/issues/658), and pilot
+      drafts are listed too since [#102](https://github.com/TerraOI/TerraOI/issues/102). The rest is proven:
+      suspended 091: 23, 092: 32, `review-http.test.ts:569`; no permission 090: 14, 091: 21, 092: 31; collection not
+      readable 091: 4, 7, 10
+- [x] failure: approving a case whose expected source has been revoked (T-213) is refused; a second decision on
       the same case is refused or recorded as a conflict, never silently overwritten; a decision posted with a
       forged reviewer, an unknown case type or an answer-point list that names no source is a validation error
       and leaves the case in its previous state
+      — 091: 33, 092: 54 (revoked); 184: 13, 26, `review-http.test.ts:277`, `:409` (second decision); `:198` (forged
+      reviewer, unknown type), `:295` (no source named). SQL does not check the last one
+      ([#1078](https://github.com/TerraOI/TerraOI/issues/1078) point 5)
 
 - [x] positive and negative (marking, #548): a lead reads an answer with its citations and marks it, and the saved mark
       shows after a reload; an answer that cannot be read shows one fixed sentence and no form; a forged tenant or lead,

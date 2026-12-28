@@ -211,8 +211,8 @@ select is(
     pg_temp.result(2, '{"evidence": [{"chunkId": "81780000-0000-4000-8000-000000000002"}]}'))),
   '22023', '10 a pipeline result that names a passage is refused');
 select isnt(
-  pg_temp.record('{}', jsonb_build_array(pg_temp.result(2, '{"evidence": [{"note": "synthetic"}]}'))),
-  '22023', '11 control: a smoke-test result may still carry evidence, as today');
+  pg_temp.record('{}', jsonb_build_array(pg_temp.result(2, jsonb_build_object('evidence', jsonb_build_array(pg_temp.bound(1)))))),
+  '22023', '11 control: a smoke-test result may still say where a passage is (#603)');
 reset role;
 select is(
   (select e.expected_ranks::text || ':' || e.cited_expected::text from public.eval_results e, t_one t where e.run_id::text = t.id),
@@ -323,7 +323,7 @@ select is(
   (select string_agg(a.attname, ',' order by a.attnum) from pg_attribute a
     where a.attrelid = 'public.eval_results'::regclass and a.attnum > 0 and not a.attisdropped
       and not has_column_privilege('authenticated', a.attrelid, a.attnum, 'select')),
-  'expected_ranks', '38 the ranks are the only column of a result that signed-in readers lose');
+  'expected_ranks,data_class', '38 signed-in readers get neither the ranks nor the class of a result (#603)');
 select ok(
   not has_table_privilege('authenticated', 'public.eval_results', 'insert, update, delete')
   and not has_any_column_privilege('anon', 'public.eval_results', 'select')

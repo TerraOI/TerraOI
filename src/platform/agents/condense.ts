@@ -3,7 +3,8 @@ import type { ProviderKey } from "@/contracts/keys";
 import type { ClearanceMatrix } from "@/contracts/provider-route";
 import type { TenantContext } from "@/contracts/tenant-context";
 
-import { callModelGateway, type GatewayDeps } from "@/platform/gateway/call";
+import { callModelGateway, type AttemptRecord, type GatewayDeps, type GatewayRunAuditMeta } from "@/platform/gateway/call";
+import { MAX_QUERY_CHARS } from "@/platform/retrieval/search-corpus";
 
 /**
  * F30 `condenseQuery` — rewrite a follow-up into a standalone search query (plan §8.1 step 5).
@@ -43,6 +44,8 @@ export type CondenseInput = {
   /** The follow-up's own class; history turns carry theirs. */
   dataClass: DataClass;
   tenantPolicy?: Partial<ClearanceMatrix>;
+  /** Required when `deps.runAudit` is bound: the gateway refuses a call that cannot name its run. */
+  runAuditMeta?: GatewayRunAuditMeta;
 };
 
 export type CondenseSkipReason =
@@ -53,7 +56,10 @@ export type CondenseSkipReason =
   | "invented_entity"
   | "scope_widened";
 
-export type CondenseResult =
+/** What the gateway tried, for the run audit: it appends only the attempts of a call that answered. */
+export type CondenseAttempts = { attempts: readonly AttemptRecord[]; matrixRevision: number | null };
+
+export type CondenseResult = CondenseAttempts & (
   | {
       status: "condensed";
       originalQuery: string;
@@ -73,7 +79,8 @@ export type CondenseResult =
        */
       searchedQueryDataClass: DataClass;
       reason: CondenseSkipReason;
-    };
+    }
+);
 
 export type CondenseDeps = GatewayDeps;
 
@@ -82,9 +89,9 @@ const UUID_RE =
 /** Synthetic fixture / equipment ids the model must not invent. */
 const ENTITY_RE = /\bSYNTH-[A-Z0-9]+(?:-[A-Z0-9]+)+\b/g;
 
-/** ~4 chars per token upper bound for the oversized guard (conservative). */
+/** ~4 chars per token upper bound for the oversized guard (conservative), and never more than search accepts. */
 function maxCharsForTokens(tokens: number): number {
-  return Math.max(32, tokens * 4);
+  return Math.min(MAX_QUERY_CHARS, Math.max(32, tokens * 4));
 }
 
 function lastUserTurn(history: readonly AuthorizedHistoryTurn[]): AuthorizedHistoryTurn | null {
@@ -95,14 +102,20 @@ function lastUserTurn(history: readonly AuthorizedHistoryTurn[]): AuthorizedHist
   return null;
 }
 
-/** Fallback search: the follow-up, preceded by the last user turn in `history` when there is one. */
+/**
+ * Fallback search: the follow-up, preceded by the last user turn in `history` when there is one and
+ * search accepts the two together (#681).
+ */
 function skipped(
   followUp: { text: string; dataClass: DataClass },
   history: readonly AuthorizedHistoryTurn[],
   reason: CondenseSkipReason,
+  made: CondenseAttempts,
 ): CondenseResult {
-  const prior = lastUserTurn(history);
+  const last = lastUserTurn(history);
+  const prior = last !== null && last.text.length + 1 + followUp.text.length <= MAX_QUERY_CHARS ? last : null;
   return {
+    ...made,
     status: "skipped",
     originalQuery: followUp.text,
     searchedQuery: prior === null ? followUp.text : `${prior.text}\n${followUp.text}`,
@@ -159,7 +172,7 @@ export async function condenseQuery(
     if (turn.conversationUserId !== input.context.userId) {
       // The fallback must not draw on refused history either: search with the follow-up alone
       // (supervisor round 1 on #266 — the prior-turn fallback leaked another user's text).
-      return skipped(asked, [], "unauthorized_history");
+      return skipped(asked, [], "unauthorized_history", { attempts: [], matrixRevision: null });
     }
   }
 
@@ -198,31 +211,34 @@ export async function condenseQuery(
       stageDeadlineMs: input.expert.limits.stageDeadlineMs,
       chain: input.expert.modelChains.condense,
       tenantPolicy: input.tenantPolicy,
+      runAuditMeta: input.runAuditMeta,
     },
     deps,
   );
+  const made: CondenseAttempts = { attempts: gateway.attempts, matrixRevision: gateway.matrixRevision };
 
   if (!gateway.ok) {
-    return skipped(asked, history, "unavailable");
+    return skipped(asked, history, "unavailable", made);
   }
 
   const condensed = gateway.text.trim();
   if (condensed.length === 0) {
-    return skipped(asked, history, "empty");
+    return skipped(asked, history, "empty", made);
   }
   if (condensed.length > maxCharsForTokens(input.expert.limits.maxOutputTokens)) {
-    return skipped(asked, history, "oversized");
+    return skipped(asked, history, "oversized", made);
   }
 
   const corpus = historyCorpus(history, followUp);
   if (inventsEntity(condensed, corpus)) {
-    return skipped(asked, history, "invented_entity");
+    return skipped(asked, history, "invented_entity", made);
   }
   if (widensProjectScope(condensed, corpus, input.context.permittedProjectIds)) {
-    return skipped(asked, history, "scope_widened");
+    return skipped(asked, history, "scope_widened", made);
   }
 
   return {
+    ...made,
     status: "condensed",
     originalQuery: followUp,
     searchedQuery: condensed,

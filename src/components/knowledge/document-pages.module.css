@@ -14,3 +14,4 @@
 .visuallyHidden { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
 .unit + .unit { margin-top: 10px; }
 .unitText { margin: 0; }
+.confirm { margin-top: 14px; padding: 4px 14px 14px; border: 1px solid #d9b36c; border-radius: 6px; background: #fdf6e7; }

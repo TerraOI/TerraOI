@@ -17,7 +17,15 @@ Plan refs: §8.1 steps 4–5, §8.2, §12.4 (per-task chains), §16 (retrieval r
 - **Accepted:** after a `client_confidential` answer, only the local box is cleared by default (Workers AI is a tenant decision); after a `restricted` one, only the local box, with no tenant choice. If no cleared provider is available, the existing fallback query is used.
 - **Tests first:** a `restricted` assistant turn sends zero requests to a provider cleared only for `internal`; with no cleared provider the result is `skipped` / `unavailable` with the fallback query; each result reports the class above.
 - **For the packet that wires `condenseQuery` into chat** ([#794](https://github.com/TerraOI/TerraOI/pull/794) N2, [#808](https://github.com/TerraOI/TerraOI/pull/808) N1): fill each history turn's `dataClass` from the stored message, and pass `searchedQueryDataClass` to query embedding as the data class of the text it embeds. `condenseQuery` passes no `runAuditMeta` today, so once `runAudit` is bound the gateway refuses its call as `misconfigured_call` and every follow-up uses the fallback query: add the run's `runAuditMeta` to `CondenseInput` and the call.
-- **Also for that packet** ([#681 ruling](https://github.com/TerraOI/TerraOI/issues/681#issuecomment-8039000759), 2026-12-24): the search text must fit `MAX_QUERY_CHARS` (2,000). If the earlier question makes it too long, search with the new question alone. Not built: the fallback in `condense.ts` joins the previous question and the new one without a length check, and nothing calls `condenseQuery` yet. `searchedQueryDataClass` is then the new question's class.
+- **Also for that packet** ([#681 ruling](https://github.com/TerraOI/TerraOI/issues/681#issuecomment-8039000759), 2026-12-24): the search text must fit `MAX_QUERY_CHARS` (2,000). If the earlier question makes it too long, search with the new question alone. `searchedQueryDataClass` is then the new question's class.
+- **Built: chat calls `condenseQuery`** for a question that has earlier messages (`runAnswerPipeline`, `src/platform/chat/follow-up.ts`).
+  - It reads the last six messages before the question. A withheld answer has no text and is left out.
+  - The rewrite is only searched. The answer is composed from the question as asked.
+  - The call has 10 seconds and 500 output tokens at most. Every attempt is in the run audit, also when it failed.
+  - A question that is exactly a document's file name finds that document, whatever the rewrite made of it (plan §8.1 step 4).
+  - If the conversation cannot be read, the new question is searched alone.
+  - Chat sends no query vector (D-10), so nothing embeds the text yet. The packet that adds one passes `searchedQueryDataClass`.
+  - **Open:** the search text itself is not stored. The run log holds only how it was made (`searchRewrite`).
 
 ## Supervisor rulings to apply (2026-11-09)
 These supersede anything below that disagrees.

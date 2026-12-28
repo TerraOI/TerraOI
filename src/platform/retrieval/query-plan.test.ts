@@ -166,6 +166,33 @@ describe("planCorpusQuery (T-216 PR-2: exact before hybrid)", () => {
     expect(seenQueries).toEqual(["site clearance for the 120 m tower"]);
   });
 
+  it("finds a document named in the question as asked, whatever the rewrite made of it", async () => {
+    const run = async (matchKind: "filename" | "body_phrase") => {
+      const asked: string[] = [];
+      const hybridSearch = vi.fn(async () => HYBRID_OK);
+      const result = await planCorpusQuery(
+        { context: context(), accessToken: "synth-token", originalQuery: "mast-plan.pdf", searchedQuery: "What does mast-plan.pdf say?" },
+        {
+          exact: exactClient(async (identifier) => {
+            asked.push(identifier);
+            return identifier === "mast-plan.pdf"
+              ? { ok: true, hits: [{ ...HIT, matchKind }], dataClass: "internal" }
+              : { ok: true, hits: [], dataClass: null };
+          }),
+          hybrid: hybridClient(hybridSearch),
+        },
+      );
+      return { asked, result, hybridCalls: hybridSearch.mock.calls.length };
+    };
+    expect(await run("filename")).toMatchObject({ asked: ["mast-plan.pdf"], hybridCalls: 0, result: { ok: true, lane: "exact" } });
+    // Words that only occur in a text are not a name: the follow-up "the mast" needs its context.
+    expect(await run("body_phrase")).toMatchObject({
+      asked: ["mast-plan.pdf", "What does mast-plan.pdf say?"],
+      hybridCalls: 1,
+      result: { ok: true, lane: "hybrid" },
+    });
+  });
+
   it("stops on a tenancy refusal instead of masking it as an empty hybrid result", async () => {
     const hybridSearch = vi.fn(async () => HYBRID_OK);
     const result = await planCorpusQuery(

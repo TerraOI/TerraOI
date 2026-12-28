@@ -67,10 +67,13 @@ outside `src/platform/gateway/` (AGENTS.md §4.3).
 - [x] failure: composition fails pass 2 materially → **one** retry on the next eligible compose tier
       (assert exactly two compose attempts), the second failure returns `refused` or `partial`, and no
       candidate text is streamed at any point (**PR-2**)
-- [ ] failure: verifier output that is malformed or off-schema advances to the next provider instead of
+- [x] failure: verifier output that is malformed or off-schema advances to the next provider instead of
       crashing; which tier composed and verified goes to the run audit, never into `Answer`
       (**PR-1** covers the first half only: malformed → the gateway's schema advance; when no provider
       gives a usable reply it is an outage, #549. The run-audit half lands with the compose wiring slice.)
+      — `verifier-pass2.test.ts:495`, `:511` (both malformed: no crash); who composed and who verified, with place
+      and tier, is in the audit and not in what the reader gets `run-chat-pass2-audit.test.ts:102`;
+      `src/contracts/answer.test.ts:261`
 
 ## Done evidence
 `pnpm verify`; staging: with the box offline, ask a question needing a `requirement` claim and show the

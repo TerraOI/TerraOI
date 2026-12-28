@@ -22,6 +22,7 @@ import PublishedDocumentsPage from "./page";
 const ORG = "10000000-0000-4000-8000-000000000001";
 const ID = "71000000-0000-4000-8000-000000000001";
 const row = {
+  source_id: "61000000-0000-4000-8000-000000000001",
   source_version_id: ID,
   collection_name: "UAV reference",
   project_name: null,

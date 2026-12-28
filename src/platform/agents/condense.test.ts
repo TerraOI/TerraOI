@@ -175,6 +175,43 @@ describe("condenseQuery (F30)", () => {
     );
   });
 
+  it("searches the follow-up alone when the earlier question makes the text too long (#681)", async () => {
+    const context = syntheticContext();
+    const run = (earlier: string, reply: string) =>
+      condenseQuery(
+        {
+          context,
+          runId: RUN_ID,
+          followUp: "and the 120 m one?",
+          authorizedHistory: history([{ role: "user", text: earlier, dataClass: "client_confidential" }], context.userId),
+          expert: { ...EXPERT, limits: { ...EXPERT.limits, maxOutputTokens: 4_000 } },
+          dataClass: "internal",
+        },
+        deps([fakeAdapter("local_box", [answered(reply, "box-model")])]),
+      );
+    // 18 characters of follow-up and one line break leave 1,981 for the earlier question.
+    expect(await run("x".repeat(1_981), "")).toMatchObject({ searchedQuery: `${"x".repeat(1_981)}\nand the 120 m one?`, searchedQueryDataClass: "client_confidential" });
+    expect(await run("x".repeat(1_982), "")).toMatchObject({ searchedQuery: "and the 120 m one?", searchedQueryDataClass: "internal" });
+    // The model's own text is held to the same limit, whatever the expert allows for an answer.
+    expect(await run("short", "y".repeat(2_001))).toMatchObject({ status: "skipped", reason: "oversized" });
+  });
+
+  it("reports the attempts it made, so the caller can put them in the run audit", async () => {
+    const context = syntheticContext();
+    const input = {
+      context,
+      runId: RUN_ID,
+      followUp: "and the 120 m one?",
+      authorizedHistory: history([{ role: "user", text: "What clearance?" }], context.userId),
+      expert: EXPERT,
+      dataClass: "internal" as const,
+    };
+    const good = await condenseQuery(input, deps([fakeAdapter("local_box", [answered("120 m clearance", "box-model")])]));
+    const bad = await condenseQuery(input, deps([fakeAdapter("local_box", [failed("timeout", true)])]));
+    expect(good).toMatchObject({ status: "condensed", attempts: [{ attemptId: `${RUN_ID}:1:condense`, outcome: "answered" }] });
+    expect(bad).toMatchObject({ status: "skipped", reason: "unavailable", attempts: [{ outcome: "timeout" }] });
+  });
+
   it("discards empty or oversized condensed output", async () => {
     const context = syntheticContext();
     const empty = await condenseQuery(
@@ -329,6 +366,8 @@ describe("condenseQuery (F30)", () => {
         // Fallback = follow-up (internal) + previous user turn (internal); the restricted
         // assistant turn is not in the searched text.
         searchedQueryDataClass: "internal",
+        attempts: [],
+        matrixRevision: testConfiguration().matrixRevision,
       });
     });
 

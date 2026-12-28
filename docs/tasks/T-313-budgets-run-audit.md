@@ -88,6 +88,8 @@ A box left open is not yet proven in full.
 - [ ] positive: the audit row is written **before** the final frame — asserted through
       [T-104](./T-104-chat-skeleton.md)'s stream test, not internals — with expert and prompt versions, corpus
       generation, chain positions, tier answered and the matrix revision
+      — not ticked: only the prompt version is open ([#1078](https://github.com/TerraOI/TerraOI/issues/1078) point
+      3). Order: `run-chat.test.ts:867`, 035: 98-104; the other fields: `run-chat-pass2-audit.test.ts:102`
 - [x] positive: free tiers are metered in units at zero cash cost, and exhausting an allowance reserves the next
       paid tier **before** calling it —
       `B/free-allowance.test.ts:10` (units, zero cash cost), `:26`, `:45`; `G/call.test.ts:641` (paid tier
@@ -96,6 +98,9 @@ A box left open is not yet proven in full.
       exceeds it (§14); tenant A's exhaustion never books, blocks or reads tenant B's account; another tenant or
       a `suspended` membership reads no budget or audit row; a spend view shows amounts, chain positions and
       failure classes but never prompt bodies, document text or signed URLs (§6.2)
+      — not ticked: there is no spend view ([#1078](https://github.com/TerraOI/TerraOI/issues/1078) point 4). The
+      rest is proven: 097: 5-8, 11-15 (real parallel sessions); 095: 17, 18, 25, 27, 66 (other tenant), 43-51
+      (budget rows); 096: 6, 102 (audit rows)
 - [x] negative: a retry after an ambiguous timeout keeps the first reservation billed and books the retry as its
       own attempt, and duplicate outbox events do not double-book — the live stage key is `ingestion_jobs`'
       unique key at [`20261105070000_knowledge_core.sql:398`](../../supabase/migrations/20261105070000_knowledge_core.sql),
@@ -109,9 +114,12 @@ A box left open is not yet proven in full.
       095 `31` `:326`, `32` `:356` (first attempt billed, retry its own attempt), `33` `:382`, `34` `:389`
       (duplicate reserve books nothing), `35` `:417` (`unique_violation` matched by column list);
       `B/meter.test.ts:128`
-- [ ] failure: no reservation authority → `unavailable`, fail closed; a failed audit write after a provider call
+- [x] failure: no reservation authority → `unavailable`, fail closed; a failed audit write after a provider call
       retains the reservation, recovers the run and delivers nothing unaudited; a crashed worker's reservation
       expires per the documented rule
+      — `call.test.ts:788`, `run-chat.test.ts:1108`; `run-chat.test.ts:916` (reservation kept, nothing delivered),
+      `duplicate-submit-and-revocation.loopback.test.ts:723`; the hourly sweep closes the run 035: 82, 85, 89; an
+      old reservation expires 095: 52-61
 
 ## Done evidence
 `pnpm verify`; `pnpm db:test` (CI `database` job — no Docker here); staging: one question as
