@@ -182,9 +182,9 @@ Security claims use the loopback harness: 127.0.0.1, `listen(0)`, one listener p
 **PR-3a/3b/3c (catalog and definitions)**
 - [x] positive: a granted, `published` expert resolves through `resolveAuthorizedExpert`, with the definition, compose policy and instruction from the D-3 source, not `PROVISIONAL_EXPERTS`
       — `expert-catalog.loopback.test.ts:376`, `:393` (the release's template and version, not in-code ones); `experts.test.ts:213` (definition, policy, instruction)
-- [ ] negative (expert not granted): a key absent from `list_authorized_experts_v1` gets 403 `expert_not_permitted` before the stream opens. The same happens inside `runChat` if the grant disappears between the two reads. In both cases the injected CONFIG_DB `openSql` is called zero times.
-      — not ticked: the refusals are proven, `expert-catalog.loopback.test.ts:402` (zero opens) and `:410` (gone between the two reads),
-      but in the second case CONFIG_DB is opened once, by the first read, while the grant still stood. "Zero times" holds only after the grant is gone
+- [x] negative (expert not granted): a key absent from `list_authorized_experts_v1` gets 403 `expert_not_permitted` before the stream opens. The same happens inside `runChat` if the grant disappears between the two reads. The injected CONFIG_DB `openSql` is called zero times once the grant is gone (wording: supervisor, [#1090](https://github.com/TerraOI/TerraOI/pull/1090)).
+      — `expert-catalog.loopback.test.ts:402` (zero opens) and `:410` (gone between the two reads: only the first read, made while the grant
+      still stood, opened it)
 - [x] negative (other tenant): company1's enabled expert is refused for a company2 session on the company2 host, and the loader's org argument equals `context.organisationId` even when the body or headers carry another org
       — `expert-catalog.loopback.test.ts:418`, `:426` (the loader's org under foreign headers), `:434` (a body naming an org is a 400)
 - [x] negative (deactivated member): `set_tenant_scope` raises 28000, and the catalog yields zero grants (a refusal, not an error)
@@ -214,10 +214,9 @@ Security claims use the loopback harness: 127.0.0.1, `listen(0)`, one listener p
       — 046: 91 (`:476`), 97-99 (`:548`-`:559`)
 
 **PR-5a/5b (gateway bundle)**
-- [ ] positive: with every binding faked, the bundle passes the existing gateway tests unchanged
-      — not ticked: the gateway tests build their own deps and were never run over the bundle. Proven instead: a real gateway
-      call over the bundle `src/platform/gateway/production-bundle.test.ts:199`, and whole chat turns over it
-      `src/app/api/chat/production-gateway.loopback.test.ts:218`-`:275`
+- [x] positive: with every binding faked, a real gateway call and whole chat turns run over the bundle (wording: supervisor, [#1090](https://github.com/TerraOI/TerraOI/pull/1090))
+      — the gateway call `src/platform/gateway/production-bundle.test.ts:199`; the chat turns
+      `src/app/api/chat/production-gateway.loopback.test.ts`, describe "over the production gateway bundle"
 - [x] negative (binding missing): with any one provider secret removed, that adapter is absent (`adapters.has(k) === false`). A `client_confidential` request then leaves zero requests on the DeepSeek, OpenRouter and Workers AI listeners. A `restricted` request with the local box absent is `unavailable` with zero cloud requests, never routed to a lower-clearance or different provider.
       — `src/platform/gateway/production-bundle.test.ts:376` (each secret), `:405` (client-confidential), `:398` (restricted, nothing sent)
 - [x] negative (switch): a provider switched off via `provider_switch_state_v1` gets zero requests on its listener
