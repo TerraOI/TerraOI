@@ -121,7 +121,7 @@ expressible as the `chunk` member of `EvidenceRef`
   it, in the database or in a file. A chunk's text never changes, so version, chunk and span always give
   the quote back.
 - **Evidence is attached only by approving with it.** The reviewer sends `sourceVersionId`, `chunkId` and
-  the exact quote, 1 to 10 of them, to `approve_eval_case_with_evidence_v1`. The database checks that they
+  the exact quote, 1 to 10 of them, to `approve_eval_case_with_evidence_v2`. The database checks that they
   may read each source and that the quote is in the chunk, then derives the span, `dataClass` and
   `projectScope`. The evidence must cover every source the case names, and come from one project.
 - Approval can never attach a source version the reviewer may not read: drafting is already limited to

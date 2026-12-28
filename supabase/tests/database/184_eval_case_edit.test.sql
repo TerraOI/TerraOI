@@ -6,7 +6,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 
-select plan(51);
+select plan(60);
 
 -- ---------------------------------------------------------------- helpers
 create function pg_temp.as_user(p_sub text) returns void language plpgsql as $$
@@ -171,17 +171,17 @@ select is(pg_temp.decide('02', null, 'reject'),
 select is(pg_temp.decide('02', 3, 'reject'),
   '22023: this case was decided or edited since it was read [stale_case]', '17 so is one that names a later revision');
 select is(pg_temp.stored('02'), (select was from before_conflict), '18 a conflict records nothing and changes nothing');
+select ok(
+  to_regprocedure('public.review_eval_case_v1(uuid, uuid, text, jsonb)') is null
+  and not has_function_privilege('authenticated', 'public.approve_eval_case_with_evidence_v1(uuid, uuid, jsonb)', 'execute')
+  and not has_function_privilege('anon', 'public.approve_eval_case_with_evidence_v1(uuid, uuid, jsonb)', 'execute')
+  and not has_function_privilege('service_role', 'public.approve_eval_case_with_evidence_v1(uuid, uuid, jsonb)', 'execute'),
+  '19 nobody can decide without naming a revision: the old functions are gone or not callable');
 select is(
-  pg_temp.try_sql(format('select public.review_eval_case_v1(%L, %L, %L, %L)', '11111111-1111-4111-8111-111111111111',
-                         pg_temp.k('02'), 'edit', '{"question": "Old path?"}'))
-  || ' | ' || (pg_temp.stored('02') = (select was from before_conflict))::text,
-  '22023: this case was decided or edited since it was read [stale_case] | true', '19 the old function, which names no revision, cannot edit');
-select is(
-  pg_temp.try_sql(format('select public.review_eval_case_v1(%L, %L, %L, %L)', '11111111-1111-4111-8111-111111111111',
-                         pg_temp.k('02'), 'reject', '{"reason": "Synthetic."}'))
+  pg_temp.decide('02', 2, 'reject', '{"reason": "Synthetic."}')
   || ' | ' || (select r.revision::text from public.get_eval_case_review_v2(
                  '11111111-1111-4111-8111-111111111111', pg_temp.k('02')) r),
-  'ok | 3', '20 but its other decisions still count as one, so a page that read revision 2 gets the conflict');
+  'ok | 3', '20 a decision on the current revision counts as one, so a page that read revision 2 gets the conflict');
 
 -- ---------------------------------------------------------------- 21-24 a rejection is final
 select is(pg_temp.decide('02', 3, 'edit', '{"question": "Reopen?"}'),
@@ -338,6 +338,40 @@ update public.source_versions set state = 'revoked' where id = '71000000-0000-40
 select pg_temp.as_user('a1');
 select is(pg_temp.decide('08', 1, 'edit', '{"question": "x"}') || ' | ' || pg_temp.decide('08', 1, 'reject'),
   '23514: the source of this case is no longer current | ok', '51 a case whose source was revoked can only be rejected');
+
+-- ---------------------------------------------------------------- 52-60 answer points must name a source (#1078)
+reset role;
+insert into public.eval_cases (id, organisation_id, case_key, expert_key, status, origin, case_type, question, data_class,
+                               created_by, drafted_by, drafted_on, payload)
+select pg_temp.k(v.n), '11111111-1111-4111-8111-111111111111', 'E184-' || v.n, 'uav-expert', 'drafted', v.origin, 'answerable',
+       'Synthetic question about a source?', case when v.n in ('85', '88') then 'client_confidential' else 'public' end, '00000000-0000-4000-8000-0000000000a4', 'builder-agent', '2026-12-28',
+       v.payload::jsonb
+  from (values
+    ('81', 'agent_drafted', (pg_temp.body('{"citationRequired": false}') - 'expectedSource')::text),
+    ('82', 'agent_drafted', '{"expectedAnswerPoints": ["Two passes."], "expectedSource": " \t\n "}'),
+    ('83', 'pilot',         '{"expectedAnswerPoints": ["Two passes."], "expectedSource": null}'),
+    ('84', 'agent_drafted', '{"expectedAnswerPoints": ["Two passes."], "expectedSource": "SYNTH-UAV-0184 page:1"}'),
+    ('85', 'agent_drafted', '{"expectedAnswerPoints": ["Two passes."],
+                              "expectedSource": "sourceVersionId:71000000-0000-4000-8000-000000000002"}'),
+    ('86', 'agent_drafted', '{"expectedAnswerPoints": []}'),
+    ('87', 'pilot',         '{}'),
+    ('88', 'agent_drafted', '{"expectedAnswerPoints": ["Two passes."],
+                              "expectedEvidence": [{"sourceVersionId": "71000000-0000-4000-8000-000000000002"}]}')) as v(n, origin, payload);
+select pg_temp.as_user('a1');
+select is(pg_temp.decide(c.n, 1, 'approve'), c.expected, c.label)
+  from (values
+    ('81', '22023: the answer points of this case name no source', '52 answer points without a source are not approved'),
+    ('82', '22023: the answer points of this case name no source', '53 white space is not a source'),
+    ('83', '22023: the answer points of this case name no source', '54 a pilot case is no exception'),
+    ('84', 'ok', '55 control: a source named in words is enough'),
+    ('86', 'ok', '56 control: no answer points, so there is nothing to give a source for'),
+    ('87', 'ok', '57 control: an ordinary pilot case has none, and is approved')) as c(n, expected, label)
+ order by c.n;
+select is(pg_temp.decide('85', 1, 'approve'), 'ok', '58 control: so is a published version that is named by its id');
+select is(pg_temp.decide('81', 1, 'edit', '{"question": "With a better question?"}') || ' | ' || pg_temp.decide('82', 1, 'reject'),
+  'ok | ok', '59 such a case can still be edited or rejected');
+select is(pg_temp.decide('88', 1, 'approve'), '22023: approve this case with evidence',
+  '60 a source that only the evidence names counts, so this case is sent to the approval with evidence');
 
 select * from finish();
 rollback;

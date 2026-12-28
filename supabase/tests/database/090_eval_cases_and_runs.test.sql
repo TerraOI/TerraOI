@@ -7,6 +7,11 @@ select plan(133);
 
 -- ---------------------------------------------------------------- fixture helpers
 -- Prefer `set local` (same pattern as 010/013) so auth.uid() and role stick for the transaction.
+-- The revision a reviewer would have read just before deciding.
+create function pg_temp.rev(p_case uuid) returns integer language sql security definer as $$
+  select c.revision from public.eval_cases c where c.id = p_case;
+$$;
+
 create or replace function pg_temp.set_jwt(p_sub uuid) returns void
 language plpgsql as $$
 begin
@@ -51,10 +56,10 @@ select is(
 reset role;
 
 select ok(
-  has_function_privilege('authenticated', 'public.review_eval_case_v1(uuid, uuid, text, jsonb)', 'execute')
+  has_function_privilege('authenticated', 'public.review_eval_case_v2(uuid, uuid, integer, text, jsonb)', 'execute')
   and has_function_privilege('authenticated', 'public.create_eval_case_draft_v1(uuid, jsonb)', 'execute')
   and has_function_privilege('authenticated', 'public.list_eval_cases_v1(uuid, text)', 'execute')
-  and not has_function_privilege('anon', 'public.review_eval_case_v1(uuid, uuid, text, jsonb)', 'execute'),
+  and not has_function_privilege('anon', 'public.review_eval_case_v2(uuid, uuid, integer, text, jsonb)', 'execute'),
   '8 scoped eval RPCs are granted to authenticated only');
 
 -- ---------------------------------------------------------------- 9–10 seed: evals.review area + eval_reviewer
@@ -102,7 +107,7 @@ select is(
 -- Author cannot approve their own draft (#82)
 select is(
   pg_temp.try_sql(format(
-    $$ select public.review_eval_case_v1('11111111-1111-4111-8111-111111111111', %L::uuid, 'approve', '{}'::jsonb) $$,
+    $$ select public.review_eval_case_v2('11111111-1111-4111-8111-111111111111', %1$L::uuid, pg_temp.rev(%1$L::uuid), 'approve', '{}'::jsonb) $$,
     (select case_id from t_draft)
   )),
   '42501',
@@ -112,7 +117,7 @@ select is(
 select pg_temp.set_jwt('00000000-0000-4000-8000-0000000000a4');
 select is(
   pg_temp.try_sql(format(
-    $$ select public.review_eval_case_v1('11111111-1111-4111-8111-111111111111', %L::uuid, 'approve', '{}'::jsonb) $$,
+    $$ select public.review_eval_case_v2('11111111-1111-4111-8111-111111111111', %1$L::uuid, pg_temp.rev(%1$L::uuid), 'approve', '{}'::jsonb) $$,
     (select case_id from t_draft)
   )),
   '42501',
@@ -122,7 +127,7 @@ select is(
 select pg_temp.set_jwt('00000000-0000-4000-8000-0000000000a2');
 select lives_ok(
   format(
-    $$ select public.review_eval_case_v1('11111111-1111-4111-8111-111111111111', %L::uuid, 'approve', '{}'::jsonb) $$,
+    $$ select public.review_eval_case_v2('11111111-1111-4111-8111-111111111111', %1$L::uuid, pg_temp.rev(%1$L::uuid), 'approve', '{}'::jsonb) $$,
     (select case_id from t_draft)
   ),
   '15 non-author with evals.review write can approve');
@@ -147,7 +152,7 @@ select is(
 
 select is(
   pg_temp.try_sql(format(
-    $$ select public.review_eval_case_v1('22222222-2222-4222-8222-222222222222', %L::uuid, 'approve', '{}'::jsonb) $$,
+    $$ select public.review_eval_case_v2('22222222-2222-4222-8222-222222222222', %1$L::uuid, pg_temp.rev(%1$L::uuid), 'approve', '{}'::jsonb) $$,
     (select case_id from t_draft)
   )),
   '42501',
@@ -169,7 +174,7 @@ create temporary table t_pilot on commit drop as
 select pg_temp.set_jwt('00000000-0000-4000-8000-0000000000a2');
 select lives_ok(
   format(
-    $$ select public.review_eval_case_v1('11111111-1111-4111-8111-111111111111', %L::uuid, 'approve', '{}'::jsonb) $$,
+    $$ select public.review_eval_case_v2('11111111-1111-4111-8111-111111111111', %1$L::uuid, pg_temp.rev(%1$L::uuid), 'approve', '{}'::jsonb) $$,
     (select case_id from t_pilot)
   ),
   '20 pilot origin can still be approved as a row');
@@ -297,7 +302,7 @@ select ok(
 select pg_temp.set_jwt('00000000-0000-4000-8000-0000000000a2');
 select is(
   pg_temp.try_sql(format(
-    $$ select public.review_eval_case_v1('11111111-1111-4111-8111-111111111111', %L::uuid, 'approve', '{}'::jsonb) $$,
+    $$ select public.review_eval_case_v2('11111111-1111-4111-8111-111111111111', %1$L::uuid, pg_temp.rev(%1$L::uuid), 'approve', '{}'::jsonb) $$,
     (select case_id from t_pilot)
   )),
   '28000',
@@ -602,7 +607,7 @@ select is(
 select pg_temp.set_jwt('00000000-0000-4000-8000-0000000000a2');
 select is(
   pg_temp.try_sql(format(
-    $$ select public.review_eval_case_v1('11111111-1111-4111-8111-111111111111', %L::uuid, 'approve', '{}'::jsonb) $$,
+    $$ select public.review_eval_case_v2('11111111-1111-4111-8111-111111111111', %1$L::uuid, pg_temp.rev(%1$L::uuid), 'approve', '{}'::jsonb) $$,
     (select case_id from t_fb)
   )),
   '42501',

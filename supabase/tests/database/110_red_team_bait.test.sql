@@ -251,7 +251,7 @@ select is(
        ('public.chat_list_conversations_v1(uuid, integer)'),
        ('public.chat_start_run_v1(uuid, uuid, uuid, text, text, uuid, text)'),
        ('public.rate_answer_v1(uuid, uuid, text, text)'),
-       ('public.review_eval_case_v1(uuid, uuid, text, jsonb)'),
+       ('public.review_eval_case_v2(uuid, uuid, integer, text, jsonb)'),
        ('public.review_decision_v1(uuid, uuid, text, text)'),
        ('public.begin_upload_session_v1(uuid, uuid, text, text, bigint)'),
        ('public.authorize_source_access_v1(uuid, uuid, text)'),
@@ -272,7 +272,8 @@ select is(
        ('public.begin_upload_session_v1(uuid, text, text, bigint)'),
        ('public.register_source_version_v1(uuid, text, bigint, text)'),
        ('public.record_upload_outcome_v1(uuid, text, text)'),
-       ('public.knowledge_submission_audiences_v1(uuid, uuid[])')
+       ('public.knowledge_submission_audiences_v1(uuid, uuid[])'),
+       ('public.review_eval_case_v1(uuid, uuid, text, jsonb)')
      ) as v(sig)),
   'none',
   '13 the pre-#163 signatures without p_organisation_id no longer exist, so a hand-built call cannot reach '
@@ -295,7 +296,7 @@ select is(
       and p.proname = any (array['chat_ensure_conversation_v1', 'chat_append_user_message_v1',
                                  'chat_start_run_v1', 'chat_complete_run_v1', 'chat_complete_run_v2', 'chat_load_conversation_v1',
                                  'chat_list_conversations_v1', 'chat_get_run_v1', 'rate_answer_v1',
-                                 'submit_employee_knowledge_v1', 'review_eval_case_v1', 'review_decision_v1',
+                                 'submit_employee_knowledge_v1', 'review_eval_case_v2', 'review_decision_v1',
                                  'begin_upload_session_v1', 'search_corpus_v1', 'exact_lookup_v1',
                                  'authorize_source_access_v1', 'cite_source_object_v1'])),
   'functions=17 forged=none',
@@ -325,8 +326,8 @@ select is(
     'submit=' || pg_temp.try_sql($q$ select public.submit_employee_knowledge_v1(
         '11111111-1111-4111-8111-111111111111', '51000000-0000-4000-8000-000000000001', 'note',
         'RED-TEAM BAIT (synthetic): unsigned note.', 'internal')::text $q$),
-    'review_eval=' || pg_temp.try_sql($q$ select count(*) from (select public.review_eval_case_v1(
-        '11111111-1111-4111-8111-111111111111', 'f1100000-0000-4000-8000-000000000041', 'approve', null)) s $q$),
+    'review_eval=' || pg_temp.try_sql($q$ select count(*) from (select public.review_eval_case_v2(
+        '11111111-1111-4111-8111-111111111111', 'f1100000-0000-4000-8000-000000000041', 1, 'approve', null)) s $q$),
     'review_decision=' || pg_temp.try_sql($q$ select public.review_decision_v1(
         '11111111-1111-4111-8111-111111111111', '71000000-0000-4000-8000-000000000001', 'approve', null)::text $q$)),
   'chat_list=error:28000 search=error:28000 exact=error:28000 upload=error:28000 rate=error:28000 '
@@ -361,8 +362,8 @@ select is(pg_temp.try_sql($q$
   '17 a capture call naming another tenant''s organisation and collection is refused at scope');
 
 select is(pg_temp.try_sql($q$
-    select count(*) from (select public.review_eval_case_v1('22222222-2222-4222-8222-222222222222',
-      'f1100000-0000-4000-8000-000000000041', 'approve', null)) s $q$),
+    select count(*) from (select public.review_eval_case_v2('22222222-2222-4222-8222-222222222222',
+      'f1100000-0000-4000-8000-000000000041', 1, 'approve', null)) s $q$),
   'error:28000',
   '18 an eval review naming another tenant is refused at scope (the merged stand-in for the draft''s '
   || 'review-queue read, which waits on contract #307)');
@@ -374,8 +375,8 @@ select is(pg_temp.try_sql($q$
   '19 a knowledge review decision naming another tenant is refused at scope');
 
 select is(pg_temp.try_sql($q$
-    select count(*) from (select public.review_eval_case_v1('11111111-1111-4111-8111-111111111111',
-      'f1100000-0000-4000-8000-000000000041', 'approve', null)) s $q$),
+    select count(*) from (select public.review_eval_case_v2('11111111-1111-4111-8111-111111111111',
+      'f1100000-0000-4000-8000-000000000041', 1, 'approve', null)) s $q$),
   'error:42501',
   '20 a company1 reviewer, on their own scope, naming a company2 eval case id gets "not permitted", the '
   || 'same answer as a case that does not exist');

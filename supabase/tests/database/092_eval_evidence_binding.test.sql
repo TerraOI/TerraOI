@@ -38,12 +38,16 @@ language sql as $$
     'span', jsonb_build_object('startChar', p_start, 'endChar', p_end)));
 $$;
 
+-- The revision a reviewer would have read just before deciding.
+create function pg_temp.rev(p_case uuid) returns integer language sql security definer as $$
+  select c.revision from public.eval_cases c where c.id = p_case;
+$$;
 -- 'ok', or the SQLSTATE and the message: both must match for two refusals to be indistinguishable.
 create function pg_temp.bind(p_case uuid, p_evidence jsonb,
                              p_org uuid default '11111111-1111-4111-8111-111111111111') returns text
 language plpgsql as $$
 begin
-  perform public.approve_eval_case_with_evidence_v1(p_org, p_case, p_evidence);
+  perform public.approve_eval_case_with_evidence_v2(p_org, p_case, pg_temp.rev(p_case), p_evidence);
   return 'ok';
 exception when others then
   return sqlstate || ': ' || sqlerrm;
@@ -51,7 +55,7 @@ end;
 $$;
 create function pg_temp.review(p_case uuid, p_decision text) returns text language plpgsql as $$
 begin
-  perform public.review_eval_case_v1('11111111-1111-4111-8111-111111111111', p_case, p_decision, '{}'::jsonb);
+  perform public.review_eval_case_v2('11111111-1111-4111-8111-111111111111', p_case, pg_temp.rev(p_case), p_decision, '{}'::jsonb);
   return 'ok';
 exception when others then
   return sqlstate || ': ' || sqlerrm;
@@ -194,9 +198,9 @@ values ('11111111-1111-4111-8111-111111111111', pg_temp.k('08'), '00000000-0000-
 
 -- ---------------------------------------------------------------- 1-4 privileges and shape
 select ok(
-  has_function_privilege('authenticated', 'public.approve_eval_case_with_evidence_v1(uuid, uuid, jsonb)', 'execute')
-  and not has_function_privilege('anon', 'public.approve_eval_case_with_evidence_v1(uuid, uuid, jsonb)', 'execute')
-  and not has_function_privilege('service_role', 'public.approve_eval_case_with_evidence_v1(uuid, uuid, jsonb)', 'execute'),
+  has_function_privilege('authenticated', 'public.approve_eval_case_with_evidence_v2(uuid, uuid, integer, jsonb)', 'execute')
+  and not has_function_privilege('anon', 'public.approve_eval_case_with_evidence_v2(uuid, uuid, integer, jsonb)', 'execute')
+  and not has_function_privilege('service_role', 'public.approve_eval_case_with_evidence_v2(uuid, uuid, integer, jsonb)', 'execute'),
   '1 the approval is granted to authenticated only (FAQ-0010)');
 select is(
   (select count(*)::int
