@@ -10,6 +10,7 @@ import { toRunAttemptAudits, type GatewayRunAuditMeta } from "@/platform/gateway
 
 import type { CorpusSearch, GatewayBundle, RetrievalDiagnostics, RetrievalOutcome } from "./deps";
 import type { composePolicy, ExpertAccess } from "./experts";
+import type { StoredSearchText } from "./store";
 
 /**
  * Search, compose and verify for one question: the part of a turn that chat and an eval run share
@@ -67,6 +68,8 @@ export interface AnswerPipelineResult {
   corpusGenerations: number[];
   /** Absent when the question had no earlier messages. */
   searchRewrite?: SearchRewrite;
+  /** What was searched, when it is not the question itself. For the run row, never for a log (#909). */
+  searchText: StoredSearchText | null;
 }
 
 /**
@@ -172,11 +175,20 @@ export async function runAnswerPipeline(input: AnswerPipelineInput, deps: Answer
         notComposed: undefined,
         ledgerFault: "compose_failed",
         corpusGenerations: [],
+        searchText: null,
       };
     }
   }
   const searchRewrite: SearchRewrite | undefined =
     history === null ? "history_unavailable" : rewrite?.status === "skipped" ? rewrite.reason : rewrite?.status;
+  const searchText: StoredSearchText | null =
+    rewrite === null || rewrite.searchedQuery === rewrite.originalQuery
+      ? null
+      : {
+          text: rewrite.searchedQuery,
+          dataClass: rewrite.searchedQueryDataClass,
+          origin: rewrite.status === "skipped" ? rewrite.reason : rewrite.status,
+        };
 
   // Retrieval through T-114's seam, narrowed to the expert's service and collections (D-13). A
   // search that did not run ends `unavailable`, never as a corpus that cannot answer (ADR-0009).
@@ -327,5 +339,5 @@ export async function runAnswerPipeline(input: AnswerPipelineInput, deps: Answer
     }
   }
 
-  return { answer, audit, notComposed, ledgerFault, corpusGenerations, searchRewrite };
+  return { answer, audit, notComposed, ledgerFault, corpusGenerations, searchRewrite, searchText };
 }

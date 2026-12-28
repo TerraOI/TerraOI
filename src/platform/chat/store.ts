@@ -15,7 +15,8 @@ import {
  * sanctioned way to call a tenant-scoped RPC (T-101c, FAQ-0011, #163).
  *
  * Every method here maps one-to-one onto an RPC that `20261120216000_chat_persistence.sql` creates
- * (`ensureConversation`: `20261226010000_conversation_stored_project.sql`), and their suite is `035_chat_persistence.test.sql`. The pairing is the design: the SQL
+ * (`ensureConversation`: `20261226010000_conversation_stored_project.sql`, `completeRun`:
+ * `20261228090000_stored_search_text.sql`), and their suite is `035_chat_persistence.test.sql`. The pairing is the design: the SQL
  * owns every authorization decision (tenant scope, active membership, the `chat.ask` permission area,
  * conversation ownership, project audience, source readability, data class), and this module is a
  * transport that cannot change any of them. It sends no `p_organisation_id` of its own —
@@ -172,11 +173,20 @@ export const CHAT_RPCS = {
   ensureConversation: "chat_ensure_conversation_v2",
   appendUserMessage: "chat_append_user_message_v1",
   startRun: "chat_start_run_v1",
-  completeRun: "chat_complete_run_v1",
+  completeRun: "chat_complete_run_v2",
   getRun: "chat_get_run_v1",
   loadConversation: "chat_load_conversation_v1",
   listConversations: "chat_list_conversations_v1",
 } as const;
+
+/** What was searched for a follow-up when it is not the question itself, for the run row only (#1075). */
+export interface StoredSearchText {
+  text: string;
+  /** Highest class of the messages the text was made from. */
+  dataClass: DataClass;
+  /** `condensed`, or why no model rewrote the question. */
+  origin: string;
+}
 
 export interface ChatStore {
   ensureConversation(
@@ -200,7 +210,7 @@ export interface ChatStore {
   ): Promise<StoreResult<string>>;
   completeRun(
     context: TenantContext,
-    input: { runId: string; answer: z.infer<typeof Answer> },
+    input: { runId: string; answer: z.infer<typeof Answer>; searchText: StoredSearchText | null },
   ): Promise<StoreResult<CompletedRun>>;
   getRun(context: TenantContext, input: { runId: string }): Promise<StoreResult<StoredRun>>;
   loadConversation(
@@ -308,7 +318,13 @@ export function createChatStore(
 
     async completeRun(context, input) {
       const rpc = CHAT_RPCS.completeRun;
-      const outcome = await call(rpc, context, { p_run_id: input.runId, p_answer: input.answer });
+      const outcome = await call(rpc, context, {
+        p_run_id: input.runId,
+        p_answer: input.answer,
+        p_search_text: input.searchText?.text ?? null,
+        p_search_text_data_class: input.searchText?.dataClass ?? null,
+        p_search_text_origin: input.searchText?.origin ?? null,
+      });
       if (!outcome.ok) return refused(outcome, rpc);
       return parseWith(CompletedShape, outcome.data, rpc);
     },

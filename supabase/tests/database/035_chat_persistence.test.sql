@@ -480,12 +480,12 @@ select is_empty($$
 -- `pg_get_function_identity_arguments` on this Postgres prints the **parameter names**
 -- (`chat_get_run_v1(p_organisation_id uuid, p_run_id uuid)`), and `oid::regprocedure::text` prints a
 -- search-path-resident function **unqualified** with **no space after the commas**. Both are rendering
--- details of a version, not facts about a signature. So the comparison below is by identity: the eight
+-- details of a version, not facts about a signature. So the comparison below is by identity: the nine
 -- functions are named with the same regprocedure literals 001 rule 32 lists, resolved to oids, and the
 -- assertion counts matches rather than comparing printed text.
 -- `n/m` is the whole assertion: m counts every chat function authenticated can execute, n counts how
--- many of those are one of the nine named here (the same regprocedure literals 001 rule 32 lists). A
--- guard or trigger function gaining EXECUTE makes it 9/10; a lost grant makes it 8/9. Counting by oid
+-- many of those are one of the ten named here (the same regprocedure literals 001 rule 32 lists). A
+-- guard or trigger function gaining EXECUTE makes it 10/11; a lost grant makes it 9/10. Counting by oid
 -- rather than by the rendered signature text keeps it independent of how a version chooses to print
 -- argument names.
 select is(
@@ -501,6 +501,7 @@ select is(
         and p.oid = any (array[
                 'public.chat_append_user_message_v1(uuid, uuid, text, text, text)',
                 'public.chat_complete_run_v1(uuid, uuid, jsonb)',
+                'public.chat_complete_run_v2(uuid, uuid, jsonb, text, text, text)',
                 'public.chat_ensure_conversation_v1(uuid, uuid, text, uuid)',
                 'public.chat_ensure_conversation_v2(uuid, uuid, text, uuid)',
                 'public.chat_get_run_v1(uuid, uuid)',
@@ -516,8 +517,8 @@ select is(
        join pg_namespace n on n.oid = p.pronamespace
       where n.nspname = 'public' and p.proname like 'chat_%' and p.prokind = 'f'
         and has_function_privilege('anon', p.oid, 'EXECUTE')),
-  '9/9 anon:0',
-  '13 exactly the eight scoped RPCs and the withhold helper are executable by authenticated and no guard or trigger function '
+  '10/10 anon:0',
+  '13 exactly the nine scoped RPCs and the withhold helper are executable by authenticated and no guard or trigger function '
   || 'is, and anon holds none of them. Those signatures are the rows added to '
   || '001_function_privileges.test.sql rule 32 in the same PR (#60, FAQ-0010)');
 

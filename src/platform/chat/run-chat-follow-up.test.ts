@@ -87,6 +87,10 @@ async function turn(options: { loaded?: StoreResult<unknown>; scripts?: Scripts;
 }
 
 const promptOf = (call: { messages: readonly { text: string }[] } | undefined) => (call?.messages ?? []).map((message) => message.text).join("\n");
+const storedText = ({ store }: Awaited<ReturnType<typeof turn>>) => {
+  const completion = store.calls.find((call) => call.name === "completeRun");
+  return (completion?.input as { searchText: unknown }).searchText;
+};
 const rewriteOf = (outcome: Awaited<ReturnType<typeof turn>>["outcome"]) => (outcome.kind === "delivered" ? outcome.searchRewrite : outcome.kind);
 
 describe("a follow-up question in chat (T-216)", () => {
@@ -156,6 +160,29 @@ describe("a follow-up question in chat (T-216)", () => {
     expect(searched).toEqual([]);
     expect(store.completed).toEqual([]);
     expect(audit.commits()).toEqual([]);
+  });
+
+  it("stores what was searched instead of the question, with the highest class of its messages", async () => {
+    const quotesConfidential = await turn({ loaded: historyOf([user(1, FIRST), reply(2, "The short baseline uses 60 m.", "client_confidential"), asked(3)]) });
+    expect(storedText(quotesConfidential)).toEqual({ text: REWRITE, dataClass: "client_confidential", origin: "condensed" });
+    expect(storedText(await turn({ found: false }))).toEqual({ text: REWRITE, dataClass: "internal", origin: "condensed" });
+    expect(storedText(await turn({ found: false, scripts: { local_box: failingBox() } }))).toEqual({
+      text: `${FIRST}\n${FOLLOW_UP}`,
+      dataClass: "internal",
+      origin: "unavailable",
+    });
+  });
+
+  it("stores no search text when the question itself was searched", async () => {
+    const same = { local_box: fakeAdapter("local_box", [answered(FOLLOW_UP, "open-weights-alpha")]) };
+    const tooLong = historyOf([user(1, "x".repeat(1_990)), asked(3)]);
+    const searchedAsAsked = [
+      { loaded: historyOf([asked(1)]) },
+      { loaded: { ok: false, kind: "backend", detail: "x" } as const },
+      { loaded: tooLong, scripts: { local_box: failingBox() } },
+      { scripts: same },
+    ];
+    for (const options of searchedAsAsked) expect(storedText(await turn({ found: false, ...options }))).toBeNull();
   });
 
   it("logs how the search text was made, and none of its words", async () => {
