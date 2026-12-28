@@ -443,14 +443,14 @@ isOneToOne: false
                   ]
                 },"eval_runs": {
                   Row: {
-                    "asker": string,"chain_config": NonNullable<Json>,"corpus_generation": string,"created_at": string,"expert_key": string,"expert_version": string,"finished_at": string | null,"id": string,"index_generations": (number)[],"organisation_id": string,"started_at": string,"status": string
+                    "asker": string,"chain_config": NonNullable<Json>,"corpus_check": string | null,"corpus_generation": string,"created_at": string,"expert_key": string,"expert_version": string,"finished_at": string | null,"id": string,"index_generations": (number)[],"organisation_id": string,"started_at": string,"status": string
                   }
                   ComputedFields: never
                   Insert: {
-                    "asker"?: string,"chain_config"?: NonNullable<Json>,"corpus_generation": string,"created_at"?: string,"expert_key": string,"expert_version": string,"finished_at"?: string | null,"id"?: string,"index_generations"?: (number)[],"organisation_id": string,"started_at"?: string,"status"?: string
+                    "asker"?: string,"chain_config"?: NonNullable<Json>,"corpus_check"?: string | null,"corpus_generation": string,"created_at"?: string,"expert_key": string,"expert_version": string,"finished_at"?: string | null,"id"?: string,"index_generations"?: (number)[],"organisation_id": string,"started_at"?: string,"status"?: string
                   }
                   Update: {
-                    "asker"?: string,"chain_config"?: NonNullable<Json>,"corpus_generation"?: string,"created_at"?: string,"expert_key"?: string,"expert_version"?: string,"finished_at"?: string | null,"id"?: string,"index_generations"?: (number)[],"organisation_id"?: string,"started_at"?: string,"status"?: string
+                    "asker"?: string,"chain_config"?: NonNullable<Json>,"corpus_check"?: string | null,"corpus_generation"?: string,"created_at"?: string,"expert_key"?: string,"expert_version"?: string,"finished_at"?: string | null,"id"?: string,"index_generations"?: (number)[],"organisation_id"?: string,"started_at"?: string,"status"?: string
                   }
                   Relationships: [
                     {
@@ -1744,6 +1744,11 @@ isOneToOne: false
                            },
 "eval_case_text_list_ok":
 { Args: { "p_list": Json,"p_min": number }; Returns: boolean
+                           },
+"eval_corpus_state_v1":
+{ Args: { "p_collection_ids": (string)[],"p_organisation_id": string,"p_service_key": string }; Returns: {
+              "o_passages": number,"o_state": string,"o_versions": number
+            }[]
                            },
 "eval_marking_cases":
 { Args: { "p_run_id": string }; Returns: {
