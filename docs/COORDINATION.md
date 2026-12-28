@@ -211,7 +211,7 @@ One file per packet under `supabase/tests/database/`. Claim a new number in the 
 | 150 | `150_dead_copy_upload` | T-112 with T-211 ([#643](https://github.com/TerraOI/TerraOI/issues/643), [#882](https://github.com/TerraOI/TerraOI/issues/882); a document whose processing ended is marked failed, and a dead copy does not block a new upload) |
 | 151 | `151_review_earlier_copy` | T-205 with T-213 ([#643](https://github.com/TerraOI/TerraOI/issues/643); the review queue names an identical file that was rejected or revoked before) |
 | 155 | `155_passage_read_policies` | T-114 ([#918](https://github.com/TerraOI/TerraOI/issues/918); the read policies on passages and vectors work out the readable versions once per query, and give the same rows as before) |
-| 160 | `160_form_ingestion` | T-113 with T-301 ([#535](https://github.com/TerraOI/TerraOI/issues/535); a submitted form gets one index job and reaches review; notes wait) |
+| 160 | `160_form_ingestion` | T-113 with T-301 ([#535](https://github.com/TerraOI/TerraOI/issues/535); a submitted form gets one index job and reaches review) |
 | 162 | `162_joined_models` | T-114 ([#919](https://github.com/TerraOI/TerraOI/issues/919); a question about one model finds a passage that writes two models joined) |
 | 165 | `165_raise_stored_answers` | T-213 ([#938](https://github.com/TerraOI/TerraOI/issues/938); a class raise also raises the stored answers that cite the raised documents) |
 | 166 | `166_raise_during_answer` | T-213 ([#938](https://github.com/TerraOI/TerraOI/issues/938); two sessions at once: an answer completed beside a class raise) |
@@ -236,9 +236,12 @@ One file per packet under `supabase/tests/database/`. Claim a new number in the 
 | 190 | `190_review_hidden_cells` | T-212 with T-205 ([#463](https://github.com/TerraOI/TerraOI/issues/463); the review page says which text comes from hidden spreadsheet cells) |
 | 191 | `191_erase_conversation` | T-407 ([#687](https://github.com/TerraOI/TerraOI/issues/687); the owner erases one conversation) |
 | 192 | `192_erase_document` | T-407 ([#687](https://github.com/TerraOI/TerraOI/issues/687); the owner erases one document) |
+| 193 | `193_source_authority` | T-217 ([#708](https://github.com/TerraOI/TerraOI/issues/708); how authoritative a source version is, who may say so, and the record of each change) |
 | 194 | `194_erase_person` | T-407 ([#687](https://github.com/TerraOI/TerraOI/issues/687); the owner erases one person from one organization) |
+| 195 | `195_authority_search` | T-217 ([#708](https://github.com/TerraOI/TerraOI/issues/708); both searches say how authoritative each passage is, and the authority filter works) |
 | 196 | `196_erase_organisation` | T-407 ([#687](https://github.com/TerraOI/TerraOI/issues/687); the owner erases one suspended organization) |
 | 197 | `197_note_ingestion` | T-113 with T-302 ([#535](https://github.com/TerraOI/TerraOI/issues/535); an approved note is indexed, follows the publication policy and is found in search) |
+| 200 | `200_reported_down_providers` | T-314 ([#1036](https://github.com/TerraOI/TerraOI/issues/1036); the providers that the newest scheduled check found down, for the chain) |
 
 Five pgTAP traps, the first two of which each cost [#149](https://github.com/TerraOI/TerraOI/pull/149) a full CI round, written down so they stop being tribal knowledge:
 

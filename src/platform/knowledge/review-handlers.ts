@@ -2,6 +2,7 @@ import { z } from "zod";
 
 import type { TenantContext } from "@/contracts/tenant-context";
 import { readCappedBody } from "@/platform/identity/http-response";
+import { SourceAuthority } from "@/platform/retrieval/source-authority";
 import type {
   TenantFailureReason,
   TenantResolution,
@@ -32,6 +33,7 @@ const DecisionBody = z.strictObject({
   reason: Reason.optional(),
 });
 const PublishBody = z.strictObject({ sourceVersionId: UUID });
+const AuthorityBody = z.strictObject({ sourceVersionId: UUID, authority: SourceAuthority });
 const RevokeBody = z.strictObject({
   sourceId: UUID,
   reason: Reason.optional(),
@@ -272,4 +274,22 @@ export async function handleReclassCollection(request: Request, deps: ReviewDeps
   });
   if (!outcome.ok) return mapRpcFailure(outcome.kind, outcome.message);
   return reply(200, "ok", { auditId: outcome.id });
+}
+
+export async function handleSetSourceAuthority(request: Request, deps: ReviewDeps): Promise<Response> {
+  const gated = await gate(request, deps);
+  if (!gated.ok) return gated.response;
+  const body = await readJsonBody(request);
+  if (!body.ok) return body.response;
+  const parsed = AuthorityBody.safeParse(body.value);
+  if (!parsed.success) return reply(400, "invalid_request");
+
+  const outcome = await deps.client.setSourceAuthority({
+    context: gated.context,
+    accessToken: gated.token,
+    sourceVersionId: parsed.data.sourceVersionId,
+    authority: parsed.data.authority,
+  });
+  if (!outcome.ok) return mapRpcFailure(outcome.kind, outcome.message);
+  return reply(200, "ok", { changed: outcome.changed });
 }

@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { createTenantContext, type TenantContext } from "@/contracts/tenant-context";
 import type { FetchImpl } from "@/platform/tenancy/tenant-rpc";
 
-import { listReviewQueue, listUploadCollections } from "./document-lists";
+import { listPublishedSources, listReviewQueue, listUploadCollections } from "./document-lists";
 
 /** #554 / ADR-0019: the clients for the two reads behind the document pages. */
 
@@ -64,6 +64,8 @@ const waiting = {
   text_missing: null,
   content_may_be_missing: false,
   includes_hidden: false,
+  authority: "unclassified",
+  authority_choices: ["unclassified", "vendor_manual"],
 };
 
 describe("listUploadCollections", () => {
@@ -115,11 +117,13 @@ describe("listReviewQueue", () => {
           textMissing: null,
           contentMayBeMissing: false,
           includesHidden: false,
+          authority: "unclassified",
+          authorityChoices: ["unclassified", "vendor_manual"],
         },
       ],
     });
     expect(calls[0]).toMatchObject({
-      url: "https://postgrest.test/rpc/list_knowledge_review_queue_v4",
+      url: "https://postgrest.test/rpc/list_knowledge_review_queue_v5",
       body: { p_organisation_id: ORG },
     });
   });
@@ -171,6 +175,15 @@ describe("listReviewQueue", () => {
     expect(await listReviewQueue(caller, backend(200, unanswered).deps)).toEqual({ ok: false, reason: "unavailable" });
   });
 
+  it.each([
+    ["an unknown authority", { authority: "sop" }],
+    ["no authority", { authority: undefined }],
+    ["an unknown choice", { authority_choices: ["unclassified", "sop"] }],
+    ["no answer on the choices", { authority_choices: undefined }],
+  ])("fails closed on %s (#708)", async (_what, over) => {
+    expect(await listReviewQueue(caller, backend(200, [{ ...waiting, ...over }]).deps)).toEqual({ ok: false, reason: "unavailable" });
+  });
+
   it("reads an empty queue as empty", async () => {
     expect(await listReviewQueue(caller, backend(200, []).deps)).toEqual({ ok: true, hasMore: false, items: [] });
   });
@@ -191,5 +204,53 @@ describe("listReviewQueue", () => {
     const { calls, deps } = backend(200, []);
     expect(await listReviewQueue({ ...caller, accessToken: "" }, deps)).toEqual({ ok: false, reason: "unavailable" });
     expect(calls).toEqual([]);
+  });
+});
+
+describe("listPublishedSources (#708)", () => {
+  const published = {
+    source_version_id: VERSION,
+    collection_name: "UAV reference",
+    project_name: null,
+    kind: "note",
+    filename: null,
+    published_at: "2026-12-20T09:30:00+00:00",
+    excerpt: "Synthetic text.",
+    authority: "field_note",
+    authority_choices: ["unclassified", "field_note"],
+    has_more: true,
+  };
+
+  it("reads the newest page, and the page after a version", async () => {
+    const { calls, deps } = backend(200, [published]);
+    expect(await listPublishedSources(caller, null, deps)).toEqual({
+      ok: true,
+      hasMore: true,
+      items: [
+        {
+          sourceVersionId: VERSION,
+          collectionName: "UAV reference",
+          projectName: null,
+          kind: "note",
+          filename: null,
+          publishedAt: published.published_at,
+          excerpt: "Synthetic text.",
+          authority: "field_note",
+          authorityChoices: ["unclassified", "field_note"],
+        },
+      ],
+    });
+    await listPublishedSources(caller, VERSION, deps);
+    expect(calls.map(({ url, body }) => [url.split("/").pop(), body])).toEqual([
+      ["list_published_sources_v1", { p_organisation_id: ORG }],
+      ["list_published_sources_v1", { p_organisation_id: ORG, p_before: VERSION }],
+    ]);
+  });
+
+  it("fails closed on an unknown authority, and tells a refusal from an outage", async () => {
+    const unavailable = { ok: false, reason: "unavailable" };
+    expect(await listPublishedSources(caller, null, backend(200, [{ ...published, authority: "sop" }]).deps)).toEqual(unavailable);
+    expect(await listPublishedSources(caller, null, backend(500, {}).deps)).toEqual(unavailable);
+    expect(await listPublishedSources(caller, null, backend(403, { code: "42501" }).deps)).toEqual({ ok: false, reason: "not_permitted" });
   });
 });

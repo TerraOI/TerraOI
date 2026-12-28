@@ -75,7 +75,10 @@ describe("OwnSubmissions", () => {
     expect(text(1)).toContain("<b>Mine</b>");
     expect(text(2)).toMatch(/Rejected/);
     expect(text(2)).toContain("Out of <i>date</i>");
-    expect(text(3)).toMatch(/Approved, not searchable yet/);
+    // #535: the stored state does not say whether the document's own review is done, so the row does not either.
+    expect(text(3)).toMatch(/Approved/);
+    expect(text(3)).not.toMatch(/searchable/);
+    expect(document.body.textContent).toMatch(/chat can use an approved submission once it is processed/i);
     expect(text(4)).toMatch(/Withdrawn/);
     expect(document.body.textContent).toMatch(/Older submissions are not shown/);
     // No author row and no action: there is no withdraw route on main.

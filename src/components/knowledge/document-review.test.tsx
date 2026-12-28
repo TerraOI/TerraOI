@@ -31,6 +31,8 @@ const item = (over: Partial<ReviewQueueItem> = {}): ReviewQueueItem => ({
   textMissing: null,
   contentMayBeMissing: false,
   includesHidden: false,
+  authority: "unclassified",
+  authorityChoices: ["unclassified", "company_procedure", "client_specification", "vendor_manual", "field_note"],
   ...over,
 });
 const show = (...items: ReviewQueueItem[]) => render(<DocumentReview items={items} hasMore={false} />);
@@ -38,6 +40,8 @@ const ok = () => Response.json({});
 const refused = (status: number, code: string) => Response.json({ error: { code, message: "server text" } }, { status });
 const press = (name: RegExp) => fireEvent.click(screen.getByRole("button", { name }));
 const calls = () => fetchMock.mock.calls.map(([url, init]) => [url, JSON.parse(init.body)]);
+const kind = () => screen.getByRole<HTMLSelectElement>("combobox", { name: /^Kind of source/ });
+const choose = (value: string) => fireEvent.change(kind(), { target: { value } });
 const text = () => document.body.textContent ?? "";
 
 beforeEach(() => vi.stubGlobal("fetch", fetchMock));
@@ -155,6 +159,85 @@ describe("DocumentReview", () => {
     expect(screen.queryByRole("heading", { name: "synthetic.pdf" })).toBeNull();
     expect(screen.getByRole("heading", { name: "other.pdf" })).toBeTruthy();
     expect(refresh).toHaveBeenCalled();
+  });
+
+  it("offers the values this reviewer may choose, and starts at the current one (#708)", () => {
+    show(item({ authority: "vendor_manual", authorityChoices: ["unclassified", "vendor_manual", "field_note"] }));
+    expect(kind().value).toBe("vendor_manual");
+    expect([...kind().options].map((option) => option.text)).toEqual(["Not classified", "Vendor manual", "Field note"]);
+    expect(text()).toContain("only another reviewer can call it a company procedure");
+    cleanup();
+    show(item());
+    expect(kind().value).toBe("unclassified");
+    expect(text()).not.toContain("another reviewer can call it");
+  });
+
+  it.each(["note", "form_submission"] as const)("does not send a %s to another reviewer for a value it cannot have (#708)", (what) => {
+    show(item({ kind: what, authorityChoices: ["unclassified", "field_note"] }));
+    expect(text()).not.toContain("another reviewer");
+  });
+
+  it("sets the chosen authority before it approves and publishes (#708)", async () => {
+    fetchMock.mockImplementation(async () => ok());
+    show(item());
+    choose("company_procedure");
+    press(/^Approve/);
+    await screen.findByText(/was published/);
+    expect(calls()).toEqual([
+      ["/api/knowledge/review/authority", { sourceVersionId: A, authority: "company_procedure" }],
+      ["/api/knowledge/review/decision", { sourceVersionId: A, decision: "approve" }],
+      ["/api/knowledge/review/publish", { sourceVersionId: A }],
+    ]);
+  });
+
+  it("approves nothing when the authority was refused (#708)", async () => {
+    fetchMock.mockResolvedValueOnce(refused(503, "backend_failure"));
+    show(item());
+    choose("vendor_manual");
+    press(/^Approve/);
+    expect((await screen.findByRole("alert")).textContent).toContain("could not be confirmed");
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(kind().value).toBe("vendor_manual");
+  });
+
+  it("does not set it twice after a failed approval, and sets it back when the reviewer does (#708)", async () => {
+    fetchMock.mockResolvedValueOnce(ok()).mockResolvedValueOnce(refused(503, "backend_failure"));
+    show(item());
+    choose("vendor_manual");
+    press(/^Approve/);
+    await screen.findByRole("alert");
+    fetchMock.mockResolvedValueOnce(refused(503, "backend_failure"));
+    press(/^Approve/);
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(3));
+    await screen.findByRole("alert");
+    expect(calls()[2]![0]).toBe("/api/knowledge/review/decision");
+    fetchMock.mockImplementation(async () => ok());
+    choose("unclassified");
+    press(/^Approve/);
+    await screen.findByText(/was published/);
+    expect(calls()[3]).toEqual(["/api/knowledge/review/authority", { sourceVersionId: A, authority: "unclassified" }]);
+  });
+
+  it("can still change it on an approved document, and never sends it with a rejection (#708)", async () => {
+    fetchMock.mockImplementation(async () => ok());
+    show(item({ approved: true }), item({ sourceVersionId: B, filename: "other.pdf" }));
+    const [first, second] = screen.getAllByRole<HTMLSelectElement>("combobox");
+    fireEvent.change(first!, { target: { value: "field_note" } });
+    press(/^Publish: synthetic/);
+    await screen.findByText(/was published/);
+    fireEvent.change(second!, { target: { value: "field_note" } });
+    fireEvent.change(screen.getByLabelText(/Reason/), { target: { value: "Wrong site." } });
+    press(/^Reject/);
+    await screen.findByText("other.pdf was rejected.");
+    expect(calls().map(([url]) => url.split("/").pop())).toEqual(["authority", "publish", "decision"]);
+  });
+
+  it("shows the value, and no choice, to a person who may not set one (#708)", () => {
+    show(item({ mayDecide: false, authority: "company_procedure", authorityChoices: ["unclassified", "vendor_manual"] }));
+    show(item({ approved: true, mayDecide: false, authority: "vendor_manual" }));
+    expect(screen.queryByRole("combobox")).toBeNull();
+    expect(text()).toContain("Company procedure");
+    expect(text()).toContain("Vendor manual");
   });
 
   it("does not publish when the approval was refused", async () => {

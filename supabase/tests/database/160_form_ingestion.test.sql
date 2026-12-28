@@ -179,47 +179,39 @@ select lives_ok($q$ select public.publish_knowledge_version_v1('11111111-1111-41
   '13 and publishes it, so an approved form can be published');
 reset role;
 
--- ---------------------------------------------------------------- 14-17 notes wait, and block nothing
-set local role authenticated;
-set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a2';
-insert into fx select 'note', public.submit_employee_knowledge_v1('11111111-1111-4111-8111-111111111111',
-  '51000000-0000-4000-8000-000000000001', 'note', 'Synthetic 535 note.', 'public', '{}'::uuid[], null, null);
-set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a1';
-select public.review_knowledge_submission_v1('11111111-1111-4111-8111-111111111111',
-  (select id from fx where name = 'note'), 'approve', null);
-reset role;
--- 150 more, more than one dispatch can take, all older than the form after them.
+-- ---------------------------------------------------------------- 14-17 events of a kind not in the list
+-- No path writes a connector source yet, so its kind is not in job_api.dispatched_events. 150 of them are more
+-- than one dispatch can take, and all are older than the form after them. Approved notes are 197.
 insert into public.knowledge_sources (id, organisation_id, collection_id, kind, owner_user_id)
   select pg_temp.id('a5', n), '11111111-1111-4111-8111-111111111111', '51000000-0000-4000-8000-000000000001',
-         'note', '00000000-0000-4000-8000-0000000000a2' from generate_series(1, 150) n;
+         'connector', '00000000-0000-4000-8000-0000000000a2' from generate_series(1, 150) n;
 insert into public.source_versions (id, organisation_id, source_id, collection_id, version_number, uploaded_by,
                                     data_class, content_hash, object_ref, body_text)
   select pg_temp.id('b5', n), '11111111-1111-4111-8111-111111111111', pg_temp.id('a5', n),
          '51000000-0000-4000-8000-000000000001', 1, '00000000-0000-4000-8000-0000000000a2', 'public',
-         pg_temp.hash('note' || n), 'knowledge/syn-535/note-' || n || '.json', 'Synthetic 535 note ' || n || '.'
+         pg_temp.hash('unlisted' || n), 'knowledge/syn-535/unlisted-' || n || '.json', 'Synthetic 535 text ' || n || '.'
     from generate_series(1, 150) n;
 update public.outbox_events set created_at = now() - interval '9 days' where processed_at is null;
 select is((select count(*)::text from ops_metrics.outbox_unprocessed_depth
             where organisation_id = '11111111-1111-4111-8111-111111111111' and unprocessed_count > 0) || '/'
           || (select count(oldest_event_seconds)::text from ops_metrics.outbox_oldest_lag
                where organisation_id = '11111111-1111-4111-8111-111111111111'),
-  '0/0', '14 notes that wait on purpose are in neither outbox metric');
+  '0/0', '14 events that nothing takes are in neither outbox metric');
 set local role authenticated;
 set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a2';
-select pg_temp.submit_form('behind-notes');
+select pg_temp.submit_form('behind-unlisted');
 reset role;
 select is((select unprocessed_count::text from ops_metrics.outbox_unprocessed_depth
             where organisation_id = '11111111-1111-4111-8111-111111111111' and aggregate_type = 'source_version'),
   '1', '15 and they do not hide the form that waits behind them');
 set local role toi_job_api;
-insert into t_out select 'behind-notes', pg_temp.dispatch(1);
+insert into t_out select 'behind-unlisted', pg_temp.dispatch(1);
 reset role;
-select is((select v from t_out where k = 'behind-notes') || ' ' || pg_temp.jobs(pg_temp.version('behind-notes')),
-  '1/1/0 index:cloud_worker:queued:public:v1:1', '16 151 older notes do not use up the dispatch limit: a limit of one reaches the form');
-select is(pg_temp.jobs(pg_temp.version('note')) || ' ' || pg_temp.event(pg_temp.version('note')) || ' '
-          || (select count(*)::text from public.outbox_events e
+select is((select v from t_out where k = 'behind-unlisted') || ' ' || pg_temp.jobs(pg_temp.version('behind-unlisted')),
+  '1/1/0 index:cloud_worker:queued:public:v1:1', '16 150 older ones do not use up the dispatch limit: a limit of one reaches the form');
+select is((select count(*)::text from public.outbox_events e
                where e.aggregate_id between pg_temp.id('b5', 1) and pg_temp.id('b5', 150) and e.processed_at is null),
-  'none open 150', '17 an approved note gets no job, and its event stays unprocessed');
+  '150', '17 and their events stay unprocessed');
 
 -- ---------------------------------------------------------------- 18-20 uploads
 set local role authenticated;
@@ -282,13 +274,13 @@ select is((select unprocessed_count::text from ops_metrics.outbox_unprocessed_de
   '1', '22 and it stays in the metric, because that form does wait');
 insert into public.embedding_indexes (organisation_id, index_key, provider_key, model, dimensions, metric, generation, status) values
   ('11111111-1111-4111-8111-111111111111', 'corpus', 'workers_ai', 'synthetic-535', 1024, 'cosine', 2, 'active');
-select pg_temp.redeliver(pg_temp.version('behind-notes'));
+select pg_temp.redeliver(pg_temp.version('behind-unlisted'));
 set local role toi_job_api;
 insert into t_out select 'index-back', pg_temp.dispatch();
 reset role;
 select is(pg_temp.jobs(pg_temp.version('no-index')) || ' ' || pg_temp.event(pg_temp.version('no-index')),
   'index:cloud_worker:queued:public:v1:2 processed', '23 the next dispatch after an index is active queues it, at that generation');
-select is((select v from t_out where k = 'index-back') || ' ' || pg_temp.jobs(pg_temp.version('behind-notes')),
+select is((select v from t_out where k = 'index-back') || ' ' || pg_temp.jobs(pg_temp.version('behind-unlisted')),
   '2/1/1 index:cloud_worker:queued:public:v1:1',
   '24 an event delivered again after the generation changed adds no second job');
 

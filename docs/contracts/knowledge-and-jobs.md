@@ -37,10 +37,10 @@ sees received / processing / needs review / ready / failed — never a claim tha
   cloud worker; scans, images and PDFs that fail the text-layer quality check go to the local-box
   pull worker. Locators (page/section/table/row) and OCR confidence are metadata, and a failed
   parse is visible, not an empty "successful" source.
-- **A submitted form has no extract job** ([#535](https://github.com/TerraOI/TerraOI/issues/535)): its text is on the version
+- **A submitted form or an approved note has no extract job** ([#535](https://github.com/TerraOI/TerraOI/issues/535)): its text is on the version
   since capture. The outbox dispatch queues one `index` job for it, at the active `corpus` generation, and the
-  job reads that text as one artifact with an empty locator. The form then stops at `awaiting_review` like any
-  other version. An approved note gets no job yet.
+  job reads that text as one artifact with an empty locator. It then stops at `awaiting_review` like any
+  other version. A note in an `auto_publish` collection, at `public` or `internal` class, is published instead.
 - **Index** (§12.4): the pinned `EmbeddingIndex` generation only. Metadata-only ACL changes
   change visibility immediately without re-embedding.
 - **Publish** (F13): atomic activation of a complete version once policy and reviewer checks pass.
@@ -107,9 +107,10 @@ replayed or stale message cannot process another tenant's object or resurrect a 
   not-found answer. So does a file refused at upload (quarantined or failed before capture), because it
   never became a version: only the `complete` response carries that reason, so an upload page must keep
   it and must not read this 404 as "still processing".
-- A reviewer reads what waits through `list_knowledge_review_queue_v4`, which also says when an identical file
+- A reviewer reads what waits through `list_knowledge_review_queue_v5`, which also says when an identical file
   was rejected or revoked before, in a collection they can read (#643), and when text or other content of the
-  file is or may be missing (#971), and when its text includes hidden spreadsheet cells (#463), and an uploader reads where they
+  file is or may be missing (#971), and when its text includes hidden spreadsheet cells (#463), and which authority the version has and may be given
+  (#708), and an uploader reads where they
   may upload through `list_upload_collections_v1` ([ADR-0019](../decisions/0019-document-page-reads.md)).
   Approve and publish are two calls: an approved version stays in the queue until it is published.
 - A version never replaces an equal or newer one, on the worker path or the reviewer path. The reviewer path
