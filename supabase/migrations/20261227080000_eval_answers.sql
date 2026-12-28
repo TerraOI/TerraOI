@@ -8,6 +8,8 @@
 --   * record_eval_mark_v1 refuses a mark from someone who cannot read the answer. Its body is the one in
 --     eval_marks plus one condition.
 --   * list_eval_marking_runs_v1 and list_eval_marking_cases_v1 show what there is to mark. They return no answer.
+--   * erase_conversation_v1 and erase_document_v1 (#687, ADR-0029) delete the answers that hold erased text. Their
+--     bodies are the ones in erase_conversation and erase_document plus one call each.
 --   * pg_cron deletes answers past their time. The read already refuses them before that.
 --
 -- WHICH SOURCES COUNT. The model wrote the claims and the summary after reading every passage the search
@@ -88,6 +90,19 @@ begin
   v_inputs := array(select (e.ref ->> 'sourceVersionId')::uuid from jsonb_array_elements(v_evidence) as e(ref)
                     union
                     select (i.ref #>> '{}')::uuid from jsonb_array_elements(p_input_version_ids) as i(ref));
+
+  -- #687: a run can end after a document or a case behind its answer was erased. Its result is kept without the
+  -- answer. The locks make an erasure that is going on finish first, or wait and then delete this answer.
+  perform 1 from public.source_versions v
+    where v.id = any (v_inputs) order by v.source_id, v.version_number for key share;
+  perform 1
+     from public.eval_results res
+     join public.eval_cases c on c.id = res.case_id and c.organisation_id = res.organisation_id
+    where res.id = p_result_id and c.status = 'approved' for share of c;
+  if not found or exists (select 1 from public.source_versions v
+                           where v.id = any (v_inputs) and v.state in ('deleting', 'deleted')) then
+    return;
+  end if;
 
   select k.class into v_class
     from (select p_answer ->> 'dataClass' as class
@@ -692,6 +707,237 @@ comment on function eval_maintenance.prune_eval_answers() is
 create extension if not exists pg_cron;
 select cron.schedule('prune-eval-answers', '29 3 * * *', 'select eval_maintenance.prune_eval_answers()');
 
+-- ---------------------------------------------------------------- the erasures (#687)
+/** Deletes the answers of the given cases, and those composed from one of the given versions, cited or not. */
+create function public.erase_eval_answers(p_organisation_id uuid, p_case_ids uuid[], p_version_ids uuid[])
+returns void language sql volatile security definer set search_path = '' as $$
+  delete from public.eval_answers a
+   where a.organisation_id = p_organisation_id
+     and (a.input_version_ids && p_version_ids
+          or exists (select 1 from public.eval_results res
+                      where res.id = a.result_id and res.organisation_id = a.organisation_id
+                        and res.case_id = any (p_case_ids)))
+$$;
+comment on function public.erase_eval_answers(uuid, uuid[], uuid[]) is
+  'Deletes the stored eval answers that hold erased text, for erase_conversation_v1 and erase_document_v1 (#687). The results and the marks stay. Granted to nobody.';
+
+create or replace function toi_control.erase_conversation_v1(
+  p_organisation_id uuid,
+  p_conversation_id uuid,
+  p_reason text,
+  p_requested_by text
+) returns uuid
+language plpgsql volatile security definer set search_path = '' as $$
+declare
+  v_id uuid;
+  v_runs uuid[];
+  v_messages uuid[];
+  v_cases uuid[];
+begin
+  if p_organisation_id is null or p_conversation_id is null then
+    raise exception 'p_organisation_id and p_conversation_id are required' using errcode = '22023';
+  end if;
+  if p_reason is null or p_reason not in ('person', 'tenant', 'retention', 'legal') then
+    raise exception 'p_reason must be person, tenant, retention or legal' using errcode = '22023';
+  end if;
+  if p_requested_by is null or char_length(btrim(p_requested_by)) not between 1 and 200 then
+    raise exception 'p_requested_by is required (1-200 characters)' using errcode = '22023';
+  end if;
+
+  -- Runs first, then the conversation: a run being completed holds its row and then touches the
+  -- conversation. With the conversation locked, no message or run can be added to it.
+  perform 1 from public.agent_runs r
+    where r.conversation_id = p_conversation_id and r.organisation_id = p_organisation_id
+    order by r.id for update;
+  perform 1 from public.conversations c
+    where c.id = p_conversation_id and c.organisation_id = p_organisation_id for update;
+  if not found then
+    select e.id into v_id from toi_control.erasures e
+     where e.kind = 'conversation' and e.organisation_id = p_organisation_id and e.subject_id = p_conversation_id
+     order by e.erased_at desc, e.id limit 1;
+    if v_id is null then
+      raise exception 'no such conversation in this organisation' using errcode = 'P0002';
+    end if;
+    return v_id;
+  end if;
+
+  select coalesce(array_agg(r.id), '{}') into v_runs from public.agent_runs r
+   where r.conversation_id = p_conversation_id and r.organisation_id = p_organisation_id;
+  select coalesce(array_agg(m.id), '{}') into v_messages from public.messages m
+   where m.conversation_id = p_conversation_id and m.organisation_id = p_organisation_id;
+  select coalesce(array_agg(c.id), '{}') into v_cases from public.eval_cases c
+   where c.organisation_id = p_organisation_id
+     and (c.derived_from_run_id = any (v_runs) or c.derived_from_message_id = any (v_messages));
+
+  insert into toi_control.erasures (kind, organisation_id, subject_id, reason, requested_by, actor_role, counts)
+  values ('conversation', p_organisation_id, p_conversation_id, p_reason, btrim(p_requested_by), session_user::text,
+    jsonb_build_object(
+      'messages', cardinality(v_messages),
+      'runs', cardinality(v_runs),
+      'evidence', (select count(*) from public.agent_run_evidence e where e.run_id = any (v_runs)),
+      'feedback', (select count(*) from public.chat_feedback f where f.run_id = any (v_runs)),
+      'evalCases', cardinality(v_cases),
+      'savedNotesKept', (select count(*) from public.knowledge_submissions s
+                          where s.organisation_id = p_organisation_id and s.agent_run_id = any (v_runs))))
+  returning id into v_id;
+
+  -- The copied cases stay as rows, because eval results name them.
+  update public.eval_cases
+     set question = 'Erased with its conversation.', payload = '{}'::jsonb,
+         status = 'drafted', approved_by = null, approved_at = null, updated_at = now()
+   where organisation_id = p_organisation_id and id = any (v_cases);
+  update public.eval_reviews set edits = '{}'::jsonb
+   where organisation_id = p_organisation_id and case_id = any (v_cases);
+  perform public.erase_eval_answers(p_organisation_id, v_cases, '{}');
+
+  delete from public.agent_run_evidence where organisation_id = p_organisation_id and run_id = any (v_runs);
+  -- Cascades to the answers' messages and to chat_feedback.
+  delete from public.agent_runs where organisation_id = p_organisation_id and id = any (v_runs);
+  delete from public.messages where organisation_id = p_organisation_id and id = any (v_messages);
+  delete from public.conversations where organisation_id = p_organisation_id and id = p_conversation_id;
+  return v_id;
+end;
+$$;
+
+create or replace function toi_control.erase_document_v1(
+  p_organisation_id uuid,
+  p_source_id uuid,
+  p_reason text,
+  p_requested_by text
+) returns table (o_erasure_id uuid, o_state text, o_files_to_delete text[])
+language plpgsql volatile security definer set search_path = '' as $$
+declare
+  v_source public.knowledge_sources%rowtype;
+  v_versions uuid[];
+  v_runs uuid[];
+  v_cases uuid[];
+  v_files text[];
+  v_marks text[];
+begin
+  if p_organisation_id is null or p_source_id is null then
+    raise exception 'p_organisation_id and p_source_id are required' using errcode = '22023';
+  end if;
+  if p_reason is null or p_reason not in ('person', 'tenant', 'retention', 'legal') then
+    raise exception 'p_reason must be person, tenant, retention or legal' using errcode = '22023';
+  end if;
+  if p_requested_by is null or char_length(btrim(p_requested_by)) not between 1 and 200 then
+    raise exception 'p_requested_by is required (1-200 characters)' using errcode = '22023';
+  end if;
+
+  -- The lock order of revoke_source_v1 (#688): open jobs, source, versions.
+  perform 1 from public.ingestion_jobs j
+    where j.organisation_id = p_organisation_id
+      and j.status in ('queued', 'leased', 'running')
+      and j.source_version_id in (select v.id from public.source_versions v
+                                   where v.organisation_id = p_organisation_id and v.source_id = p_source_id)
+    order by j.id for update;
+  select * into v_source from public.knowledge_sources s
+    where s.id = p_source_id and s.organisation_id = p_organisation_id for update;
+  if not found then
+    raise exception 'no such document in this organisation' using errcode = 'P0002';
+  end if;
+  if v_source.kind = 'connector' then
+    raise exception 'a connector document cannot be erased here: its text also lives in the connected system' using errcode = '0A000';
+  end if;
+  perform 1 from public.source_versions v
+    where v.organisation_id = p_organisation_id and v.source_id = p_source_id
+    order by v.version_number for update;
+  select coalesce(array_agg(v.id), '{}') into v_versions from public.source_versions v
+   where v.organisation_id = p_organisation_id and v.source_id = p_source_id;
+
+  -- A test case or an eval result names the version in its JSON.
+  select coalesce(array_agg('%' || v.id || '%'), '{}') into v_marks from unnest(v_versions) as v(id);
+  select coalesce(array_agg(c.id), '{}') into v_cases from public.eval_cases c
+   where c.organisation_id = p_organisation_id
+     and (c.payload::text ilike any (v_marks)
+          or exists (select 1 from public.eval_reviews r
+                      where r.case_id = c.id and r.edits::text ilike any (v_marks)));
+
+  if v_source.lifecycle_state <> 'deleted' then
+    select coalesce(array_agg(distinct e.run_id), '{}') into v_runs from public.agent_run_evidence e
+     where e.organisation_id = p_organisation_id and e.source_version_id = any (v_versions);
+
+    insert into toi_control.erasures (kind, organisation_id, subject_id, reason, requested_by, actor_role, counts)
+    values ('document', p_organisation_id, p_source_id, p_reason, btrim(p_requested_by), session_user::text,
+      jsonb_build_object(
+        'versions', cardinality(v_versions),
+        'chunks', (select count(*) from public.knowledge_chunks c where c.source_version_id = any (v_versions)),
+        'artifacts', (select count(*) from public.extraction_artifacts a where a.source_version_id = any (v_versions)),
+        'answers', cardinality(v_runs),
+        'evalCases', cardinality(v_cases),
+        'citingNotesKept', (select count(*) from public.knowledge_submissions s
+                             where s.organisation_id = p_organisation_id and s.cited_source_version_ids && v_versions)))
+    returning id into o_erasure_id;
+
+    update public.knowledge_sources
+       set lifecycle_state = 'deleted', deleted_at = now(), revoked_at = coalesce(revoked_at, now()),
+           current_version_id = null, external_id = null
+     where id = p_source_id;
+    update public.source_versions
+       set state = 'deleting', revoked_at = coalesce(revoked_at, now()),
+           payload = null, body_text = null, failure_note = null
+     where id = any (v_versions);
+    update public.ingestion_jobs
+       set status = 'failed', last_error = 'source_erased', lease_token = null, lease_expires_at = null
+     where source_version_id = any (v_versions) and status in ('queued', 'leased', 'running');
+    delete from public.knowledge_chunks where source_version_id = any (v_versions);  -- and their vectors
+    delete from public.extraction_artifacts where source_version_id = any (v_versions);
+    update public.knowledge_review_decisions set reason = null where source_version_id = any (v_versions);
+    update public.knowledge_upload_sessions set filename = 'Erased document'
+     where organisation_id = p_organisation_id and source_id = p_source_id;
+    update public.knowledge_submissions set proposed_text = 'Erased with its source.', review_reason = null
+     where organisation_id = p_organisation_id and source_id = p_source_id;
+    update public.form_submissions set values_json = '{}'::jsonb, body_text = 'Erased with its source.'
+     where organisation_id = p_organisation_id and source_id = p_source_id;
+
+    -- An answer that cites the document was written from it. Its readers have not seen it since the
+    -- document was revoked (#555); the quotes of its other sources stay.
+    update public.agent_run_evidence
+       set quoted_text = 'Erased with its source.', span_start_char = null, span_end_char = null
+     where organisation_id = p_organisation_id and source_version_id = any (v_versions);
+    update public.agent_runs set answer_json = null
+     where organisation_id = p_organisation_id and id = any (v_runs) and answer_json is not null;
+    update public.messages set body_text = 'Erased with its source.'
+     where organisation_id = p_organisation_id and run_id = any (v_runs) and role = 'assistant';
+  end if;
+
+  -- On every call: an eval run that was going on can store its results after the first one.
+  update public.eval_cases
+     set question = 'Erased with its source.', payload = '{}'::jsonb,
+         status = 'drafted', approved_by = null, approved_at = null, updated_at = now()
+   where id = any (v_cases);
+  update public.eval_reviews set edits = '{}'::jsonb where case_id = any (v_cases);
+  update public.eval_results set evidence = '[]'::jsonb
+   where organisation_id = p_organisation_id and evidence::text ilike any (v_marks);
+  perform public.erase_eval_answers(p_organisation_id, v_cases, v_versions);
+
+  -- A second upload of the same file has its own object and session (#643).
+  select coalesce(array_agg(distinct f.object_ref order by f.object_ref), '{}') into v_files
+    from (select v.object_ref from public.source_versions v where v.id = any (v_versions)
+          union all
+          select u.object_ref from public.knowledge_upload_sessions u
+           where u.organisation_id = p_organisation_id and u.source_id = p_source_id) f
+    join storage.objects o on o.bucket_id = 'knowledge' and o.name = f.object_ref;
+
+  if cardinality(v_files) = 0
+     and exists (select 1 from public.source_versions v where v.id = any (v_versions) and v.state = 'deleting') then
+    insert into toi_control.erasures (kind, organisation_id, subject_id, reason, requested_by, actor_role, counts)
+    values ('document_files', p_organisation_id, p_source_id, p_reason, btrim(p_requested_by), session_user::text, '{}');
+    update public.source_versions set state = 'deleted', object_ref = 'knowledge/erased/' || id
+     where id = any (v_versions);
+    update public.knowledge_upload_sessions set object_ref = 'knowledge/erased/' || id
+     where organisation_id = p_organisation_id and source_id = p_source_id;
+  end if;
+
+  select e.id into o_erasure_id from toi_control.erasures e
+   where e.kind = 'document' and e.organisation_id = p_organisation_id and e.subject_id = p_source_id
+   order by e.erased_at, e.id limit 1;
+  o_state := case when cardinality(v_files) = 0 then 'deleted' else 'deleting' end;
+  o_files_to_delete := v_files;
+  return next;
+end;
+$$;
+
 -- ---------------------------------------------------------------- privileges (FAQ-0010)
 revoke all on function
   public.eval_answer_is_kept(timestamptz),
@@ -701,6 +947,7 @@ revoke all on function
   public.eval_marking_cases(uuid),
   public.list_eval_marking_cases_v1(uuid, uuid),
   public.list_eval_marking_runs_v1(uuid),
+  public.erase_eval_answers(uuid, uuid[], uuid[]),
   eval_maintenance.prune_eval_answers()
   from public, anon, authenticated, service_role;
 grant execute on function

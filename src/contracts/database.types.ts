@@ -1672,6 +1672,9 @@ isOneToOne: false
 "entra_sign_in_available_v1":
 { Args: { "p_host": string }; Returns: boolean
                            },
+"erase_eval_answers":
+{ Args: { "p_case_ids": (string)[],"p_organisation_id": string,"p_version_ids": (string)[] }; Returns: undefined
+                           },
 "eval_answer_is_kept":
 { Args: { "p_created_at": string }; Returns: boolean
                             },
