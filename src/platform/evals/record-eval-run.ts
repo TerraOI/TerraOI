@@ -56,6 +56,8 @@ export function buildRecordEvalRunBodies(
     status: run.status,
     asker: run.asker,
     index_generations: run.indexGenerations,
+    documents_checked: run.documentsChecked,
+    ...(run.discardReason === undefined ? {} : { discard_reason: run.discardReason }),
   };
 
   if (run.auditAttempts !== undefined) {

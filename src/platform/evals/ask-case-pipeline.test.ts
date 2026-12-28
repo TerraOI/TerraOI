@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { DataClass } from "@/contracts/data-class";
@@ -68,6 +70,9 @@ let recordStatus: number;
 let unpublished: string | null;
 /** The index generation each search names, in order; null once they run out, as in a word-only search. */
 let generations: number[];
+/** Runs after each search, so a test can change the documents in the middle of a run. */
+let afterSearch: (searches: number) => void;
+let fingerprintStatus: number;
 let recorded: { p_run: Record<string, unknown>; p_results: Record<string, unknown>[] }[];
 let sink: EvalAuditSink;
 beforeEach(() => {
@@ -78,12 +83,18 @@ beforeEach(() => {
   unpublished = null;
   generations = [];
   recorded = [];
+  afterSearch = () => {};
+  fingerprintStatus = 200;
   sink = createEvalAuditSink({ organisationId: ORG_COMPANY1, evalRunId: EVAL_RUN });
   vi.stubGlobal("fetch", () => {
     throw new Error("a test must not reach the network");
   });
   return () => vi.unstubAllGlobals();
 });
+
+const tokenOf = (init?: RequestInit) => new Headers(init?.headers).get("authorization")?.replace("Bearer ", "") ?? "";
+const fingerprintOf = (rows: Passage[]) =>
+  createHash("sha256").update(JSON.stringify(rows.map((row) => [row.sourceVersionId, row.dataClass]))).digest("hex");
 
 async function dataApi(url: string, init?: RequestInit): Promise<Response> {
   const rpc = url.replace(/^.*\/rpc\//, "");
@@ -103,10 +114,17 @@ async function dataApi(url: string, init?: RequestInit): Promise<Response> {
     if (recordStatus !== 200) return Response.json({ code: "22023", message: init?.body, details: init?.body }, { status: recordStatus });
     return Response.json("5e000000-0000-4000-8000-0000000000ff");
   }
+  if (rpc === "corpus_fingerprint_v1") {
+    if (fingerprintStatus !== 200) return Response.json({ code: "57014" }, { status: fingerprintStatus });
+    const body = JSON.parse(String(init?.body));
+    expect(body).toMatchObject({ p_organisation_id: ORG_COMPANY1, p_service_key: "uav-compliance", p_collection_ids: [COLLECTION] });
+    const readable = corpus.filter((row) => row.readers.includes(tokenOf(init)));
+    return Response.json([{ o_fingerprint: fingerprintOf(readable), o_versions: readable.length, o_passages: readable.length }]);
+  }
   if (rpc !== "search_corpus_v1") return Response.json([]);
   if (searchStatus !== 200) return Response.json({}, { status: searchStatus });
-  const token = new Headers(init?.headers).get("authorization")?.replace("Bearer ", "") ?? "";
-  const hits = corpus.filter((row) => row.readers.includes(token));
+  const hits = corpus.filter((row) => row.readers.includes(tokenOf(init)));
+  afterSearch(dialled.filter((name) => name === rpc).length);
   const diagnostics = {
     schema_version: 1,
     result_status: hits.length > 0 ? "ok" : "no_accessible_evidence",
@@ -377,10 +395,11 @@ describe("a pipeline run, scored and recorded (#548 part 2)", () => {
       evalCase({ caseId: "GPR-T002", expectedEvidence: bound(FIRST) }),
     ]);
     expect(persist).toMatchObject({ ok: true });
-    expect(dialled).toEqual([...READS, ...READS, "record_eval_run_v1"]);
+    const state = ["list_authorized_experts_v1", "corpus_fingerprint_v1"];
+    expect(dialled).toEqual([...state, ...READS, ...state, ...READS, ...state, "record_eval_run_v1"]);
     expect(recorded).toHaveLength(1);
     expect(recorded[0]).toMatchObject({
-      p_run: { asker: "pipeline", status: "completed", index_generations: [3] },
+      p_run: { asker: "pipeline", status: "completed", index_generations: [3], documents_checked: true },
       p_results: [
         { score: 1, failure_class: null, evidence: [], expected_ranks: [2], cited_expected: true },
         // The right status, with a citation of the other passage.
@@ -443,7 +462,7 @@ describe("a pipeline run, scored and recorded (#548 part 2)", () => {
       evalCase({ expectedEvidence: bound(SECOND) }),
       evalCase({ caseId: "GPR-T002", expectedEvidence: bound(SECOND) }),
     ]);
-    expect(recorded[0]).toMatchObject({ p_run: { status: "discarded", index_generations: [3] }, p_results: [] });
+    expect(recorded[0]).toMatchObject({ p_run: { status: "discarded", index_generations: [3], discard_reason: "index_generations_changed" }, p_results: [] });
     expect(recorded[0]?.p_run.audit_attempts).toHaveLength(4);
   });
 });
@@ -538,5 +557,70 @@ describe("an outage is not a score", () => {
     // The gateway appends once per answered call; the third append is the pipeline's own.
     sink = { ...sink, appendAttempt: (...args) => (++appends > 2 ? Promise.reject(new Error("synthetic")) : appendAttempt(...args)) };
     expect(await setup().ask()).toEqual({ kind: "infrastructure_failure", providerKeysUsed: ["local_box", "claude"] });
+  });
+});
+
+describe("documents that change during a run (#548)", () => {
+  const twoCases = () => [evalCase({ caseId: "GPR-T001" }), evalCase({ caseId: "GPR-T002" })];
+  const twoAnswers = () => ({
+    box: fakeAdapter("local_box", [composed(SECOND), composed(SECOND)]),
+    claude: fakeAdapter("claude", [verdict("supported"), verdict("supported")]),
+  });
+  const PUBLISHED = passage(4, "Synthetic note: published during the run.");
+
+  it.each([
+    ["a publish", () => [...corpus, PUBLISHED]],
+    ["a revoke", () => [SECOND]],
+    ["a raised class", () => [FIRST, { ...SECOND, dataClass: "client_confidential" as const }]],
+    ["the eval user's lost access", () => [{ ...FIRST, readers: [PROJECT_MEMBER] }, SECOND]],
+  ])("%s discards a run whose searches are by words only, and no more model calls are made", async (_, change) => {
+    afterSearch = (searches) => {
+      if (searches === 1) corpus = change();
+    };
+    const run = setup(twoAnswers());
+    await run.runAndPersist(twoCases());
+    expect(recorded[0]).toMatchObject({
+      p_run: { status: "discarded", discard_reason: "documents_changed", documents_checked: false, index_generations: [] },
+      p_results: [],
+    });
+    expect(run.box.calls).toHaveLength(1);
+  });
+
+  it("a change after the last search discards the run too", async () => {
+    afterSearch = (searches) => {
+      if (searches === 2) corpus = [...corpus, PUBLISHED];
+    };
+    await setup(twoAnswers()).runAndPersist(twoCases());
+    expect(recorded[0]).toMatchObject({ p_run: { status: "discarded", discard_reason: "documents_changed" }, p_results: [] });
+  });
+
+  it("a document the eval user may not read changes nothing, and the run does not show it", async () => {
+    afterSearch = (searches) => {
+      if (searches === 1) corpus = [...corpus, FORBIDDEN];
+    };
+    await setup(twoAnswers()).runAndPersist(twoCases());
+    expect(recorded[0]).toMatchObject({ p_run: { status: "completed", documents_checked: true } });
+    expect(recorded[0]?.p_results).toHaveLength(2);
+  });
+
+  it("a failed read discards the run with its own reason, before any model call", async () => {
+    fingerprintStatus = 500;
+    const run = setup();
+    await run.runAndPersist([evalCase()]);
+    expect(recorded[0]).toMatchObject({ p_run: { status: "discarded", discard_reason: "documents_unreadable" }, p_results: [] });
+    expect(run.box.calls).toEqual([]);
+  });
+
+  it("a release this user cannot open is a failed read, not a change", async () => {
+    await setup({ expertVersion: "9.9.9" }).runAndPersist([evalCase()]);
+    expect(recorded[0]).toMatchObject({ p_run: { status: "discarded", discard_reason: "documents_unreadable" }, p_results: [] });
+  });
+
+  it("stores no hash, and logs none", async () => {
+    const logs = (["log", "info", "warn", "error"] as const).map((level) => vi.spyOn(console, level).mockImplementation(() => {}));
+    const { run } = await setup().runAndPersist([evalCase()]);
+    const hash = fingerprintOf(corpus);
+    expect(JSON.stringify([run, recorded, logs.map((log) => log.mock.calls)])).not.toContain(hash);
+    logs.forEach((log) => log.mockRestore());
   });
 });

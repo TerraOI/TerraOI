@@ -36,6 +36,7 @@ const RUN_ROW: EvalRunRow = {
   caseOrder: ["UAV-E001"],
   asker: "smoke_test",
   indexGenerations: [],
+  documentsChecked: false,
   status: "completed",
   results: [
     {
@@ -74,6 +75,7 @@ describe("buildRecordEvalRunBodies", () => {
       status: "completed",
       asker: "smoke_test",
       index_generations: [],
+      documents_checked: false,
     });
     expect(built.p_results).toEqual([
       {

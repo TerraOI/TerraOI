@@ -956,9 +956,9 @@ select ('c0900000-0000-4000-8000-' || lpad(i::text, 12, '0'))::uuid,
 -- Run 1 is the evidence for 2.0.0. The rest carry identical, passing results but are bound to
 -- another version, another expert, a failed run, the withdrawn version, or a second good run.
 insert into public.eval_runs (id, organisation_id, expert_key, expert_version, chain_config,
-                              corpus_generation, status, started_at, finished_at, asker)
+                              corpus_generation, status, started_at, finished_at, asker, documents_checked)
 select v.id::uuid, '11111111-1111-4111-8111-111111111111', v.expert_key, v.version, d.model_chains,
-       'synth-corpus-090-publish', v.status, now(), now(), 'pipeline'
+       'synth-corpus-090-publish', v.status, now(), now(), 'pipeline', true
   from public.expert_definitions d
  cross join (values
    ('d0900000-0000-4000-8000-000000000001', 'pub090-expert', '2.0.0', 'completed'),

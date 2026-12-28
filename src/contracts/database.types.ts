@@ -443,14 +443,14 @@ isOneToOne: false
                   ]
                 },"eval_runs": {
                   Row: {
-                    "asker": string,"chain_config": NonNullable<Json>,"corpus_generation": string,"created_at": string,"expert_key": string,"expert_version": string,"finished_at": string | null,"id": string,"index_generations": (number)[],"organisation_id": string,"started_at": string,"status": string
+                    "asker": string,"chain_config": NonNullable<Json>,"corpus_generation": string,"created_at": string,"discard_reason": string | null,"documents_checked": boolean,"expert_key": string,"expert_version": string,"finished_at": string | null,"id": string,"index_generations": (number)[],"organisation_id": string,"started_at": string,"status": string
                   }
                   ComputedFields: never
                   Insert: {
-                    "asker"?: string,"chain_config"?: NonNullable<Json>,"corpus_generation": string,"created_at"?: string,"expert_key": string,"expert_version": string,"finished_at"?: string | null,"id"?: string,"index_generations"?: (number)[],"organisation_id": string,"started_at"?: string,"status"?: string
+                    "asker"?: string,"chain_config"?: NonNullable<Json>,"corpus_generation": string,"created_at"?: string,"discard_reason"?: string | null,"documents_checked"?: boolean,"expert_key": string,"expert_version": string,"finished_at"?: string | null,"id"?: string,"index_generations"?: (number)[],"organisation_id": string,"started_at"?: string,"status"?: string
                   }
                   Update: {
-                    "asker"?: string,"chain_config"?: NonNullable<Json>,"corpus_generation"?: string,"created_at"?: string,"expert_key"?: string,"expert_version"?: string,"finished_at"?: string | null,"id"?: string,"index_generations"?: (number)[],"organisation_id"?: string,"started_at"?: string,"status"?: string
+                    "asker"?: string,"chain_config"?: NonNullable<Json>,"corpus_generation"?: string,"created_at"?: string,"discard_reason"?: string | null,"documents_checked"?: boolean,"expert_key"?: string,"expert_version"?: string,"finished_at"?: string | null,"id"?: string,"index_generations"?: (number)[],"organisation_id"?: string,"started_at"?: string,"status"?: string
                   }
                   Relationships: [
                     {
@@ -1664,6 +1664,11 @@ isOneToOne: false
                            },
 "collection_is_readable":
 { Args: { "p_collection_id": string }; Returns: boolean
+                           },
+"corpus_fingerprint_v1":
+{ Args: { "p_collection_ids": (string)[],"p_organisation_id": string,"p_service_key": string }; Returns: {
+              "o_fingerprint": string,"o_passages": number,"o_versions": number
+            }[]
                            },
 "create_collection_v1":
 { Args: { "p_data_class": string,"p_key": string,"p_name": string,"p_organisation_id": string,"p_project_id": string,"p_service": string }; Returns: string

@@ -195,7 +195,7 @@ describe("runExpertEval scoring (F35 per-case results)", () => {
         observedCorpusGeneration: evalCase.caseId === "UAV-E002" ? "gen-b" : "gen-a",
       }),
     });
-    expect(run.status).toBe("discarded");
+    expect(run).toMatchObject({ status: "discarded", discardReason: "corpus_generation_changed" });
     expect(run.results).toEqual([]);
   });
 
@@ -219,7 +219,12 @@ describe("runExpertEval scoring (F35 per-case results)", () => {
 
   it("stores the index generations of the first case and discards the run when a later case has others (#548)", async () => {
     expect(await runNaming([4, 3], [3, 4], [3, 4])).toMatchObject({ status: "completed", indexGenerations: [3, 4] });
-    expect(await runNaming([3], [3], [4])).toMatchObject({ status: "discarded", results: [], indexGenerations: [3] });
+    expect(await runNaming([3], [3], [4])).toMatchObject({
+      status: "discarded",
+      discardReason: "index_generations_changed",
+      results: [],
+      indexGenerations: [3],
+    });
     expect(await runNaming([3], [3, 4], [3])).toMatchObject({ status: "discarded", results: [], indexGenerations: [3] });
   });
 
@@ -227,6 +232,70 @@ describe("runExpertEval scoring (F35 per-case results)", () => {
     expect(await runNaming([], [3], [])).toMatchObject({ status: "completed", indexGenerations: [3] });
     expect(await runNaming([], [3], [4])).toMatchObject({ status: "discarded", indexGenerations: [3] });
     expect(await runNaming([], [], [])).toMatchObject({ status: "completed", indexGenerations: [] });
+  });
+
+  /** Two cases. Each entry is what one read of the documents gives; an error is a failed read. */
+  const runReading = async (...reads: (string | Error)[]) => {
+    const steps: string[] = [];
+    const askCase = Object.assign(
+      ({ evalCase }: { evalCase: EvalCase }) => {
+        steps.push(evalCase.caseId);
+        // As when the exact lookup answers: no index generation is named.
+        return { kind: "answer" as const, status: "answered" as const, providerKeysUsed: [] };
+      },
+      {
+        kind: "pipeline" as const,
+        documentState: async () => {
+          steps.push("read");
+          const next = reads.shift();
+          if (typeof next !== "string") throw next ?? new Error("one read too many");
+          return next;
+        },
+      },
+    );
+    const run = await runExpertEval({
+      expertKey: ExpertKey.parse("uav-expert"),
+      expertVersion: "1.0.0-test",
+      chainConfig: {},
+      corpusGeneration: "gen-a",
+      cases: [approvedCase({ caseId: "UAV-E001" }), approvedCase({ caseId: "UAV-E002" })],
+      askCase,
+    });
+    return { run, steps };
+  };
+
+  it("reads the documents before each case and after the last, and says that it did (#548)", async () => {
+    const { run, steps } = await runReading("a", "a", "a");
+    expect(steps).toEqual(["read", "UAV-E001", "read", "UAV-E002", "read"]);
+    expect(run).toMatchObject({ status: "completed", documentsChecked: true });
+    expect(run.discardReason).toBeUndefined();
+    expect(run.results).toHaveLength(2);
+  });
+
+  it("stops at the first case after the documents changed, and spends no more on the run (#548)", async () => {
+    const { run, steps } = await runReading("a", "b");
+    expect(run).toMatchObject({ status: "discarded", discardReason: "documents_changed", results: [], documentsChecked: false });
+    expect(steps).toEqual(["read", "UAV-E001", "read"]);
+  });
+
+  it("notices a change after the last case (#548)", async () => {
+    const { run } = await runReading("a", "a", "b");
+    expect(run).toMatchObject({ status: "discarded", discardReason: "documents_changed", results: [], documentsChecked: false });
+  });
+
+  it.each([
+    ["first", 0],
+    ["second", 1],
+    ["last", 2],
+  ])("discards the run when the %s read fails, and does not call it a change (#548)", async (_, at) => {
+    const reads: (string | Error)[] = ["a", "a", "a"];
+    reads[at] = new Error("synthetic outage");
+    const { run } = await runReading(...reads);
+    expect(run).toMatchObject({ status: "discarded", discardReason: "documents_unreadable", results: [], documentsChecked: false });
+  });
+
+  it("does not claim a check for an asker that cannot read the documents (#548)", async () => {
+    expect(await runNaming([3])).toMatchObject({ status: "completed", documentsChecked: false });
   });
 
   it("is a smoke test unless its asker says it is the real pipeline (#548)", async () => {

@@ -10,6 +10,7 @@ import { createChatExpertCatalog, type ChatExpertCatalogConfig } from "@/platfor
 import { composePolicy, resolveExpertAccess, type ExpertAccess } from "@/platform/chat/experts";
 import { createChatCorpusSearch } from "@/platform/chat/search";
 
+import { CORPUS_FINGERPRINT_FAILED, readCorpusFingerprint } from "./corpus-fingerprint";
 import { providerKeysFromAttempts } from "./ask-case-gateway";
 import type { EvalAuditSink } from "./eval-audit";
 import type { LoadEvalRelease } from "./eval-release";
@@ -45,21 +46,33 @@ export function createEvalPipelineAsker(config: EvalPipelineAskerConfig): EvalCa
   const chatCatalog = createChatExpertCatalog({ accessToken }, dataApi);
   const search = createChatCorpusSearch({ accessToken }, dataApi);
 
+  const resolveAccess = async (release: { expertKey: string; expertVersion: string }): Promise<ExpertAccess> => {
+    const access = await resolveExpertAccess({
+      context,
+      expertKey: release.expertKey,
+      projectId: null,
+      // Another version's answer must not be scored as this run's.
+      catalog: {
+        grants: async (ctx) => (await chatCatalog.grants(ctx)).filter((g) => g.expertVersion === release.expertVersion),
+      },
+      loadRelease: config.loadRelease,
+    });
+    if (access.ok) return access;
+    return (await config.loadEvalRelease?.(context, accessToken, release)) ?? access;
+  };
+
+  // The access is resolved again each time, so a change to the release's collections or to this user's grants shows too.
+  const documentState: EvalCaseAsker["documentState"] = async (release) => {
+    const access = await resolveAccess(release);
+    if (!access.ok) throw new Error(CORPUS_FINGERPRINT_FAILED);
+    const scope = { serviceKey: access.serviceKey, collectionIds: access.expert.collectionBindings };
+    return readCorpusFingerprint(context, accessToken, scope, dataApi);
+  };
+
   const ask: EvalCaseAsker = async ({ evalCase, clearance, expertVersion }) => {
     let access: ExpertAccess;
     try {
-      access = await resolveExpertAccess({
-        context,
-        expertKey: evalCase.expertKey,
-        projectId: null,
-        // Another version's answer must not be scored as this run's.
-        catalog: { grants: async (ctx) => (await chatCatalog.grants(ctx)).filter((g) => g.expertVersion === expertVersion) },
-        loadRelease: config.loadRelease,
-      });
-      if (!access.ok) {
-        const release = { expertKey: evalCase.expertKey, expertVersion };
-        access = (await config.loadEvalRelease?.(context, accessToken, release)) ?? access;
-      }
+      access = await resolveAccess({ expertKey: evalCase.expertKey, expertVersion });
     } catch {
       return NOTHING_MEASURED;
     }
@@ -130,7 +143,7 @@ export function createEvalPipelineAsker(config: EvalPipelineAskerConfig): EvalCa
         : { answeredChainPosition: composedBy.chainPosition, answeredCapabilityTier: composedBy.capabilityTier }),
     };
   };
-  return Object.assign(ask, { kind: "pipeline" as const });
+  return Object.assign(ask, { kind: "pipeline" as const, documentState });
 }
 
 const NOTHING_MEASURED: EvalCaseObservation = { kind: "infrastructure_failure", providerKeysUsed: [] };

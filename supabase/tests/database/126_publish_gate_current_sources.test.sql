@@ -101,9 +101,9 @@ select ('c1260000-0000-4000-8000-' || lpad(i::text, 12, '0'))::uuid,
   from generate_series(1, 40) as i;
 
 insert into public.eval_runs (id, organisation_id, expert_key, expert_version, chain_config,
-                              corpus_generation, status, started_at, finished_at, asker)
+                              corpus_generation, status, started_at, finished_at, asker, documents_checked)
 select 'd1260000-0000-4000-8000-000000000001', '11111111-1111-4111-8111-111111111111', 'pub126-expert', '1.0.0',
-       d.model_chains, 'synth-corpus-126', 'completed', now(), now(), 'pipeline'
+       d.model_chains, 'synth-corpus-126', 'completed', now(), now(), 'pipeline', true
   from public.expert_definitions d
  where d.expert_key = 'uav-expert' and d.version = '1.0.0';
 insert into public.eval_results (organisation_id, run_id, case_id, score, failure_class, expected_ranks, cited_expected)
