@@ -22,6 +22,7 @@ import { createGatewayConfigurationRepository } from "./config-repository";
 import { storingCircuitChanges } from "./health";
 import type { ConfigDbBinding, ConfigSql } from "./health-config-db";
 import { createProviderSwitchReader } from "./provider-switch";
+import { readProvidersReportedDown, withReportedDown } from "./reported-down";
 
 /**
  * T-116 (T-117 PR-5b): the one production builder of `GatewayDeps` (#178, #297 D-1).
@@ -188,8 +189,12 @@ export async function createProductionGatewayBundle(
   if (runAudit === null) return unavailable("run_audit_unbound");
 
   const configDeps = { binding: configDb, ...opening(configDb) };
-  // The repository logs its own scrubbed reason.
-  const loaded = await createGatewayConfigurationRepository(configDeps).load(context);
+  // Side by side, so the health read adds no wait of its own to a normal request (#1036).
+  const [loaded, reportedDown] = await Promise.all([
+    // The repository logs its own scrubbed reason.
+    createGatewayConfigurationRepository(configDeps).load(context),
+    readProvidersReportedDown(configDeps),
+  ]);
   if (loaded === null) return null;
 
   const book = sharedCircuitBook(loaded.config.circuit);
@@ -203,7 +208,10 @@ export async function createProductionGatewayBundle(
     config: { ...loaded.config, clearance: effectiveClearance(loaded.config, tenantPolicy) },
     tenantPolicy,
     adapters: adaptersFor(loaded.config, env, options.fetchImpl ?? ((url, init) => fetch(url, init))),
-    health: healthRows === null ? book : storingCircuitChanges(book, healthRows, options.waitUntil),
+    health: withReportedDown(
+      healthRows === null ? book : storingCircuitChanges(book, healthRows, options.waitUntil),
+      reportedDown,
+    ),
     meter,
     providerSwitches: createProviderSwitchReader(configDeps),
     runAudit,

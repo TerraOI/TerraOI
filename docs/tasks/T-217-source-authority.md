@@ -1,6 +1,6 @@
 # T-217 Source authority
 
-Lane: 2 (PR-1, PR-2), 1 (PR-3) · Week: 5 · Protected: yes (`supabase/`) · Depends on: T-114, T-213, T-216
+Lane: 2 (PR-1, PR-2), 1 and 2 (PR-3, PR-4) · Week: 5 · Protected: yes (`supabase/`) · Depends on: T-114, T-213, T-216
 Status: in progress (wyuinline)
 Plan refs: §7.1, §7.2
 
@@ -13,7 +13,11 @@ the source is. Owner decision of 2026-12-24 on [#708](https://github.com/TerraOI
 - `supabase/tests/database/193_source_authority.test.sql`
 - PR-2: `supabase/migrations/20261227090000_authority_search.sql`, `supabase/tests/database/195_authority_search.test.sql`,
   `src/platform/retrieval/` and `src/platform/chat/search.ts`, for the value and the filter
-- PR-3: the review page, for the choice
+- PR-3: `supabase/migrations/20261228020000_review_authority.sql`, `supabase/tests/database/198_review_authority.test.sql`,
+  and the review page (T-205) with its reads and routes, for the choice when approving
+- PR-4: `supabase/migrations/20261228030000_published_sources.sql`, `supabase/tests/database/199_published_sources.test.sql`,
+  `src/app/(tenant)/knowledge/review/published/` and `src/components/knowledge/document-published*`, for changing the
+  value of a published document
 
 ## Must not edit
 - `src/contracts/` without an ADR (generated types excepted). `Claim.authority` already carries the value.
@@ -29,6 +33,9 @@ the source is. Owner decision of 2026-12-24 on [#708](https://github.com/TerraOI
 - **Notes and form submissions:** `field_note` or `unclassified`.
 - **When:** while the version waits for review, and after it is published. A new version starts `unclassified`.
 - **Record:** one `source_authority_changes` row for each change. No request role reads it yet.
+
+The review card offers the values this reviewer may set (`authority_choices`). It sends a changed value to
+`POST /api/knowledge/review/authority` before the approval, and an unchanged one not at all.
 
 `search_corpus_v1` and `exact_lookup_v1` return the value as `o_authority`. `p_authority_filters` narrows
 `search_corpus_v1`, like its service and collection filters. The planner skips the exact lookup for a filtered
@@ -47,7 +54,10 @@ question, because that lookup takes no filter. Nothing in the app sets a filter 
 - [x] positive: an existing version reads `unclassified`; every change leaves a record (**PR-1**)
 - [x] positive: a filter returns only matching passages, and an unknown filter value is refused (**PR-2**)
 - [x] positive: the value reaches the answer's claim (**PR-2**)
-- [ ] positive: a reviewer chooses the value when approving, and changes it later (PR-3)
+- [x] positive: a reviewer chooses the value when approving (**PR-3**)
+- [x] negative: the card offers exactly the values the setter accepts from this reviewer (**PR-3**)
+- [x] positive: a reviewer changes the value of a published document (**PR-4**)
+- [x] negative: the list shows no document that the reviewer cannot read (**PR-4**)
 
 ## Done evidence
 Suite 193, and on staging: a document approved as a vendor manual, cited in an answer with that authority.

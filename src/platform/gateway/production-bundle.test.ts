@@ -521,6 +521,28 @@ describe("createProductionGatewayBundle: per request (AGENTS.md §4.1, #297 D-12
     expect(databases.clients.every((client) => client.ended)).toBe(true);
   });
 
+  it("does not ask a provider that the minute check found down, and reads the check on every request (#1036)", async () => {
+    let down = [{ provider_key: "local_box" }];
+    const { databases, network, build } = await harness({ sql: { providers_reported_down_v1: () => down } });
+    expect(await ask(present(await build()))).toMatchObject({ ok: true, providerKey: "workers_ai" });
+    expect(databases.callsTo("providers_reported_down_v1").map((call) => call.binding)).toEqual([CONFIG]);
+    down = [];
+    expect(await ask(present(await build()))).toMatchObject({ ok: true, providerKey: "local_box" });
+    expect(network.hosts()).toEqual([HOSTS.workers_ai, HOSTS.local_box]);
+  });
+
+  it("answers as before when that check cannot be read (#1036)", async () => {
+    const { build } = await harness({
+      sql: {
+        providers_reported_down_v1: () => {
+          throw new Error("sentinel database text");
+        },
+      },
+    });
+    expect(await ask(present(await build()))).toMatchObject({ ok: true, providerKey: "local_box" });
+    expect(logged.mock.calls).toEqual([["provider health read failed"]]);
+  });
+
   it("a health row that cannot be stored does not touch the answer", async () => {
     const { build } = await harness({
       failing: [HOSTS.local_box],

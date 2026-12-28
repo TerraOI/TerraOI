@@ -11,6 +11,7 @@ import {
   handleReclassCollection,
   handleReviewDecision,
   handleRevokeSource,
+  handleSetSourceAuthority,
   type ReviewDeps,
 } from "./review-handlers";
 import type { ReviewRpcClient } from "./review-rpc";
@@ -65,6 +66,7 @@ function deps(overrides?: {
     publishKnowledgeVersion: async () => ({ ok: true, id: VERSION }),
     revokeSource: async () => ({ ok: true }),
     reclassCollection: async () => ({ ok: true, id: AUDIT_ID }),
+    setSourceAuthority: async () => ({ ok: true, changed: true }),
     ...overrides?.client,
   };
   return {
@@ -118,6 +120,26 @@ describe("review handlers", () => {
     );
     expect(res.status).toBe(400);
     expect(called).toBe(false);
+  });
+
+  it("sets the authority the reviewer chose, and refuses a value outside the list (#708)", async () => {
+    const seen: unknown[] = [];
+    const d = deps({
+      client: {
+        setSourceAuthority: async ({ context: { organisationId }, sourceVersionId, authority }) => {
+          seen.push({ organisationId, sourceVersionId, authority });
+          return { ok: true, changed: false };
+        },
+      },
+    });
+    const send = (authority: unknown) =>
+      handleSetSourceAuthority(request("/api/knowledge/review/authority", { sourceVersionId: VERSION, authority }), d);
+    const res = await send("vendor_manual");
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ changed: false });
+    expect((await send("sop")).status).toBe(400);
+    expect((await send(undefined)).status).toBe(400);
+    expect(seen).toEqual([{ organisationId: ORG, sourceVersionId: VERSION, authority: "vendor_manual" }]);
   });
 
   it("bounds a reason to the 500 characters the database stores", async () => {
@@ -302,9 +324,15 @@ const ROUTES: ReadonlyArray<{
     path: "/api/knowledge/review/reclass",
     body: { collectionId: COLLECTION, newDataClass: "internal" },
   },
+  {
+    name: "authority",
+    handler: handleSetSourceAuthority,
+    path: "/api/knowledge/review/authority",
+    body: { sourceVersionId: VERSION, authority: "vendor_manual" },
+  },
 ];
 
-/** Deps whose four client methods count calls, so a refusal can prove no RPC ran. */
+/** Deps whose client methods count calls, so a refusal can prove no RPC ran. */
 function countingDeps(
   token?: string | null,
   resolution?: TenantResolution,
@@ -332,6 +360,10 @@ function countingDeps(
       reclassCollection: async () => {
         calls += 1;
         return { ok: true, id: AUDIT_ID };
+      },
+      setSourceAuthority: async () => {
+        calls += 1;
+        return { ok: true, changed: true };
       },
     },
   });

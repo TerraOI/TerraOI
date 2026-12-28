@@ -8,8 +8,7 @@ import type { QueueLoad } from "./submission-queue";
 
 const STATE_LABEL: Record<KnowledgeSubmissionItem["state"], string> = {
   submitted: "Waiting for review",
-  // #535: an approved note has no ingestion job yet, so it cannot be searched.
-  approved: "Approved, not searchable yet",
+  approved: "Approved",
   rejected: "Rejected",
   withdrawn: "Withdrawn",
 };
@@ -36,6 +35,12 @@ export function OwnSubmissions({
         <p className={styles.message}>You have no submissions to show.</p>
       ) : (
         <>
+          {load.submissions.some((item) => item.state === "approved") ? (
+            <p className={styles.message}>
+              Chat can use an approved submission once it is processed. In some collections a reviewer also checks
+              it as a document first.
+            </p>
+          ) : null}
           <ul className={formStyles.list}>
             {load.submissions.map((item) => (
               <li key={item.id} className={formStyles.card}>

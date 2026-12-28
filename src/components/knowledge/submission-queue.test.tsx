@@ -209,9 +209,10 @@ describe("SubmissionQueue: what a reviewer sees", () => {
     expect(container.querySelector("img, a, script")).toBeNull();
   });
 
-  it("does not claim that approval publishes, and offers no class change (#535, no route)", () => {
+  it("says that a second review may follow, and offers no class change (#535, no route)", () => {
     render(<SubmissionQueue owner="member-a" load={ready(item())} />);
-    expect(body()).toMatch(/does not make it searchable/);
+    expect(body()).toMatch(/In some collections it then also waits under Review documents/);
+    expect(body()).not.toMatch(/not (make it )?searchable/);
     expect(screen.queryByRole("combobox")).toBeNull();
   });
 
@@ -244,7 +245,7 @@ describe("SubmissionQueue: deciding", () => {
     expect(url).toBe(`/api/knowledge/submissions/${A}/review`);
     expect(init).toMatchObject({ method: "POST", headers: { "content-type": "application/json" } });
     expect(JSON.parse(init.body)).toEqual({ decision: "approve" });
-    expect(screen.getAllByRole("status")[0]!.textContent).toMatch(/Approved.*not searchable yet/);
+    expect(screen.getAllByRole("status")[0]!.textContent).toBe("Approved. The note is now being processed.");
     expect(document.activeElement).toBe(screen.getByRole("heading", { name: /Library/ }));
     expect(refresh).toHaveBeenCalledTimes(1);
   });

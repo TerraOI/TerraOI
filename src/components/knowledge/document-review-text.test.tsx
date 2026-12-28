@@ -31,6 +31,8 @@ const item: ReviewQueueItem = {
   textMissing: null,
   contentMayBeMissing: false,
   includesHidden: false,
+  authority: "unclassified",
+  authorityChoices: ["unclassified"],
 };
 
 const pages: ReviewText[] = [
