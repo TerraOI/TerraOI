@@ -70,6 +70,7 @@ function searchRows() {
     o_published_at: "2026-11-12T00:00:00Z",
     o_service_key: "uav-compliance",
     o_authority: "unclassified",
+    o_saved_answer: false,
     o_rank: i + 1,
     o_index_generation: generation,
     o_lane: "lexical",
