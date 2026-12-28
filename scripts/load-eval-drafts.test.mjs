@@ -61,6 +61,7 @@ describe("a load with every synthetic document published", () => {
     // ADR-0018 section 6: these three must be written again before anybody can approve them.
     expect([...printed.matchAll(/^skipped (\S+): its answer needs/gm)].map((match) => match[1])).toEqual(["UAV-E013", "UAV-E022", "GPR-E012"]);
     expect(printed).toContain(`loaded ${staging.stored.size}, already there and left as they are 0.`);
+    expect(printed).not.toContain("warning");
   });
 
   it("stores no confidential case without a version id, because nobody could read it (ADR-0016)", async () => {

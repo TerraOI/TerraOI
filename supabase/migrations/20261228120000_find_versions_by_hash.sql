@@ -3,8 +3,8 @@
 -- scripts/load-eval-drafts.mjs puts the committed eval drafts into eval_cases. A draft names its document only by a
 -- SYNTH-* label, and the manifests pin each document's SHA-256. This returns the version id that belongs in the case.
 --
--- SECURITY INVOKER: row security applies, and source_version_is_readable adds the source's audience (T-214). A file
--- the caller may not read looks like one that was never loaded.
+-- SECURITY INVOKER: the row policy on source_versions decides who sees a version, by the source's audience (T-214). A
+-- file the caller may not read looks like one that was never loaded.
 -- pgTAP: 210_find_versions_by_hash.
 
 create function public.find_published_versions_by_hash_v1(
@@ -38,7 +38,6 @@ begin
      where v.organisation_id = v_organisation
        and v.content_hash = any (p_content_hashes)
        and v.state = 'published'
-       and public.source_version_is_readable(v.id)
      order by v.content_hash, v.id;
 end;
 $$;

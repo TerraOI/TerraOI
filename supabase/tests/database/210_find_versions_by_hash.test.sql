@@ -6,7 +6,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 
-select plan(17);
+select plan(20);
 
 create function pg_temp.as_user(p_sub text) returns void language plpgsql as $$
 begin
@@ -67,6 +67,26 @@ reset role;
 update public.source_versions set state = 'superseded' where id = '71000000-0000-4000-8000-000000000001';
 select pg_temp.as_user('a1');
 select is(pg_temp.found(pg_temp.both()), '002', '17 a replaced version is not offered');
+
+-- a2 uploaded this file to Site A, and is not in that project.
+reset role;
+insert into public.knowledge_sources (id, organisation_id, collection_id, kind, external_id, owner_user_id) values
+  ('61000000-0000-4000-8000-000000000210', '11111111-1111-4111-8111-111111111111', '51000000-0000-4000-8000-000000000002',
+   'upload', 'synthetic-210', '00000000-0000-4000-8000-0000000000a2');
+insert into public.source_versions (id, organisation_id, source_id, collection_id, version_number, uploaded_by, data_class,
+                                    content_hash, object_ref, state, parser_generation, published_at) values
+  ('71000000-0000-4000-8000-000000000210', '11111111-1111-4111-8111-111111111111', '61000000-0000-4000-8000-000000000210',
+   '51000000-0000-4000-8000-000000000002', 1, '00000000-0000-4000-8000-0000000000a2', 'client_confidential', repeat('2', 64),
+   'knowledge/11111111-1111-4111-8111-111111111111/61000000-0000-4000-8000-000000000210/v1.pdf', 'published', 'v1', now());
+select pg_temp.as_user('a1');
+select is(pg_temp.found(array[repeat('2', 64)]), '210', '18 a project member finds the new file');
+select pg_temp.as_user('a2');
+select is(pg_temp.found(array[repeat('2', 64)]), 'none', '19 its uploader does not, once outside the project');
+
+reset role;
+update public.role_permissions set level = 'read' where area = 'evals.review' and organisation_id = '11111111-1111-4111-8111-111111111111';
+select pg_temp.as_user('a2');
+select is(pg_temp.found(pg_temp.both()), '42501', '20 the right to read eval cases is not enough');
 
 select * from finish();
 rollback;
