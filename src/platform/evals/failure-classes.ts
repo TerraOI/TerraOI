@@ -16,7 +16,3 @@ export const EVAL_FAILURE_CLASSES = [
 ] as const;
 
 export type EvalFailureClass = (typeof EVAL_FAILURE_CLASSES)[number];
-
-export function isEvalFailureClass(value: string): value is EvalFailureClass {
-  return (EVAL_FAILURE_CLASSES as readonly string[]).includes(value);
-}

@@ -1206,3 +1206,83 @@ describe("extractXlsx: resource limits on sheets and scan work (T-212)", () => {
     expect(DEFAULT_XLSX_LIMITS.maxScannedCells).toBeGreaterThan(DEFAULT_XLSX_LIMITS.maxCells);
   });
 });
+
+describe("hidden cells (#463)", () => {
+  /** `before` is what stands ahead of `<sheetData>`, where a worksheet lists its columns. */
+  const sheet = (sheetData: string, before = "") => worksheetXml(sheetData).replace("<sheetData>", () => `${before}<sheetData>`);
+  const row = (n: number, columns: string, attributes = "") =>
+    `<row r="${n}"${attributes}>${[...columns].map((c) => `<c r="${c}${n}"><v>${n}</v></c>`).join("")}</row>`;
+  async function hiddenRefs(sheetXml: string, state?: string): Promise<string[]> {
+    const bytes = workbookZip(
+      [{ name: "S", target: "worksheets/sheet1.xml", ...(state === undefined ? {} : { state }) }],
+      { "xl/worksheets/sheet1.xml": sheetXml },
+    );
+    const { outcome, cells } = await extractXlsx(bytes);
+    expect(outcome).toBe("extracted");
+    return cells.filter((c) => c.hidden).map((c) => `${c.column}${c.row}`);
+  }
+
+  it.each(["hidden", "veryHidden"])("extracts and marks every cell of a %s sheet", async (state) => {
+    expect(await hiddenRefs(sheet(row(2, "AB") + row(3, "A")), state)).toEqual(["A2", "B2", "A3"]);
+  });
+
+  it("marks no cell of a visible sheet, and only the cells of the hidden one", async () => {
+    expect(await hiddenRefs(sheet(row(2, "AB")))).toEqual([]);
+    expect(await hiddenRefs(sheet(row(2, "AB")), "visible")).toEqual([]);
+    const { cells } = await extractXlsx(
+      workbookZip(
+        [{ name: "Notes", target: "worksheets/sheet1.xml", state: "hidden" }, { name: "Specs", target: "worksheets/sheet2.xml" }],
+        { "xl/worksheets/sheet1.xml": sheet(row(2, "A")), "xl/worksheets/sheet2.xml": sheet(row(2, "A")) },
+      ),
+    );
+    expect(cells.map((c) => [c.sheet, c.hidden === true])).toEqual([["Notes", true], ["Specs", false]]);
+  });
+
+  // Excel writes a row hidden by a filter the same way as one hidden by hand.
+  it.each([
+    [' hidden="1"', true],
+    [" hidden='true'", true],
+    [' ht="0" customHeight="1"', true],
+    [' hidden="0"', false],
+    [' hidden="false" ht="15"', false],
+    [' collapsed="1"', false],
+  ])("reads a row with%s as hidden: %s", async (attributes, hidden) => {
+    expect(await hiddenRefs(sheet(row(2, "AB") + row(3, "AB", attributes) + row(4, "A")))).toEqual(hidden ? ["A3", "B3"] : []);
+  });
+
+  it.each([
+    ['<cols><col min="2" max="3" hidden="1"/></cols>', ["B2", "C2"]],
+    ['<cols><col min="1" max="1" width="9"/><col min="4" max="16384" hidden="true"/></cols>', ["D2"]],
+    ['<cols><col min="2" max="2" width="0" customWidth="1"/></cols>', ["B2"]],
+    ['<cols><col min="1" max="1" hidden="1"/></cols><cols><col min="3" max="3" hidden="1"/></cols>', ["A2", "C2"]],
+    ['<x:cols><x:col min="2" max="2" hidden="1"></x:col></x:cols>', ["B2"]],
+    ['<cols><col min="1" max="4" hidden="0"/></cols>', []],
+  ])("marks the cells of the hidden columns in %s", async (cols, refs) => {
+    expect(await hiddenRefs(sheet(row(2, "ABCD"), cols))).toEqual(refs);
+  });
+
+  it("tells a hidden column past Z from the ones beside it", async () => {
+    const cells = ["Z", "AA", "AB", "XFD"].map((c) => `<c r="${c}2"><v>1</v></c>`).join("");
+    const cols = '<cols><col min="27" max="27" hidden="1"/><col min="16384" max="16384" hidden="1"/></cols>';
+    expect(await hiddenRefs(sheet(`<row r="2">${cells}</row>`, cols))).toEqual(["AA2", "XFD2"]);
+  });
+
+  it("marks a visible cell that is stored under the text of a hidden header", async () => {
+    expect(await hiddenRefs(sheet(row(1, "A", ' hidden="1"') + row(2, "AB")))).toEqual(["A1", "A2"]);
+  });
+
+  it("counts column entries against the scan budget", async () => {
+    const xml = sheet(row(2, "A"), `<cols>${'<col min="1" max="1"/>'.repeat(20)}</cols>`);
+    const bytes = workbookZip([{ name: "S", target: "worksheets/sheet1.xml" }], { "xl/worksheets/sheet1.xml": xml });
+    expect((await extractXlsx(bytes, { maxScannedCells: 22 })).outcome).toBe("extracted");
+    expect(await extractXlsx(bytes, { maxScannedCells: 10 })).toMatchObject({ outcome: "parse_failed", notes: ["scan_cap_reached", "no_cells"] });
+  });
+
+  it("does work linear in the number of column entries, however wide each is", async () => {
+    const many = '<col min="1" max="999999999" hidden="1"/>'.repeat(50_000);
+    const xml = sheet(row(2, "A"), `<cols>${many}</cols>`);
+    const started = performance.now();
+    expect(await hiddenRefs(xml)).toEqual(["A2"]);
+    expect(performance.now() - started).toBeLessThan(2000);
+  });
+});

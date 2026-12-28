@@ -18,6 +18,7 @@ Related: [ADR-0016](0016-eval-case-source-readability.md) (who may read an eval 
 6. `record_eval_mark_v1` refuses a mark from someone who cannot read the answer at that moment, with the refusal an unknown case gets. No mark is added to the run that a release was published with, although its answers can still be read.
 7. An answer is kept for 90 days from its run, for every run. Publishing or withdrawing the release does not shorten that, so a mark can still be checked against its answer after publication. One function says so for the read and the daily clean-up, so an expired answer is refused before the clean-up has run. Results and marks stay.
 8. The text of an answer is never logged and never put in an error.
+9. An erasure ([ADR-0029](0029-erasure.md)) deletes answers for good, and keeps their results and marks. Erasing a document deletes every answer that was composed from it, cited or not, and every answer of a case that names it. Erasing a conversation deletes the answers of the cases copied from it. A run that ends after the erasure keeps its result, without such an answer.
 
 ## Consequences
 
@@ -27,7 +28,7 @@ Related: [ADR-0016](0016-eval-case-source-readability.md) (who may read an eval 
 - **What a refused mark can tell (accepted in the ruling).** An answer that is withheld, expired or was never stored is refused like an unknown case. A lead can learn that a release was published with their tenant's own run. By recording a run for a version that they name, they can also learn whether that version exists. No refusal says anything about an answer or its sources.
 - Revoking a source, or raising its class, during marking ends the marking of the affected answers. The run must be repeated.
 - The ids of the composer's inputs are what the eval runner states, as `asker` is. A cited source is always added to them. Someone with `evals.review` at `write` who calls the function by hand could leave out an uncited one, but could only write text they already have.
-- The quotes of a revoked source stay in the table, unreadable, until the clean-up, as they do in chat.
+- The quotes of a source that is revoked but not erased stay in the table, unreadable, until the clean-up, as they do in chat.
 
 ## Alternatives considered
 

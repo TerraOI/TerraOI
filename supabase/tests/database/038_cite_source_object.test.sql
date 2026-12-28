@@ -1,5 +1,6 @@
 -- T-214 / #296 ruling (FAQ-0031, ADR-0014): who may open a cited object.
--- Migration: supabase/migrations/20261222151500_cite_source_object.sql.
+-- Migrations: supabase/migrations/20261222151500_cite_source_object.sql, and 20261226210000_source_opens.sql,
+-- since when the function runs with its owner's rights to write the audit record (#556, 187).
 --
 -- Two ways in, one decision: `select` on storage.objects as `authenticated` (no tenant scope, which is
 -- how Storage runs a policy) and the scoped `cite_source_object_v1`. The cases below ask both.
@@ -110,8 +111,8 @@ select is(has_function_privilege('authenticated', to_regprocedure('public.cite_s
 select is(
   (select proargnames[1] || '|' || provolatile::text || '|' || prosecdef::text
      from pg_proc where oid = to_regprocedure('public.cite_source_object_v1(uuid, uuid)')),
-  'p_organisation_id|v|false',
-  '8 it takes p_organisation_id first, is volatile, and runs with the caller''s rights (FAQ-0011)');
+  'p_organisation_id|v|true',
+  '8 it takes p_organisation_id first, is volatile, and runs with its owner''s rights to write the record (FAQ-0011, #556)');
 select ok(
   position('public.source_audience_allows(public.current_organisation_id(), p_source_id)'
            in pg_temp.src('public.source_audience_allows(uuid)')) > 0,
@@ -257,8 +258,8 @@ insert into t_out values
   ('a1_note', pg_temp.cite('11111111-1111-4111-8111-111111111111', '81000000-0000-4000-8000-000000000384')
      || '|' || pg_temp.cite_meta('11111111-1111-4111-8111-111111111111', '81000000-0000-4000-8000-000000000384')),
   ('a1_store_synthetic', pg_temp.store('knowledge/forms/11111111-1111-4111-8111-111111111111/38000000-0000-4000-8000-000000000004.json') || '|' || pg_temp.store('knowledge/submissions/11111111-1111-4111-8111-111111111111/38000000-0000-4000-8000-000000000005.json')),
-  ('a1_in_review', pg_temp.seen('knowledge/11111111-1111-4111-8111-111111111111/uploads/38000000-0000-4000-8000-000000000006/object')
-     || '|' || pg_temp.cite('11111111-1111-4111-8111-111111111111', '81000000-0000-4000-8000-000000000385')),
+  -- a1 may review, so 189 decides about the object itself (#848). As a citation it stays closed.
+  ('a1_in_review', pg_temp.cite('11111111-1111-4111-8111-111111111111', '81000000-0000-4000-8000-000000000385')),
   ('a1_quarantined', pg_temp.seen('knowledge/11111111-1111-4111-8111-111111111111/uploads/38000000-0000-4000-8000-000000000007/object')
      || '|' || pg_temp.cite('11111111-1111-4111-8111-111111111111', '81000000-0000-4000-8000-000000000386'));
 select public.clear_tenant_scope();
@@ -277,6 +278,8 @@ insert into t_par
 
 set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a2';
 insert into t_out values
+  ('a2_in_review', pg_temp.seen('knowledge/11111111-1111-4111-8111-111111111111/uploads/38000000-0000-4000-8000-000000000006/object')
+     || '|' || pg_temp.cite('11111111-1111-4111-8111-111111111111', '81000000-0000-4000-8000-000000000385')),
   ('a2_manual_seen', pg_temp.seen('knowledge/11111111-1111-4111-8111-111111111111/61000000-0000-4000-8000-000000000001/v1.pdf')),
   ('a2_manual_cite', pg_temp.cite('11111111-1111-4111-8111-111111111111', '81000000-0000-4000-8000-000000000001')),
   ('a2_site_seen', pg_temp.seen('knowledge/11111111-1111-4111-8111-111111111111/61000000-0000-4000-8000-000000000002/v1.json')),
@@ -467,8 +470,8 @@ select is((select result from t_out where case_name = 'a1_note'),
   '52 and so does a published knowledge submission');
 select is((select result from t_out where case_name = 'a1_store_synthetic'), '42501|42501',
   '53 a member cannot store an object under either synthetic key, so there is never a file behind it');
-select is((select result from t_out where case_name = 'a1_in_review'), '0|no-row',
-  '54 a version awaiting review is neither readable nor citable');
+select is((select string_agg(result, ' ' order by case_name desc) from t_out where case_name in ('a1_in_review', 'a2_in_review')),
+  '0|no-row no-row', '54 a version awaiting review is neither readable nor citable, and a reviewer cannot cite it either');
 select is((select result from t_out where case_name = 'a1_quarantined'), '0|no-row',
   '55 nor is a quarantined one');
 select is((select result from t_out where case_name = 'a4_direct_under_c2'), '1',

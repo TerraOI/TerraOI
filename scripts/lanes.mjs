@@ -28,6 +28,14 @@ export const LANES = {
   ],
 };
 
+/** Folders under src/platform/ and src/modules/ that belong to neither lane and are not protected, on purpose. */
+export const SHARED_FOLDERS = [];
+
+/** The folders in no lane, no CODEOWNERS line and not on the shared list: their PRs would merge as shared work (#655). */
+export function unownedFolders(folders, protectedPatterns, shared = SHARED_FOLDERS) {
+  return folders.filter((f) => laneOf(f) === null && !protectedPatterns.some((p) => f.startsWith(p)) && !shared.includes(f));
+}
+
 export const CROSS_LANE_LABEL = "cross-lane";
 
 /**
