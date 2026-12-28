@@ -187,6 +187,16 @@ describe("renderSubmissionBodyText", () => {
     });
     expect(text).toBe("airframe_check: Tether checked\nbattery_pct: 92\nweather_notes: Wind 4 m/s");
   });
+
+  it("puts a field with order 1.0 first, as on the form and in pgTAP 170 (#1037)", () => {
+    const template = {
+      ...uavTemplate,
+      jsonSchema: { type: "object", properties: { second: { type: "string" }, first: { type: "string" } } },
+      uiHints: JSON.parse('{"first":{"order":1.0},"second":{"order":2}}') as typeof uavTemplate.uiHints,
+    };
+    expect(extractFormFields(template).map((field) => field.name)).toEqual(["first", "second"]);
+    expect(renderSubmissionBodyText(template, { second: "b", first: "a" })).toBe("first: a\nsecond: b");
+  });
 });
 
 describe("pickDeclaredFormValues and toRawFormInputs (#220 N1, N2 prefill)", () => {

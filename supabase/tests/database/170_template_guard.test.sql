@@ -7,7 +7,7 @@
 
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(91);
+select plan(106);
 
 create temp table template_case as
 select 'bad' as kind, l.position, l.item from jsonb_array_elements($bad$[
@@ -26,6 +26,14 @@ select 'bad' as kind, l.position, l.item from jsonb_array_elements($bad$[
   {"name":"field type array","set":{"json_schema":{"type":"object","properties":{"note":{"type":"array"}}}}},
   {"name":"field type list","set":{"json_schema":{"type":"object","properties":{"note":{"type":["string","null"]}}}}},
   {"name":"field type capitalised","set":{"json_schema":{"type":"object","properties":{"note":{"type":"String"}}}}},
+  {"name":"maxLength 0","set":{"json_schema":{"type":"object","properties":{"note":{"type":"string","maxLength":0}}}}},
+  {"name":"maxLength below 0","set":{"json_schema":{"type":"object","properties":{"note":{"type":"string","maxLength":-1}}}}},
+  {"name":"maxLength 1.5","set":{"json_schema":{"type":"object","properties":{"note":{"type":"string","maxLength":1.5}}}}},
+  {"name":"maxLength 100001","set":{"json_schema":{"type":"object","properties":{"note":{"type":"string","maxLength":100001}}}}},
+  {"name":"maxLength beyond an integer","set":{"json_schema":{"type":"object","properties":{"note":{"type":"string","maxLength":3000000000}}}}},
+  {"name":"maxLength null","set":{"json_schema":{"type":"object","properties":{"note":{"type":"string","maxLength":null}}}}},
+  {"name":"maxLength a string","set":{"json_schema":{"type":"object","properties":{"note":{"type":"string","maxLength":"100"}}}}},
+  {"name":"maxLength 0 on a number field","set":{"json_schema":{"type":"object","properties":{"note":{"type":"number","maxLength":0}}}}},
   {"name":"required null","set":{"json_schema":{"type":"object","properties":{"note":{"type":"string"}},"required":null}}},
   {"name":"required a string","set":{"json_schema":{"type":"object","properties":{"note":{"type":"string"}},"required":"note"}}},
   {"name":"required holds a number","set":{"json_schema":{"type":"object","properties":{"1":{"type":"string"}},"required":[1]}}},
@@ -77,6 +85,9 @@ select 'good', l.position, l.item from jsonb_array_elements($good$[
   {"name":"the unchanged base","set":{}},
   {"name":"no properties","set":{"json_schema":{"type":"object"}}},
   {"name":"all four field types","set":{"json_schema":{"type":"object","properties":{"a":{"type":"string"},"b":{"type":"number"},"c":{"type":"integer"},"d":{"type":"boolean"}}}}},
+  {"name":"maxLength 1","set":{"json_schema":{"type":"object","properties":{"note":{"type":"string","maxLength":1}}}}},
+  {"name":"maxLength 100000","set":{"json_schema":{"type":"object","properties":{"note":{"type":"string","maxLength":100000}}}}},
+  {"name":"maxLength 5.0","set":{"json_schema":{"type":"object","properties":{"note":{"type":"string","maxLength":5.0}}}}},
   {"name":"required names a field twice","set":{"json_schema":{"type":"object","properties":{"note":{"type":"string"}},"required":["note","note"]}}},
   {"name":"harmless text","set":{"json_schema":{"type":"object","properties":{"note":{"type":"string","default":"wind < 5 m/s, 3 // 4, updated: daily"}}}}},
   {"name":"order 0","set":{"ui_hints":{"note":{"order":0}}}},
@@ -126,6 +137,16 @@ create function pg_temp.nested(p_levels int) returns jsonb language sql as $fn$
 $fn$;
 select is(pg_temp.try_template(pg_temp.nested(2000)), '23514', 'refused: a schema nested 2000 levels deep');
 select is(pg_temp.try_template(pg_temp.nested(50)), 'stored', 'accepted: a schema nested 50 levels deep');
+
+-- ---------------------------------------------------------------- 1.0 is the number 1 (#1037)
+select is(public.form_submission_body_text('{"first": {"order": 1.0}, "second": {"order": 2}}', '{"second": "b", "first": "a"}'),
+  E'first: a\nsecond: b', 'a field with order 1.0 comes first in the stored text, as on the form');
+select is(public.form_submission_body_text('{"zulu": {"order": 1}}', '{"alpha": "a", "zulu": "z"}'),
+  E'zulu: z\nalpha: a', 'and a field with no order comes last');
+select is(public.form_values_reject_reason('{"properties": {"note": {"type": "string", "maxLength": 5.0}}}', '{"note": "123456"}'),
+  'a value is longer than the template allows', 'a maxLength of 5.0 is enforced');
+select is(public.form_values_reject_reason('{"properties": {"note": {"type": "string", "maxLength": 5.0}}}', '{"note": "12345"}'),
+  null, 'and a value of that length is accepted');
 
 -- ---------------------------------------------------------------- rules only the database has
 select is(pg_temp.try_template('{"json_schema": {"type": "object", "properties": {"note": {"type": "string"}},
