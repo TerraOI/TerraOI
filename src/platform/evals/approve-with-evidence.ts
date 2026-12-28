@@ -10,11 +10,12 @@ import {
 } from "@/platform/tenancy/tenant-rpc";
 
 import type { EvalCaseReview } from "./eval-case-review";
+import { isStaleCase, STALE_CASE_MESSAGE } from "./review-eval-case";
 import { sharesPassageText } from "./shared-text";
 import { readEvalSourceChunks } from "./source-chunks";
 
 /**
- * Approving a case with the evidence that supports it (`approve_eval_case_with_evidence_v1`, ADR-0018).
+ * Approving a case with the evidence that supports it (`approve_eval_case_with_evidence_v2`, ADR-0018).
  * The database decides: it checks every passage and quote, and derives the span, data class, project scope,
  * reviewer and time. Nothing here can assert one of those.
  *
@@ -52,6 +53,7 @@ export const APPROVE_WITH_EVIDENCE_MESSAGE = {
     "This case cannot be approved because a source it names was revoked. Reject it, and draft a new case.",
   not_accepted:
     "The approval was not accepted. The case may already have a decision or take no evidence, or the evidence does not fit it: each quote must match its passage exactly, and together they must cover every source the case names, come from one project, and include a source of the case's own data class if the case is confidential.",
+  stale_case: STALE_CASE_MESSAGE,
 } as const;
 
 export type ApproveWithEvidenceOutcome =
@@ -64,6 +66,7 @@ export type ApproveWithEvidenceOutcome =
        *   may not cite, a replaced version included. SQL does not say which, on purpose.
        * `source_revoked` (23514): only rejecting the case is left.
        * `not_accepted` (22023): not open, takes no evidence, or the evidence does not fit.
+       * `stale_case` (22023 with that detail): decided or edited since the reviewer read it.
        * `tenancy`: not an active member of this organisation.
        */
       reason: keyof typeof APPROVE_WITH_EVIDENCE_MESSAGE | TenantRpcFailure["kind"];
@@ -85,7 +88,12 @@ const refused = (reason: keyof typeof APPROVE_WITH_EVIDENCE_MESSAGE): ApproveWit
 export async function approveEvalCaseWithEvidence(
   context: TenantContext,
   accessToken: string,
-  input: { evalCase: Pick<EvalCaseReview, "id" | "question" | "payload">; evidence: ReadonlyArray<EvidenceQuote> },
+  input: {
+    evalCase: Pick<EvalCaseReview, "id" | "question" | "payload">;
+    /** The revision of the page the reviewer decided on. */
+    revision: number;
+    evidence: ReadonlyArray<EvidenceQuote>;
+  },
   deps: ApproveWithEvidenceDeps,
 ): Promise<ApproveWithEvidenceOutcome> {
   const evidence = EvidenceQuotes.safeParse(input.evidence);
@@ -115,13 +123,14 @@ export async function approveEvalCaseWithEvidence(
 
   const outcome = await withTenantRpc(
     context,
-    "approve_eval_case_with_evidence_v1",
-    { p_case_id: input.evalCase.id, p_evidence: evidence.data },
+    "approve_eval_case_with_evidence_v2",
+    { p_case_id: input.evalCase.id, p_revision: input.revision, p_evidence: evidence.data },
     accessToken,
     { postgrestBaseUrl: deps.postgrestBaseUrl, publishableKey: deps.publishableKey, fetchImpl: deps.fetchImpl },
   );
 
   if (!outcome.ok) {
+    if (isStaleCase(outcome)) return refused("stale_case");
     if (outcome.kind === "tenancy" && outcome.sqlstate === "42501") return refused("not_permitted");
     if (outcome.kind === "backend_failure" && outcome.sqlstate === "23514") return refused("source_revoked");
     if (outcome.kind === "backend_failure" && outcome.sqlstate === "22023") return refused("not_accepted");

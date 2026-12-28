@@ -13,6 +13,7 @@ afterEach(cleanup);
 
 const draft: CaseReviewCase = {
   id: "11111111-1111-4111-8111-111111111111",
+  revision: 3,
   question: "What is the minimum standoff for the GPR survey?",
   expectedAnswerPoints: ["Keep 2 m clear of the slab edge", "Re-check after rain"],
   sourceVersion: "Survey procedure, version 3",
@@ -24,6 +25,7 @@ const draft: CaseReviewCase = {
 
 const pilotDraft: CaseReviewCase = {
   id: "22222222-2222-4222-8222-222222222222",
+  revision: 3,
   question: "Which antenna frequency suits the slab scan?",
   expectedAnswerPoints: ["Use the 1.6 GHz antenna"],
   sourceVersion: "Antenna guide, version 2",
@@ -82,7 +84,7 @@ describe("CaseReview (T-303)", () => {
     expect(screen.getByRole("status").textContent).toBe(""); // #659: mounted before its text
     fireEvent.click(screen.getByRole("button", { name: "Approve" }));
     await waitFor(() => expect(onDecide).toHaveBeenCalledTimes(1));
-    expect(onDecide).toHaveBeenCalledWith({ caseId: draft.id, decision: "approve" });
+    expect(onDecide).toHaveBeenCalledWith({ caseId: draft.id, revision: 3, decision: "approve" });
     await waitFor(() => expect(screen.getByRole("status").textContent).toContain("Approved"));
   });
 
@@ -99,7 +101,7 @@ describe("CaseReview (T-303)", () => {
     fireEvent.click(screen.getByRole("button", { name: "Reject" }));
     await waitFor(() => expect(onDecide).toHaveBeenCalledTimes(1));
     expect(onDecide).toHaveBeenCalledWith({
-      caseId: draft.id,
+      caseId: draft.id, revision: 3,
       decision: "reject",
       reason: "Wrong section cited",
     });

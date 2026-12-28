@@ -1,4 +1,4 @@
-/** Synthetic rows for this folder's tests, in the shape `get_eval_case_review_v1` returns. */
+/** Synthetic rows for this folder's tests, in the shape `get_eval_case_review_v2` returns. */
 export const ORG = "11111111-1111-4111-8111-111111111111";
 export const CASE_ID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 export const VERSION_ID = "71000000-0000-4000-8000-000000000002";
@@ -60,6 +60,7 @@ export function detailRow(overrides: Record<string, unknown> = {}) {
       expectedEvidence: [EVIDENCE],
     },
     expected_source_version_ids: [VERSION_ID],
+    revision: 3,
     last_review_decision: null,
     last_review_edits: null,
     last_reviewer_id: null,

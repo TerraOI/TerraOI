@@ -17,14 +17,14 @@ export const NOT_AVAILABLE_MESSAGE =
 export const UNRECOGNISED_ADVICE = "Reloading will not help. Report the case to your workspace administrator.";
 
 export interface DecisionBlock {
-  code: "own_draft" | "already_decided" | "edit_not_applied";
+  code: "own_draft" | "already_decided";
   message: string;
 }
 
 const SOURCE_CHANGED = "the source of the case has changed since";
 
 /**
- * The states in which SQL returns a case for review and `review_eval_case_v1` refuses to approve it
+ * The states in which SQL returns a case for review and `review_eval_case_v2` refuses to approve it
  * (ADR-0016, ADR-0018): why it cannot be approved, and why an earlier approval no longer counts. The
  * evidence may never have held on a draft, so its sentences do not say what changed.
  */
@@ -45,24 +45,18 @@ const returnedForReview = ({ sourceState }: EvalCaseReview) =>
   sourceState === "none" || sourceState === "current" ? null : RETURNED[sourceState];
 
 /**
- * Why this member may not decide this case, or null. Once SQL has returned the case, only an earlier
- * rejection blocks: the case can still be rejected, and `approvalBlock` refuses the approval. Otherwise
- * any earlier decision blocks a second one, the strict reading of the packet while #674 is open:
- * `review_eval_case_v1` itself would overwrite it.
+ * Why this member may not decide this case, or null: the rule of `eval_case_open_for_evidence` (#674). A
+ * rejection is final. An approval is closed while it counts; once it does not, SQL returns the case as drafted.
  */
 export function decisionBlock(evalCase: EvalCaseReview, userId: string): DecisionBlock | null {
   if (evalCase.createdBy === userId) {
     return { code: "own_draft", message: "You drafted this case, so you cannot decide it." };
   }
-  if (returnedForReview(evalCase) !== null && evalCase.latestReview?.decision !== "reject") return null;
-  if (evalCase.status !== "approved" && evalCase.latestReview?.decision === "edit") {
-    return {
-      code: "edit_not_applied",
-      message: "An edit was requested for this case and has not been applied, so it cannot be decided here yet.",
-    };
+  if (evalCase.status === "approved") {
+    return { code: "already_decided", message: "This case is already approved, so it cannot be decided again." };
   }
-  if (evalCase.status === "approved" || evalCase.latestReview !== null) {
-    return { code: "already_decided", message: "This case already has a decision, so it cannot be decided again here." };
+  if (evalCase.latestReview?.decision === "reject") {
+    return { code: "already_decided", message: "This case was rejected. A rejection is final." };
   }
   return null;
 }
@@ -198,7 +192,7 @@ export function approvalBlock(evalCase: EvalCaseReview, withEvidence = false): A
   const faults = faultsWhenApproved(
     withEvidence ? { ...evalCase, payload: { ...payload, ...WRITTEN_BY_APPROVAL } } : evalCase,
   );
-  // `review_eval_case_v1` checks no evidence, so it refuses a case that needs or already holds some (ADR-0018 §3).
+  // `review_eval_case_v2` checks no evidence, so it refuses a case that needs or already holds some (ADR-0018 §3).
   const needsEvidence = payload.citationRequired === true || (payload.expectedEvidence ?? []).length > 0;
   if (!withEvidence && needsEvidence && [...faults].every((field) => field === "expectedEvidence")) {
     return takesEvidence(evalCase)
@@ -221,7 +215,7 @@ export function approvalBlock(evalCase: EvalCaseReview, withEvidence = false): A
 }
 
 /**
- * Why no evidence can be chosen for this case, or null: what `approve_eval_case_with_evidence_v1` refuses
+ * Why no evidence can be chosen for this case, or null: what `approve_eval_case_with_evidence_v2` refuses
  * before it looks at a quote (ADR-0018 §2, checks 3 and 4), and what the contract would refuse afterwards.
  * A case whose source was replaced, or whose evidence no longer holds, does take new evidence.
  */
@@ -285,7 +279,7 @@ function details(evalCase: EvalCaseReview): CaseReviewDetail[] {
   });
 }
 
-const DECISION_LABEL = { approve: "Approved", edit: "Edit requested", reject: "Rejected" } as const;
+const DECISION_LABEL = { approve: "Approved", edit: "Edited", reject: "Rejected" } as const;
 
 function latestReview(evalCase: EvalCaseReview, userId: string): CaseReviewCase["latestReview"] {
   const { latestReview: review } = evalCase;
@@ -306,6 +300,7 @@ export function toCaseReviewCase(evalCase: EvalCaseReview, userId: string): Case
   const approval = approvalBlock(evalCase);
   return {
     id: evalCase.id,
+    revision: evalCase.revision,
     question: evalCase.question,
     expectedAnswerPoints: payload.expectedAnswerPoints ?? [],
     sourceVersion: sourceVersion(evalCase),

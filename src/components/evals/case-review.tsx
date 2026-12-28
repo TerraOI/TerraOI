@@ -20,6 +20,8 @@ export type CaseReviewDetail = { label: string; values: ReadonlyArray<string> };
 export type CaseReviewCase = {
   /** Opaque handle echoed back to `onDecide`; never rendered, except inside `evidenceHref`. */
   id: string;
+  /** The version of the case shown here. A decision sends it back, so one on an older version is refused. */
+  revision: number;
   question: string;
   expectedAnswerPoints: ReadonlyArray<string>;
   /** The expected source version. The review read gives only its id (#306), so the page shows that. */
@@ -48,8 +50,8 @@ export type CaseReviewCase = {
 
 /** Reviewer and time are recorded server-side from the session; the UI never sends them. */
 export type CaseReviewDecision =
-  | { caseId: string; decision: "approve" }
-  | { caseId: string; decision: "reject"; reason: string };
+  | { caseId: string; revision: number; decision: "approve" }
+  | { caseId: string; revision: number; decision: "reject"; reason: string };
 
 export type CaseReviewOutcome = { ok: true } | { ok: false; message: string };
 
@@ -147,7 +149,7 @@ function CaseCard({
       setState({ kind: "error", message: "Give a reason before rejecting this case.", field: "reason" });
       return;
     }
-    void decide({ caseId: item.id, decision: "reject", reason: trimmed });
+    void decide({ caseId: item.id, revision: item.revision, decision: "reject", reason: trimmed });
   }
 
   return (
@@ -259,7 +261,7 @@ function CaseCard({
             disabled={locked}
           />
           <p id={hintId} className={styles.hint}>
-            Required to reject; not needed to approve. A rejection is final on this page. Editing is not available yet
+            Required to reject; not needed to approve. A rejection is final. Editing is not available yet
             {item.origin === "pilot"
               ? ", and a pilot case cannot be drafted from the same answer twice, so a corrected version has to be written as a separate case."
               : ", so a corrected case has to be drafted as a new one."}
@@ -298,7 +300,7 @@ function CaseCard({
               className={styles.primaryButton}
               type="button"
               disabled={locked}
-              onClick={() => void decide({ caseId: item.id, decision: "approve" })}
+              onClick={() => void decide({ caseId: item.id, revision: item.revision, decision: "approve" })}
             >
               Approve
             </button>

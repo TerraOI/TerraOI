@@ -138,7 +138,7 @@ describe("/evals/[caseId]", () => {
     const [url, init] = fetchMock.mock.calls[1] as [string, RequestInit];
     expect(url).toBe("/evals/decide");
     const { csrfToken, ...sent } = JSON.parse(String(init.body)) as Record<string, string>;
-    expect(sent).toEqual({ caseId: CASE_ID, decision: "approve" });
+    expect(sent).toEqual({ caseId: CASE_ID, revision: 3, decision: "approve" });
     const now = Math.floor(Date.now() / 1000);
     const check = { token: csrfToken, host: "company1.terraoi.app", secret: SECRET, now, cookieHeader: SESSION_COOKIE };
     expect(await verifySessionCsrfToken(check)).toEqual({ ok: true });
@@ -213,7 +213,7 @@ describe("/evals/[caseId]", () => {
 
   it.each<[string, Record<string, unknown>]>([
     ["the reviewer's own draft", { created_by: REVIEWER }],
-    ["a decided case", { ...EARLIER_APPROVAL }],
+    ["a decided case", { ...EARLIER_APPROVAL, status: "approved", approved_by: AUTHOR, approved_at: "2026-12-01T10:00:00+00:00" }],
     ["a revoked source", { source_state: "revoked" }],
     ["a pilot case", { origin: "pilot", payload: { rating: "incorrect" } }],
     ["a case to refuse", { payload: { ...NO_CITATION.payload, expectedAnswerStatus: "refused", expectedRefusalKey: "no_evidence" } }],
@@ -280,7 +280,7 @@ describe("/evals/[caseId]", () => {
     expect(document.body.textContent).toContain("Approved by another reviewer");
     expect(document.body.textContent).toContain("no longer counts");
     expect(document.body.textContent).toMatch(lapsed);
-    expect(document.body.textContent).not.toContain("already has a decision");
+    expect(document.body.textContent).not.toMatch(/already approved/);
     expect(screen.queryByRole("button", { name: "Approve" })).toBeNull();
     expect(screen.getByRole("button", { name: "Reject" })).toBeTruthy();
     expect(screen.queryByRole("link", { name: "Choose evidence" }) !== null).toBe(source_state !== "revoked");
@@ -297,7 +297,7 @@ describe("/evals/[caseId]", () => {
     render(await casePage());
     expect(document.body.textContent).toContain("Rejected by another reviewer");
     expect(document.body.textContent).toContain("Name the section");
-    expect(document.body.textContent).toContain("already has a decision");
+    expect(document.body.textContent).toContain("This case was rejected. A rejection is final.");
     expect(document.body.textContent).not.toContain(AUTHOR);
     expect(screen.queryByRole("button")).toBeNull();
   });

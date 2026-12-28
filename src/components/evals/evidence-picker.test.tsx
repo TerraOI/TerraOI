@@ -48,6 +48,7 @@ const click = (name: string | RegExp) => fireEvent.click(screen.getByRole("butto
 
 const CASE = {
   id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+  revision: 3,
   question: "What must be checked before a flight?",
   answerPoints: ["The compass calibration."],
   expectedSource: "SYNTH-UAV-MAN-A17 page:12",

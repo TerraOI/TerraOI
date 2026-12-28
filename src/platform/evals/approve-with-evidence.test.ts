@@ -80,13 +80,14 @@ describe("approveEvalCaseWithEvidence", () => {
   ])("succeeds on %s, sending only the case and the quotes", async (_what, status, body) => {
     const { sent, deps } = transport(status, body);
     const quotedText = "  exactly as picked \u{1F6E1}\n";
-    expect(await approveEvalCaseWithEvidence(CTX, TOKEN, { evalCase: CASE, evidence: [quote({ chunkId: OTHER_CHUNK, quotedText })] }, deps)).toEqual({
+    expect(await approveEvalCaseWithEvidence(CTX, TOKEN, { evalCase: CASE, revision: 3, evidence: [quote({ chunkId: OTHER_CHUNK, quotedText })] }, deps)).toEqual({
       ok: true,
     });
-    expect(sent[0]?.url).toMatch(/\/rpc\/approve_eval_case_with_evidence_v1$/);
+    expect(sent[0]?.url).toMatch(/\/rpc\/approve_eval_case_with_evidence_v2$/);
     expect(sent[0]?.body).toEqual({
       p_organisation_id: ORG,
       p_case_id: CASE_ID,
+      p_revision: 3,
       p_evidence: [{ sourceVersionId: VERSION, chunkId: OTHER_CHUNK, quotedText }],
     });
   });
@@ -105,7 +106,7 @@ describe("approveEvalCaseWithEvidence", () => {
     ["a null character", [quote({ quotedText: "a\0b" })]],
   ])("refuses %s without sending it", async (_what, evidence) => {
     const { sent, read, deps } = transport(204, null);
-    expect(await approveEvalCaseWithEvidence(CTX, TOKEN, { evalCase: CASE, evidence }, deps)).toEqual({
+    expect(await approveEvalCaseWithEvidence(CTX, TOKEN, { evalCase: CASE, revision: 3, evidence }, deps)).toEqual({
       ok: false,
       reason: "evidence_invalid",
       employeeMessage: APPROVE_WITH_EVIDENCE_MESSAGE.evidence_invalid,
@@ -119,7 +120,7 @@ describe("approveEvalCaseWithEvidence", () => {
     ["22023", 400, "not_accepted"],
   ] as const)("gives SQLSTATE %s its own reason, and none of the server's words", async (code, status, reason) => {
     const { deps } = transport(status, { code, message: "internal detail" });
-    expect(await approveEvalCaseWithEvidence(CTX, TOKEN, { evalCase: CASE, evidence: [quote()] }, deps)).toEqual({
+    expect(await approveEvalCaseWithEvidence(CTX, TOKEN, { evalCase: CASE, revision: 3, evidence: [quote()] }, deps)).toEqual({
       ok: false,
       reason,
       employeeMessage: APPROVE_WITH_EVIDENCE_MESSAGE[reason],
@@ -132,7 +133,7 @@ describe("approveEvalCaseWithEvidence", () => {
     ["23503", 409, "backend_failure"],
   ] as const)("keeps the shared message for SQLSTATE %s", async (code, status, reason) => {
     const { deps } = transport(status, { code, message: "internal detail" });
-    expect(await approveEvalCaseWithEvidence(CTX, TOKEN, { evalCase: CASE, evidence: [quote()] }, deps)).toEqual({
+    expect(await approveEvalCaseWithEvidence(CTX, TOKEN, { evalCase: CASE, revision: 3, evidence: [quote()] }, deps)).toEqual({
       ok: false,
       reason,
       employeeMessage: SAFE_TENANT_RPC_MESSAGE[reason],
@@ -141,11 +142,11 @@ describe("approveEvalCaseWithEvidence", () => {
 
   it("answers an id that is not one like an unknown case, and invents no success", async () => {
     const { sent, deps } = transport(200, { approved: true });
-    expect(await approveEvalCaseWithEvidence(CTX, TOKEN, { evalCase: { ...CASE, id: "nope" }, evidence: [quote()] }, deps)).toMatchObject({
+    expect(await approveEvalCaseWithEvidence(CTX, TOKEN, { evalCase: { ...CASE, id: "nope" }, revision: 3, evidence: [quote()] }, deps)).toMatchObject({
       reason: "not_permitted",
     });
     expect(sent).toHaveLength(0);
-    expect(await approveEvalCaseWithEvidence(CTX, TOKEN, { evalCase: CASE, evidence: [quote()] }, deps)).toMatchObject({
+    expect(await approveEvalCaseWithEvidence(CTX, TOKEN, { evalCase: CASE, revision: 3, evidence: [quote()] }, deps)).toMatchObject({
       ok: false,
       reason: "backend_failure",
     });
@@ -154,7 +155,7 @@ describe("approveEvalCaseWithEvidence", () => {
   it("reads each quoted passage itself, by its own version and chunk", async () => {
     const { read, deps } = transport(204, null);
     const evidence = [quote(), quote({ chunkId: OTHER_CHUNK, quotedText: "exactly as picked" })];
-    expect(await approveEvalCaseWithEvidence(CTX, TOKEN, { evalCase: CASE, evidence }, deps)).toEqual({ ok: true });
+    expect(await approveEvalCaseWithEvidence(CTX, TOKEN, { evalCase: CASE, revision: 3, evidence }, deps)).toEqual({ ok: true });
     expect(read.map((args) => [args.p_organisation_id, args.p_source_version_id, args.p_chunk_id, args.p_limit])).toEqual([
       [ORG, VERSION, CHUNK, 1],
       [ORG, VERSION, OTHER_CHUNK, 1],
@@ -167,7 +168,7 @@ describe("approveEvalCaseWithEvidence", () => {
     ["a passage is withheld", CASE, quote(), { status: 200, body: [] }, "passage_unavailable", 0],
   ] as const)("does not approve when %s", async (_what, evalCase, bad, reading, reason, quoteIndex) => {
     const { sent, deps } = transport(204, null, reading);
-    expect(await approveEvalCaseWithEvidence(CTX, TOKEN, { evalCase, evidence: [bad] }, deps)).toEqual({
+    expect(await approveEvalCaseWithEvidence(CTX, TOKEN, { evalCase, revision: 3, evidence: [bad] }, deps)).toEqual({
       ok: false,
       reason,
       quoteIndex,
@@ -178,7 +179,7 @@ describe("approveEvalCaseWithEvidence", () => {
 
   it("does not approve when a passage cannot be read", async () => {
     const { sent, deps } = transport(204, null, { status: 500, body: { code: "XX000", message: "internal detail" } });
-    expect(await approveEvalCaseWithEvidence(CTX, TOKEN, { evalCase: CASE, evidence: [quote()] }, deps)).toEqual({
+    expect(await approveEvalCaseWithEvidence(CTX, TOKEN, { evalCase: CASE, revision: 3, evidence: [quote()] }, deps)).toEqual({
       ok: false,
       reason: "backend_failure",
       employeeMessage: SAFE_TENANT_RPC_MESSAGE.backend_failure,

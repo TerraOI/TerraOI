@@ -57,6 +57,7 @@ const DETAIL_ROW = {
     expectedEvidence: [],
   },
   expected_source_version_ids: [VERSION_ID],
+  revision: 3,
   last_review_decision: "reject",
   last_review_edits: { reason: "Synthetic: name the section." },
   last_reviewer_id: REVIEWER,
@@ -123,6 +124,7 @@ describe("getEvalCaseReview", () => {
         sourceState: "current",
         payload: DETAIL_ROW.payload,
         expectedSourceVersionIds: [VERSION_ID],
+        revision: 3,
         latestReview: {
           decision: "reject",
           edits: { reason: "Synthetic: name the section." },
@@ -132,7 +134,7 @@ describe("getEvalCaseReview", () => {
       },
     });
     expect(sent).toHaveLength(1);
-    expect(sent[0]?.url).toMatch(/\/rpc\/get_eval_case_review_v1$/);
+    expect(sent[0]?.url).toMatch(/\/rpc\/get_eval_case_review_v2$/);
     expect(sent[0]?.apikey).toBe(PUBLISHABLE_KEY);
     // The tenant comes from the context; nothing else is sent.
     expect(sent[0]?.body).toEqual({ p_organisation_id: ORG, p_case_id: CASE_ID });

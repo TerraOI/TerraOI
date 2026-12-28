@@ -21,9 +21,11 @@ export interface ReviewEvalCaseDeps {
 
 export type ReviewEvalCaseDecision = "approve" | "edit" | "reject";
 
-/** Args for `review_eval_case_v1` besides `p_organisation_id` (injected by withTenantRpc). */
+/** Args for `review_eval_case_v2` besides `p_organisation_id` (injected by withTenantRpc). */
 export interface ReviewEvalCaseInput {
   caseId: string;
+  /** `EvalCaseReview.revision` of the page the reviewer decided on, never one read again for them (#674). */
+  revision: number;
   decision: ReviewEvalCaseDecision;
   /** Optional review edits jsonb; SQL coalesces null to `{}`. */
   edits?: Readonly<Record<string, unknown>> | null;
@@ -36,13 +38,23 @@ export interface ReviewEvalCaseInput {
 export const SOURCE_NOT_CURRENT_MESSAGE =
   "This case cannot be approved here. Its source was revoked or replaced by a newer version, or the evidence attached to it does not hold now.";
 
+/** The case was decided or edited after this reviewer read it. SQL recorded nothing. */
+export const STALE_CASE_MESSAGE = "This case was decided or edited after you opened it.";
+/** SQL gives one code for every other fault, and records nothing. */
+export const DECISION_NOT_ACCEPTED_MESSAGE = "This decision was not accepted. The case may no longer be open for it.";
+
+/** Did SQL refuse a decision because the case has a newer revision? Both decision functions say it this way. */
+export const isStaleCase = (failure: TenantRpcFailure) =>
+  failure.kind === "backend_failure" && failure.sqlstate === "22023" && failure.detail === "stale_case";
+
 export type ReviewEvalCaseOutcome =
   | { ok: true }
+  | { ok: false; reason: "stale_case" | "not_accepted"; employeeMessage: string }
   | { ok: false; reason: "source_not_current"; employeeMessage: string }
   | { ok: false; reason: TenantRpcFailure["kind"]; employeeMessage: string };
 
 /**
- * Scoped review via `review_eval_case_v1` (#82). Tenant comes only from `TenantContext` through
+ * Scoped review via `review_eval_case_v2` (#82). Tenant comes only from `TenantContext` through
  * `withTenantRpc`. SQL enforces non-author + `evals.review` write; this client fails closed on
  * transport/tenancy and never invents success from a malformed response.
  */
@@ -54,9 +66,10 @@ export async function reviewEvalCase(
 ): Promise<ReviewEvalCaseOutcome> {
   const outcome = await withTenantRpc(
     context,
-    "review_eval_case_v1",
+    "review_eval_case_v2",
     {
       p_case_id: input.caseId,
+      p_revision: input.revision,
       p_decision: input.decision,
       p_edits: input.edits ?? {},
     },
@@ -68,7 +81,12 @@ export async function reviewEvalCase(
     },
   );
 
-  // review_eval_case_v1 raises 23514 for this refusal, and only when approving.
+  if (!outcome.ok && isStaleCase(outcome)) {
+    return { ok: false, reason: "stale_case", employeeMessage: STALE_CASE_MESSAGE };
+  }
+  if (!outcome.ok && outcome.kind === "backend_failure" && outcome.sqlstate === "22023") {
+    return { ok: false, reason: "not_accepted", employeeMessage: DECISION_NOT_ACCEPTED_MESSAGE };
+  }
   if (
     !outcome.ok &&
     input.decision === "approve" &&

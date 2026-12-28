@@ -18,7 +18,7 @@ async function chooseOne(dataClass: string, caseClass: "internal" | "client_conf
   render(
     <EvidencePicker
       csrfToken="synthetic-token"
-      item={{ id: CASE_ID, question: "Q?", answerPoints: ["A."], expectedSource: "S", dataClass: caseClass }}
+      item={{ id: CASE_ID, revision: 3, question: "Q?", answerPoints: ["A."], expectedSource: "S", dataClass: caseClass }}
     />,
   );
   const place = { page: 12, section: null, table: null, dataClass };
@@ -54,6 +54,7 @@ describe("EvidencePicker, approving", () => {
     expect(JSON.parse(String(init.body))).toEqual({
       csrfToken: "synthetic-token",
       caseId: CASE_ID,
+      revision: 3,
       decision: "approve",
       evidence: [{ sourceVersionId: VERSION, chunkId: CHUNK, quotedText: TEXT }],
     });

@@ -41,7 +41,7 @@ export default async function EvidencePage({ params }: { params: Promise<{ caseI
 
   const csrfToken = await issueDecisionToken(context.host, secret, headerList.get("cookie"));
   if (csrfToken === null) redirect(LOGIN_PATH);
-  const { id, question, dataClass, payload } = read.case;
+  const { id, revision, question, dataClass, payload } = read.case;
   // Keyed by case, so a choice made for one case is never shown for another.
   return (
     <EvidencePicker
@@ -49,6 +49,7 @@ export default async function EvidencePage({ params }: { params: Promise<{ caseI
       csrfToken={csrfToken}
       item={{
         id,
+        revision,
         question,
         dataClass,
         answerPoints: payload.expectedAnswerPoints ?? [],
