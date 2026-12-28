@@ -82,6 +82,17 @@ describe("reading and marking one answer", () => {
     expect(container.querySelector("b")).toBeNull();
   });
 
+  it("says beside a citation that it comes from a saved answer (ADR-0030)", async () => {
+    const { container, unmount } = render(await answerPage());
+    expect(container.textContent).not.toContain("Saved answer");
+    unmount();
+    const claim = ANSWER.claims[0]!;
+    const saved = { ...ANSWER, claims: [{ ...claim, evidence: claim.evidence.map((ref) => ({ ...ref, savedAnswer: true })) }] };
+    rows.get_eval_answer_v1 = [{ answer: saved, data_class: "client_confidential" }];
+    render(await answerPage());
+    expect(screen.getByText(/Saved answer, reviewed by a colleague/).closest("blockquote")?.textContent).toContain("Synthetic passage four.");
+  });
+
   it("saves correct or not correct with the claim count, then says so and reads the page again", async () => {
     render(await answerPage());
     fireEvent.click(screen.getByLabelText("Not correct"));

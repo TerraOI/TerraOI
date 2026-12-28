@@ -94,6 +94,7 @@ interface CorpusRow {
   text: string;
   dataClass: DataClass;
   authority: SourceAuthority;
+  savedAnswer: boolean;
 }
 
 function row(overrides: Partial<CorpusRow> = {}): CorpusRow {
@@ -107,13 +108,14 @@ function row(overrides: Partial<CorpusRow> = {}): CorpusRow {
     text: CHUNK_TEXT,
     dataClass: "internal",
     authority: "vendor_manual",
+    savedAnswer: false,
     ...overrides,
   };
 }
 
 const CORPUS: readonly CorpusRow[] = [
   row(),
-  row({ chunk: CHUNK_FOUR, version: SOURCE_VERSION_CONFIDENTIAL, text: `${CHUNK_TEXT} Second copy.`, dataClass: "client_confidential", authority: "company_procedure" }),
+  row({ chunk: CHUNK_FOUR, version: SOURCE_VERSION_CONFIDENTIAL, text: `${CHUNK_TEXT} Second copy.`, dataClass: "client_confidential", authority: "company_procedure", savedAnswer: true }),
   row({ collection: UNBOUND, chunk: "81000000-0000-4000-8000-0000000000b1", text: `UNBOUND ${CHUNK_TEXT}` }),
   row({
     service: OTHER_SERVICE,
@@ -183,6 +185,7 @@ function columns(hit: CorpusRow, index: number) {
     o_published_at: "2026-11-12T00:00:00Z",
     o_service_key: hit.service,
     o_authority: hit.authority,
+    o_saved_answer: hit.savedAnswer,
     o_rank: index + 1,
   };
 }
@@ -282,13 +285,14 @@ describe("a lexical hit", () => {
   it("maps to a labelled lexical_only outcome with each pack's own data class and the generation", async () => {
     await expect(adapter().search(input())).resolves.toEqual({
       packs: [
-        { chunkId: CHUNK_ONE, sourceVersionId: SOURCE_VERSION_PUBLIC, text: CHUNK_TEXT, dataClass: "internal", authority: "vendor_manual" },
+        { chunkId: CHUNK_ONE, sourceVersionId: SOURCE_VERSION_PUBLIC, text: CHUNK_TEXT, dataClass: "internal", authority: "vendor_manual", savedAnswer: false },
         {
           chunkId: CHUNK_FOUR,
           sourceVersionId: SOURCE_VERSION_CONFIDENTIAL,
           text: `${CHUNK_TEXT} Second copy.`,
           dataClass: "client_confidential",
           authority: "company_procedure",
+          savedAnswer: true,
         },
       ],
       corpusGenerations: [3],
@@ -328,6 +332,14 @@ describe("authority (#708)", () => {
     for (const outcome of [lexical, exact]) {
       expect(outcome.packs.map((pack) => pack.authority)).toEqual(["vendor_manual", "company_procedure"]);
     }
+  });
+});
+
+describe("a saved answer (#1102, ADR-0030)", () => {
+  it("is marked in both lanes", async () => {
+    const lexical = await adapter().search(input());
+    const exact = await adapter().search(input({ question: "grid four of the sample site" }));
+    for (const outcome of [lexical, exact]) expect(outcome.packs.map((pack) => pack.savedAnswer)).toEqual([false, true]);
   });
 });
 

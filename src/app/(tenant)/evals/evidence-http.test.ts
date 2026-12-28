@@ -42,6 +42,7 @@ const hit = (overrides: Record<string, unknown> = {}) => ({
   o_published_at: null,
   o_service_key: "uav-compliance",
   o_authority: "unclassified",
+  o_saved_answer: false,
   o_match_kind: "body_phrase",
   o_rank: 1,
   ...overrides,

@@ -213,6 +213,13 @@ describe("opening the form", () => {
     expect(document.body.innerHTML).not.toMatch(new RegExp(`${RUN_ID}|${SITE}|${SOURCE_VERSION_CONFIDENTIAL}`));
   });
 
+  it("says which cited source is itself a saved answer (ADR-0030)", async () => {
+    stub();
+    const claim = answer.claims[0]!;
+    await open({ ...answer, claims: [{ ...claim, evidence: claim.evidence.map((ref) => (ref.kind === "chunk" ? { ...ref, savedAnswer: true as const } : ref)) }] });
+    expect(document.body.textContent).toContain("Saved answer, reviewed by a colleague");
+  });
+
   it("moves focus to the form's heading and announces the read in a region that was already there", async () => {
     let release: (response: Response) => void = () => undefined;
     stub({ audiences: [() => new Promise<Response>((resolve) => (release = resolve))] });

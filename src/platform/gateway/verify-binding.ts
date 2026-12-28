@@ -37,6 +37,8 @@ export interface RunEvidence {
   dataClass: DataClass;
   /** The chunk's own authority, carried from the evidence pack (#604). Never the model's. */
   authority: string;
+  /** The passage comes from a saved answer (ADR-0030). Never the model's statement either. */
+  savedAnswer?: boolean;
 }
 
 /**
@@ -149,7 +151,11 @@ function bindRef(ref: UnboundEvidenceRef, evidence: Map<string, RunEvidence>): R
   // length is taken from the quote itself, so a quote crossing a non-BMP character (a surrogate
   // pair, which `.length` counts as 2) still slices back to exactly what was cited.
   return {
-    ref: { ...ref, span: { startChar, endChar: startChar + ref.quotedText.length } },
+    ref: {
+      ...ref,
+      span: { startChar, endChar: startChar + ref.quotedText.length },
+      ...(chunk.savedAnswer === true ? { savedAnswer: true as const } : {}),
+    },
     reasons: [],
   };
 }

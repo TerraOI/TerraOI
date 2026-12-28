@@ -6,6 +6,7 @@ import type { EvalMarkingCase } from "@/platform/evals/eval-marking";
 import { dataClassLabel } from "@/platform/forms/template-schema";
 
 import styles from "../forms/forms.module.css";
+import { SAVED_ANSWER_LABEL } from "../knowledge/saved-answer-label";
 import { MarkForm } from "./mark-form";
 import { stillToMark, unmarkedIn, utc } from "./marking-parts";
 
@@ -59,6 +60,7 @@ function MarkedAnswer({ answer }: { answer: Answer }) {
                       “{entry.quotedText}”
                       <footer className={styles.helpText}>
                         Source version {entry.sourceVersionId}, characters {entry.span.startChar} to {entry.span.endChar}
+                        {entry.savedAnswer === true && ` · ${SAVED_ANSWER_LABEL}`}
                       </footer>
                     </blockquote>
                   ),

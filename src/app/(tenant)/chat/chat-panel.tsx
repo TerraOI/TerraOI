@@ -3,6 +3,7 @@
 import { useCallback, useId, useMemo, useRef, useState } from "react";
 
 import { AnswerActions } from "@/components/chat/answer-actions";
+import { SAVED_ANSWER_LABEL } from "@/components/knowledge/saved-answer-label";
 import type { Answer } from "@/contracts/answer";
 import type { ProgressEvent } from "@/contracts/chat";
 import { formatCharacters, questionLength, questionTooLongMessage } from "@/platform/chat/question-limit";
@@ -380,6 +381,7 @@ function AnswerBlock({ answer, reducedSearch: reduced, saved }: { answer: Answer
                         <span className={styles.locator}>
                           {" "}
                           · characters {evidence.span.startChar}–{evidence.span.endChar}
+                          {evidence.savedAnswer === true && ` · ${SAVED_ANSWER_LABEL}`}
                         </span>
                       )}
                       {evidence.kind === "chunk" && (

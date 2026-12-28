@@ -110,6 +110,7 @@ function exactHitsToEvidence(hits: ExactHit[]): RetrievedChunk[] {
     publishedAt: hit.publishedAt,
     serviceKey: hit.serviceKey,
     authority: hit.authority,
+    savedAnswer: hit.savedAnswer,
     indexGeneration: null,
     lane: null,
     rank: hit.rank,
