@@ -23,8 +23,8 @@ function Page({ children }: { children: ReactNode }) {
         </Link>
         <h1 className={formStyles.title}>Published documents</h1>
         <p className={formStyles.subtitle}>
-          Say what kind of source each document is. A change keeps the document published and does not change who can
-          read it.
+          Say what kind of source each document is. That keeps the document published and does not change who can
+          read it. Revoke a document that should no longer be used.
         </p>
       </header>
       {children}

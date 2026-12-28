@@ -1,9 +1,10 @@
 -- #708, T-217 PR-4: the published documents whose authority a reviewer may change. Slot 199.
--- Migration: supabase/migrations/20261228030000_published_sources.sql. The write: 193. The choices: 198.
+-- Migrations: 20261228030000_published_sources.sql, and 20261228060000_published_sources_v2.sql (#865), which adds
+-- the document's id for a revoke. The rows are read through v2, which calls v1. The write: 193. The choices: 198.
 begin;
 create extension if not exists pgtap with schema extensions;
 
-select plan(17);
+select plan(21);
 
 -- ---------------------------------------------------------------- helpers
 -- One call as one signed-in person: 'true' or 'false' (did the value change), or SQLSTATE and DETAIL.
@@ -66,13 +67,32 @@ begin
   begin
     select coalesce(string_agg(right(q.source_version_id::text, 2) || ':' || coalesce(to_jsonb(q) ->> p_column, 'null'), ' ' order by q.ordinality), 'none')
       into v_result
-      from public.list_published_sources_v1(p_organisation_id, p_before) with ordinality q
+      from public.list_published_sources_v2(p_organisation_id, p_before) with ordinality q
      where q.source_version_id::text like '71000000-0000-4000-8000-0000000199%';
   exception when others then
     v_result := sqlstate;
   end;
   reset role;
   return v_result;
+end;
+$fn$;
+
+-- A revoke of one version's document by one person, with the id that a reviewer's list gives.
+create function pg_temp.revoke_listed(p_user text, p_n text) returns text
+language plpgsql as $fn$
+declare
+  v_source uuid := split_part(pg_temp.page('a1', 'source_id', pg_temp.vid('02')), p_n || ':', 2)::uuid;
+begin
+  perform set_config('request.jwt.claim.sub', '00000000-0000-4000-8000-0000000000' || p_user, true);
+  set local role authenticated;
+  begin
+    perform public.revoke_source_v1('11111111-1111-4111-8111-111111111111', v_source);
+  exception when others then
+    reset role;
+    return sqlstate;
+  end;
+  reset role;
+  return 'done';
 end;
 $fn$;
 
@@ -189,6 +209,19 @@ select is(
   (select p.prosecdef || ':' || array_to_string(p.proconfig, ',') from pg_proc p
     where p.oid = 'public.list_published_sources_v1(uuid, uuid)'::regprocedure),
   'true:search_path=public, pg_temp', '17 the read runs as its owner with a fixed search_path');
+
+-- ---------------------------------------------------------------- 18-21 the document's id, and a revoke with it
+select is(pg_temp.page('a4', 'source_id', pg_temp.vid('02')), '01:61000000-0000-4000-8000-000000019901', '18 each row names its document');
+select is(pg_temp.revoke_listed('a2', '01') || ' ' || pg_temp.page('a1', 'kind', pg_temp.vid('02')), '42501 01:upload',
+  '19 a member who may not review cannot revoke it, and it stays listed');
+select is(pg_temp.revoke_listed('a4', '01') || ' ' || pg_temp.page('a1', 'kind', pg_temp.vid('02')), 'done none',
+  '20 a reviewer revokes a document with the id from the list, and it leaves the list');
+select is(
+  (select string_agg(has_function_privilege(r, 'public.list_published_sources_v2(uuid, uuid)', 'execute')::text, ' ' order by r)
+     from unnest(array['anon', 'authenticated', 'service_role']) r)
+  || (select ' ' || p.prosecdef || ' ' || array_to_string(p.proconfig, ',') from pg_proc p
+       where p.oid = 'public.list_published_sources_v2(uuid, uuid)'::regprocedure),
+  'false true false true search_path=public, pg_temp', '21 v2 has the privileges and the search_path of v1');
 
 select * from finish();
 rollback;

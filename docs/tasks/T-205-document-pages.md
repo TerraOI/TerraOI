@@ -16,13 +16,13 @@ what is waiting, reads the start of the text, and approves, rejects or publishes
 
 ## Must not edit
 `src/platform/knowledge/` and `src/app/api/knowledge/` (except the review file's route, `review-file.ts` and
-`stored-file.ts`, #848), `src/contracts/`, merged migrations, the submission
+`stored-file.ts`, #848; and the read of the published documents, #865), `src/contracts/` (except its generated types), merged migrations, the submission
 components of T-302, the tenant shell's navigation (#658)
 
 ## Contract
 Reads: `listUploadCollections`, `listReviewQueue`. Writes: `POST /api/knowledge/uploads`, a `PUT` of the
 file to the signed address it returns, `POST …/uploads/:id/complete`, `GET …/uploads/:id`,
-`POST /api/knowledge/review/decision` and `POST /api/knowledge/review/publish`.
+`POST /api/knowledge/review/decision`, `POST /api/knowledge/review/publish` and `POST /api/knowledge/review/revoke`.
 
 ## Acceptance tests (write first)
 - [x] positive: a chosen file is checked, sent to the signed address with its checksum, and its state shown
@@ -41,11 +41,14 @@ file to the signed address it returns, `POST …/uploads/:id/complete`, `GET …
 - [x] negative: everybody who may not open the file gets one answer, and the key is in no response or log line (#848)
 - [x] positive and negative: the full-text reader says that text is missing, or may be, and where; for an uncut
       document it says nothing (#876)
+- [x] positive: a reviewer revokes a published document after a confirmation that says what happens (#865)
+- [x] negative: one click without the confirmation revokes nothing; a refused revoke leaves the document listed and
+      says so (#865)
 
 ## Done evidence
 Test output, and a browser check of both pages at phone and desktop width. On staging: upload one synthetic
 PDF, approve it, ask about it and open its citation (waits on #396).
 
 ## Out of scope
-Navigation links in the tenant shell (#658), opening the file before it is published, replacing or revoking
-a document from the page, reclassification
+Navigation links in the tenant shell (#658), opening the file before it is published, replacing
+a document from the page ([#865](https://github.com/TerraOI/TerraOI/issues/865), option 2), reclassification

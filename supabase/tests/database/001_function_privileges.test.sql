@@ -303,6 +303,8 @@ select is_empty($$
            ('public.list_knowledge_review_queue_v5(uuid)'::regprocedure),
            -- #708 (`20261228030000_published_sources.sql`): published versions the caller may classify. 199.
            ('public.list_published_sources_v1(uuid, uuid)'::regprocedure),
+           -- #865 (`20261228060000_published_sources_v2.sql`): v1 plus the document's id, for a revoke. 199.
+           ('public.list_published_sources_v2(uuid, uuid)'::regprocedure),
            -- #848 (`20261223180000_knowledge_review_text.sql`, ADR-0022): the full extracted text of a waiting
            -- version for its reviewer. SECURITY DEFINER, `p_organisation_id` first; 124.
            ('public.read_knowledge_review_text_v1(uuid, uuid, integer)'::regprocedure),
