@@ -4,13 +4,14 @@ import { redirect } from "next/navigation";
 import { CaseDecision } from "@/components/evals/case-decision";
 import { CaseNotice } from "@/components/evals/case-list";
 import { chatEnv, DEV_HOST_OPTIONS, readChatPageState } from "@/platform/chat/adapters";
+import { listCurrentCaseSources } from "@/platform/evals/approve-again";
 import { getEvalCaseReview } from "@/platform/evals/eval-case-review";
 import { LOGIN_PATH } from "@/platform/identity/http-response";
 import { hasUsableSecret } from "@/platform/identity/signed-token";
 import { SAFE_FAILURE_MESSAGE } from "@/platform/tenancy/resolve-tenant-context";
 
 import { evalRpcDeps, issueDecisionToken } from "../review-http";
-import { NOT_AVAILABLE_MESSAGE, toCaseReviewCase, UNRECOGNISED_ADVICE } from "../review-view";
+import { approvesAgain, NOT_AVAILABLE_MESSAGE, toCaseReviewCase, UNRECOGNISED_ADVICE } from "../review-view";
 
 export const dynamic = "force-dynamic";
 
@@ -37,8 +38,14 @@ export default async function EvalCasePage({ params }: { params: Promise<{ caseI
   }
   if (read.case === null) return <CaseNotice message={NOT_AVAILABLE_MESSAGE} />;
 
+  const current = approvesAgain(read.case)
+    ? await listCurrentCaseSources(context, accessToken, read.case.id, evalRpcDeps(env))
+    : null;
+  if (current?.ok === false) return <CaseNotice message={current.employeeMessage} />;
+
   const csrfToken = await issueDecisionToken(context.host, secret, headerList.get("cookie"));
   if (csrfToken === null) redirect(LOGIN_PATH);
   // Keyed by case, so moving between cases never carries a typed reason or an outcome across.
-  return <CaseDecision key={read.case.id} item={toCaseReviewCase(read.case, context.userId)} csrfToken={csrfToken} />;
+  const item = toCaseReviewCase(read.case, context.userId, current?.sources);
+  return <CaseDecision key={read.case.id} item={item} csrfToken={csrfToken} />;
 }

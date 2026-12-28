@@ -80,6 +80,11 @@ export async function openBrowser({ host, port }, { width = 1280, height = 900 }
       if (m.method === "Network.requestWillBeSent" && m.params.redirectResponse) responses.push({ url: m.params.redirectResponse.url, status: m.params.redirectResponse.status });
       if (m.method === "Network.responseReceived" && ["Document", "Fetch"].includes(m.params.type)) responses.push({ url: m.params.response.url, status: m.params.response.status });
       if (m.method === "Page.frameRequestedNavigation" && m.params.reason === "reload") errors.push("the page reloaded itself");
+      // What the page's own Content-Security-Policy blocked (#900). A journey that provokes it empties `errors`.
+      if (m.method === "Audits.issueAdded" && m.params.issue.code === "ContentSecurityPolicyIssue") {
+        const { violatedDirective, blockedURL } = m.params.issue.details.contentSecurityPolicyIssueDetails;
+        errors.push(`the script policy blocked ${blockedURL ?? "inline code"} (${violatedDirective})`);
+      }
       if (m.method === "Runtime.exceptionThrown") errors.push(m.params.exceptionDetails.exception?.description ?? m.params.exceptionDetails.text);
     };
     // Bounded: a call into a page that is being replaced may never be answered. Page.navigate waits for the
@@ -91,7 +96,7 @@ export async function openBrowser({ host, port }, { width = 1280, height = 900 }
       waiting.set(call, { ok: done(ok), no: done(no) });
       ws.send(JSON.stringify({ id: call, method, params }));
     });
-    for (const domain of ["Page", "Network", "Runtime", "DOM", "Accessibility"]) await send(`${domain}.enable`);
+    for (const domain of ["Page", "Network", "Runtime", "DOM", "Accessibility", "Audits"]) await send(`${domain}.enable`);
     await send("Page.addScriptToEvaluateOnNewDocument", { source: NO_HOT_UPDATES });
     await send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: width < 600 });
 

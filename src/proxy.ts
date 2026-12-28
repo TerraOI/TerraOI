@@ -1,3 +1,4 @@
+import { getCloudflareContext } from "@opennextjs/cloudflare";
 import { NextResponse, type NextRequest } from "next/server";
 
 import { ROUTED_HOST_HEADER } from "@/platform/tenancy/page-host";
@@ -31,6 +32,43 @@ export function routedHostHeaders(inbound: Headers, url: string): Headers {
   return headers;
 }
 
+const CSP_HEADER = "content-security-policy";
+
+/** Routes with a policy of their own, set in `next.config.ts`. The proxy sets none on them. */
+const OWN_POLICY = /^\/(?:brand-assets|api\/evidence|api\/knowledge\/review\/file)\//;
+
+/** Documents are uploaded from the browser straight to Storage, so pages may connect to that one origin. */
+function storageOrigin(): string | null {
+  try {
+    return new URL(String((getCloudflareContext().env as { SUPABASE_URL?: string }).SUPABASE_URL)).origin;
+  } catch {
+    return null; // Not configured: the page still works, and an upload is refused.
+  }
+}
+
+/**
+ * The policy for one response (#900). Only a script that carries this response's nonce runs, and what
+ * such a script loads itself: Next puts the nonce on its own scripts, and one of them loads Turnstile.
+ *
+ * - `style-src` allows inline styles, because a tenant's colors are `style` attributes.
+ * - There is no `form-action`. Chrome applies it to redirects too, and the Microsoft button is a form
+ *   whose redirects go on to Microsoft and, for some customers, to their own sign-in server.
+ */
+export function contentSecurityPolicy({ nonce, storage }: { nonce: string; storage: string | null }): string {
+  // React needs eval in development only, for its error messages.
+  const development = process.env.NODE_ENV === "development" ? " 'unsafe-eval'" : "";
+  return [
+    "default-src 'self'",
+    `script-src 'nonce-${nonce}' 'strict-dynamic'${development}`,
+    "style-src 'self' 'unsafe-inline'",
+    `connect-src 'self'${storage === null ? "" : ` ${storage}`}`,
+    "frame-src https://challenges.cloudflare.com",
+    "object-src 'none'",
+    "base-uri 'none'",
+    "frame-ancestors 'none'",
+  ].join("; ");
+}
+
 /**
  * No `matcher`: the default already runs the proxy on every application route, and naming one
  * matcher risks narrowing it. Next's own static assets (`_next/static`, `_next/image`, files in
@@ -44,5 +82,13 @@ export function routedHostHeaders(inbound: Headers, url: string): Headers {
  * the PR body records what each local run showed.
  */
 export default function proxy(request: NextRequest): NextResponse {
-  return NextResponse.next({ request: { headers: routedHostHeaders(request.headers, request.url) } });
+  const headers = routedHostHeaders(request.headers, request.url);
+  if (OWN_POLICY.test(request.nextUrl.pathname)) return NextResponse.next({ request: { headers } });
+
+  const nonce = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(16))));
+  const policy = contentSecurityPolicy({ nonce, storage: storageOrigin() });
+  headers.set(CSP_HEADER, policy); // Next reads the nonce from here while it renders the page.
+  const response = NextResponse.next({ request: { headers } });
+  response.headers.set(CSP_HEADER, policy);
+  return response;
 }

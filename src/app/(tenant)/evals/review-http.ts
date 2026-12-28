@@ -5,22 +5,32 @@ import { MAX_QUOTE_CHARS, MAX_QUOTES } from "@/components/evals/evidence-limits"
 import { buildSessionReader, chatPostgrestBase, type ChatEnv } from "@/platform/chat/adapters";
 import type { TenantContext } from "@/contracts/tenant-context";
 import type { ChatSessionRead } from "@/platform/chat/http";
+import { approveEvalCaseAgain } from "@/platform/evals/approve-again";
 import { approveEvalCaseWithEvidence, EvidenceQuotes, type EvidenceQuote } from "@/platform/evals/approve-with-evidence";
 import { EvalCaseEdits } from "@/platform/evals/eval-case-edits";
 import { getEvalCaseReview, type EvalCaseReview, type EvalCaseReviewDeps } from "@/platform/evals/eval-case-review";
-import { reviewEvalCase, STALE_CASE_MESSAGE } from "@/platform/evals/review-eval-case";
+import { DECISION_NOT_ACCEPTED_MESSAGE, reviewEvalCase, SOURCE_NOT_CURRENT_MESSAGE, STALE_CASE_MESSAGE } from "@/platform/evals/review-eval-case";
 import { issueSessionCsrfToken, verifySessionCsrfToken } from "@/platform/identity/csrf";
 import { readCappedBody } from "@/platform/identity/http-response";
 import { hasUsableSecret } from "@/platform/identity/signed-token";
 import { SAFE_FAILURE_MESSAGE } from "@/platform/tenancy/resolve-tenant-context";
 
-import { approvalBlock, decisionBlock, editBlock, evidenceBlock, NOT_AVAILABLE_MESSAGE, UNRECOGNISED_ADVICE } from "./review-view";
+import {
+  approvalAgainBlock,
+  approvalBlock,
+  decisionBlock,
+  editBlock,
+  evidenceBlock,
+  NOT_AVAILABLE_MESSAGE,
+  UNRECOGNISED_ADVICE,
+} from "./review-view";
 
 /**
  * `POST /evals/decide` (T-303). Order: exact Origin, JSON content type, bounded body, strict body
  * shape, verified session, CSRF token for this session, then the case as this member may read it, then
  * `review_eval_case_v2`, or `approve_eval_case_with_evidence_v2` for an approval that names its evidence
- * (ADR-0018). The organisation comes from `TenantContext` and the reviewer from the
+ * (ADR-0018), or `approve_eval_case_again_v1` for one that names the current versions of a changed source. The
+ * organisation comes from `TenantContext` and the reviewer from the
  * member's own token: the body schema is strict, so naming either is a 422.
  *
  * The body names the revision of the case that the page showed. SQL compares it under a lock, so of two
@@ -35,8 +45,17 @@ import { approvalBlock, decisionBlock, editBlock, evidenceBlock, NOT_AVAILABLE_M
 export const MAX_DECISION_BODY_BYTES = MAX_QUOTES * (MAX_QUOTE_CHARS * 6 + 200) + 2048;
 
 const target = { csrfToken: z.string().min(1).max(512), caseId: z.uuid(), revision: z.number().int().positive() };
+/** The source text of a case has room for about this many ids. */
+const MAX_SOURCE_VERSIONS = 50;
 const DecisionBody = z.discriminatedUnion("decision", [
-  z.strictObject({ ...target, decision: z.literal("approve"), evidence: EvidenceQuotes.optional() }),
+  z
+    .strictObject({
+      ...target,
+      decision: z.literal("approve"),
+      evidence: EvidenceQuotes.optional(),
+      sourceVersionIds: z.array(z.uuid()).min(1).max(MAX_SOURCE_VERSIONS).optional(),
+    })
+    .refine((body) => body.evidence === undefined || body.sourceVersionIds === undefined),
   z.strictObject({
     ...target,
     decision: z.literal("reject"),
@@ -54,6 +73,9 @@ const EVIDENCE_UNAVAILABLE_MESSAGE =
   "The service is temporarily unavailable, so the approval could not be confirmed. Your quotes are still here. Open the case in another tab to see whether it was approved before you try again.";
 const EVIDENCE_EXPIRED_MESSAGE =
   "This page has expired, and nothing was saved. Note the quotes you chose, then reload the page or sign in again and choose them again.";
+
+const CHANGED_MESSAGE =
+  "The case or its source changed after you opened it. Nothing was saved. Reload this page to see them as they are now.";
 
 /** SQL answers a missing permission and a source withdrawn since the read with one code. */
 const REFUSED_MESSAGE =
@@ -132,6 +154,7 @@ export async function handleDecisionPost(request: Request, deps: DecisionHttpDep
   if (!body.success) return fail(422, "invalid", "The decision is not valid. Nothing was saved.");
   const { caseId, revision, decision, csrfToken } = body.data;
   const evidence = body.data.decision === "approve" ? body.data.evidence : undefined;
+  const versions = body.data.decision === "approve" ? body.data.sourceVersionIds : undefined;
   const unavailable = () =>
     fail(503, "unavailable", evidence === undefined ? UNAVAILABLE_MESSAGE : EVIDENCE_UNAVAILABLE_MESSAGE);
 
@@ -166,10 +189,19 @@ export async function handleDecisionPost(request: Request, deps: DecisionHttpDep
     evidence !== undefined
       ? evidenceBlock(read.case, context.userId)
       : decision === "approve"
-        ? approvalBlock(read.case)
+        ? (versions === undefined ? approvalBlock : approvalAgainBlock)(read.case)
         : null;
   if (unapprovable !== null) return fail(422, unapprovable.code, `${unapprovable.message} Nothing was saved.`);
   if (evidence !== undefined) return approveWithEvidence(context, accessToken, read.case, revision, evidence, deps.rpc);
+
+  if (versions !== undefined) {
+    const again = await approveEvalCaseAgain(context, accessToken, { caseId, revision, sourceVersionIds: versions }, deps.rpc);
+    if (again.ok) return json(200, { ok: true });
+    if (again.reason === "changed") return fail(409, "stale_case", CHANGED_MESSAGE);
+    if (again.reason === "source_not_current") return fail(422, again.reason, `${SOURCE_NOT_CURRENT_MESSAGE} Nothing was saved.`);
+    if (again.reason === "not_accepted") return fail(422, again.reason, `${DECISION_NOT_ACCEPTED_MESSAGE} Nothing was saved.`);
+    return again.reason === "tenancy" ? fail(403, "not_permitted", REFUSED_MESSAGE) : unavailable();
+  }
 
   const outcome = await reviewEvalCase(
     context,

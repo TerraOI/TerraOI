@@ -4,6 +4,7 @@ import type { CaseEditItem } from "@/components/evals/case-edits";
 import type { CaseReviewCase, CaseReviewDetail } from "@/components/evals/case-review";
 import { SOURCE_STATE_LABEL } from "@/components/evals/labels";
 import { EvalCase } from "@/contracts/eval-case";
+import type { CurrentCaseSource } from "@/platform/evals/approve-again";
 import type { EvalCaseReview, EvalCaseSourceState, ReviewedEvalCasePayload } from "@/platform/evals/eval-case-review";
 import { exportedCaseToEvalCaseJson } from "@/platform/evals/export-approved-cases";
 
@@ -87,6 +88,7 @@ export interface ApprovalBlock {
     | "citation_flag_wrong"
     | "evidence_missing"
     | "takes_no_evidence"
+    | "not_approved_again"
     | "invalid_when_approved";
   message: string;
 }
@@ -157,6 +159,31 @@ function faultsWhenApproved(evalCase: EvalCaseReview): Set<string> {
 function takesEvidence({ origin, caseType, payload: { expectedAnswerStatus: status } }: EvalCaseReview): boolean {
   if (origin === "pilot" || caseType === "must_refuse" || caseType === "out_of_scope") return false;
   return status !== "refused" && status !== "unavailable";
+}
+
+/**
+ * Whether `approve_eval_case_again_v1` takes this case (ADR-0018 section 4): one that takes no evidence, after its
+ * source was replaced or its class raised.
+ */
+export function approvesAgain(evalCase: EvalCaseReview): boolean {
+  const { sourceState, payload } = evalCase;
+  return (
+    (sourceState === "superseded" || sourceState === "evidence_outdated") &&
+    !takesEvidence(evalCase) &&
+    payload.citationRequired !== true &&
+    (payload.expectedEvidence ?? []).length === 0
+  );
+}
+
+/** Why this case cannot be approved for the current versions of its source, or null. */
+export function approvalAgainBlock(evalCase: EvalCaseReview): ApprovalBlock | null {
+  if (approvesAgain(evalCase)) return approvalBlock({ ...evalCase, sourceState: "current" });
+  return (
+    approvalBlock(evalCase) ?? {
+      code: "not_approved_again",
+      message: "The source of this case did not change, so it is approved the ordinary way. Reload the page.",
+    }
+  );
 }
 
 /** What the approval writes itself, in a form the contract accepts, so that only the rest is judged. */
@@ -307,7 +334,9 @@ function latestReview(evalCase: EvalCaseReview, userId: string): CaseReviewCase[
   if (review === null) return null;
   const { reason } = review.edits;
   const changed = review.decision === "edit" ? Object.keys(ChangedFields.catch({}).parse(review.edits.changes)) : [];
-  const lapsed = review.decision === "approve" ? returnedForReview(evalCase)?.lapsed : undefined;
+  const raised = evalCase.sourceState === "evidence_outdated" && approvesAgain(evalCase);
+  const reasonLapsed = raised ? "the data class of its source is now higher" : returnedForReview(evalCase)?.lapsed;
+  const lapsed = review.decision === "approve" ? reasonLapsed : undefined;
   return {
     summary: `${DECISION_LABEL[review.decision]} by ${review.reviewerId === userId ? "you" : "another reviewer"}`,
     reviewedAt: new Date(review.reviewedAt).toISOString(),
@@ -317,10 +346,22 @@ function latestReview(evalCase: EvalCaseReview, userId: string): CaseReviewCase[
   };
 }
 
-export function toCaseReviewCase(evalCase: EvalCaseReview, userId: string): CaseReviewCase {
+const NO_CURRENT_SOURCE: ApprovalBlock = {
+  code: "source_not_current",
+  message: "The source of this case has no published version that you can read, so it cannot be approved now.",
+};
+
+/** `current` holds the versions published now, read for a case that `approvesAgain`. */
+export function toCaseReviewCase(
+  evalCase: EvalCaseReview,
+  userId: string,
+  current: ReadonlyArray<CurrentCaseSource> | null = null,
+): CaseReviewCase {
   const { payload } = evalCase;
   const blocked = decisionBlock(evalCase, userId);
-  const approval = approvalBlock(evalCase);
+  const offered = blocked === null && approvesAgain(evalCase) ? current : null;
+  const approval =
+    offered === null ? approvalBlock(evalCase) : offered.length === 0 ? NO_CURRENT_SOURCE : approvalAgainBlock(evalCase);
   return {
     id: evalCase.id,
     revision: evalCase.revision,
@@ -342,6 +383,15 @@ export function toCaseReviewCase(evalCase: EvalCaseReview, userId: string): Case
     latestReview: latestReview(evalCase, userId),
     ...(blocked === null ? {} : { decisionBlocked: blocked.message }),
     ...(approval === null ? {} : { approvalBlocked: approval.message }),
+    ...(offered === null || approval !== null
+      ? {}
+      : {
+          currentSources: offered.map(({ sourceVersionId, fileName, versionNumber, dataClass }) => ({
+            sourceVersionId,
+            name: `${fileName ?? "Document without a file name"}, version ${versionNumber}`,
+            dataClass,
+          })),
+        }),
     ...(editBlock(evalCase, userId) === null ? { editHref: `/evals/${evalCase.id}/edit` } : {}),
     ...(evidenceBlock(evalCase, userId) === null ? { evidenceHref: `/evals/${evalCase.id}/evidence` } : {}),
   };

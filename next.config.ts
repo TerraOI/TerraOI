@@ -4,16 +4,17 @@ import type { NextConfig } from "next";
 // (RFC 6797 §8.1), so local development is not affected.
 const SECURITY_HEADERS = [
   { key: "X-Frame-Options", value: "DENY" },
-  { key: "Content-Security-Policy", value: "frame-ancestors 'none'" },
   { key: "X-Content-Type-Options", value: "nosniff" },
   { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
   { key: "Strict-Transport-Security", value: "max-age=31536000" },
 ];
 
-// A header set here REPLACES the same header from a route handler, in Next and in OpenNext. So a
-// route with its own Content-Security-Policy must have its full policy repeated here, or the general
-// rule above removes it. The last matching rule wins. scripts/security-headers.loopback.test.mjs
-// fails if these differ from the handlers' own values.
+// The Content-Security-Policy of every other response is set in src/proxy.ts, because it holds a new
+// nonce each time (#900). Never set one address's policy in both places: Next then sends the proxy's,
+// and OpenNext on Cloudflare sends the one from here.
+//
+// A header set here also replaces the same header from a route handler. So these repeat the full policy
+// of the handlers that have their own. scripts/security-headers.loopback.test.mjs fails if they differ.
 const ROUTE_POLICIES = [
   // src/platform/branding/serve-brand-asset.ts
   { source: "/brand-assets/:path*", policy: "default-src 'none'; style-src 'unsafe-inline'; sandbox" },

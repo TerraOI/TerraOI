@@ -339,6 +339,10 @@ select is_empty($$
            ('public.review_eval_case_v2(uuid, uuid, integer, text, jsonb)'::regprocedure),
            ('public.approve_eval_case_with_evidence_v2(uuid, uuid, integer, jsonb)'::regprocedure),
            ('public.get_eval_case_review_v2(uuid, uuid)'::regprocedure),
+           -- T-312 (`20261228050000_refusal_reapproval.sql`, #674, ADR-0018): the way back for a case that takes no
+           -- evidence, and the versions to read for it. Their helper is granted to nobody. 201.
+           ('public.approve_eval_case_again_v1(uuid, uuid, integer, uuid[])'::regprocedure),
+           ('public.list_eval_case_current_sources_v1(uuid, uuid)'::regprocedure),
            -- `20261223230000_eval_evidence_reads.sql`: a published document's chunks, for picking a quote. 093.
            ('public.read_eval_source_chunks_v1(uuid, uuid, integer, integer, uuid, integer)'::regprocedure),
            -- T-302b PR-1 (`20261126120000_knowledge_submissions.sql`): F15 submit / review / withdraw.
