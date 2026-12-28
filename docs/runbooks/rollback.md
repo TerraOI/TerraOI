@@ -58,6 +58,16 @@ git log --oneline <OLD_TAG>..<TAG> -- supabase/migrations/
 
 If a migration in that range is not forward-compatible, **stop**: the rollback is a cutover and the owner decides it.
 
+**The oldest web version to roll back to is one built from `50ff4981` or later** (checked 2026-12-28 at `6dc57637`). An older one fails in these ways:
+
+| The older version | What breaks | Since |
+|---|---|---|
+| calls `chat_ensure_conversation_v1`, which is dropped | sending a chat message | [#1104](https://github.com/TerraOI/TerraOI/pull/1104) |
+| calls `review_eval_case_v1`, which is dropped | deciding on an eval case | [#1101](https://github.com/TerraOI/TerraOI/pull/1101) |
+| does not know the field `savedAnswer` | reading a stored answer that cites a saved answer | [#1105](https://github.com/TerraOI/TerraOI/pull/1105), [ADR-0030](../decisions/0030-saved-answer-label.md) |
+
+The last web version deployed to staging (2026-11-26) is older than that. So it is no rollback target, and the rehearsal needs two new deploys. Add a row here in the PR that drops a function an earlier version calls, or that stores a value it cannot read.
+
 ## Step 4 — the index generation half · rebuild in M1
 
 **In M1, recovery from a bad index generation means rebuilding it** ([#720](https://github.com/TerraOI/TerraOI/issues/720), owner decision 2026-12-24). There is no switch back, and none is rehearsed. Chat uses word search only ([#297](https://github.com/TerraOI/TerraOI/issues/297) D-10), so the active `embedding_indexes` generation affects no answer, and nothing on `main` builds a second generation.
