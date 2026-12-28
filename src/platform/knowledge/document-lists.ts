@@ -52,6 +52,25 @@ const QueueRow = z.union([
   }),
 ]);
 
+const PublishedRow = z.strictObject({
+  source_version_id: z.uuid(),
+  collection_name: z.string().min(1),
+  project_name: z.string().min(1).nullable(),
+  kind: QueueRowBase.shape.kind,
+  filename: z.string().min(1).nullable(),
+  published_at: z.iso.datetime({ offset: true }),
+  excerpt: z.string().nullable(),
+  authority: SourceAuthority,
+  authority_choices: z.array(SourceAuthority),
+  has_more: z.boolean(),
+});
+
+/** A published document whose authority a reviewer may change (#708). */
+export interface PublishedSource
+  extends Pick<ReviewQueueItem, "sourceVersionId" | "collectionName" | "projectName" | "kind" | "filename" | "excerpt" | "authority" | "authorityChoices"> {
+  publishedAt: string;
+}
+
 export interface UploadCollection {
   id: string;
   name: string;
@@ -96,6 +115,8 @@ export type ListFailure = { ok: false; reason: "not_permitted" | "unavailable" }
 export type UploadCollectionsOutcome = { ok: true; collections: UploadCollection[] } | ListFailure;
 export type ReviewQueueOutcome = { ok: true; items: ReviewQueueItem[]; hasMore: boolean } | ListFailure;
 
+export type PublishedSourcesOutcome = { ok: true; items: PublishedSource[]; hasMore: boolean } | ListFailure;
+
 export interface ListCaller {
   context: TenantContext;
   accessToken: string;
@@ -106,8 +127,9 @@ async function readRows<Row>(
   row: z.ZodType<Row>,
   caller: ListCaller,
   config: TenantRpcConfig,
+  args: Record<string, string> = {},
 ): Promise<{ ok: true; rows: Row[] } | ListFailure> {
-  const outcome = await withTenantRpc(caller.context, rpc, {}, caller.accessToken, config);
+  const outcome = await withTenantRpc(caller.context, rpc, args, caller.accessToken, config);
   if (!outcome.ok) return { ok: false, reason: outcome.kind === "tenancy" ? "not_permitted" : "unavailable" };
   const parsed = z.array(row).safeParse(outcome.data);
   return parsed.success ? { ok: true, rows: parsed.data } : { ok: false, reason: "unavailable" };
@@ -156,6 +178,32 @@ export async function listReviewQueue(caller: ListCaller, config: TenantRpcConfi
       textMissing: r.text_missing,
       contentMayBeMissing: r.content_may_be_missing,
       includesHidden: r.includes_hidden,
+      authority: r.authority,
+      authorityChoices: r.authority_choices,
+    })),
+  };
+}
+
+/** Newest first, one page at a time. `before` is the last version of the page before. */
+export async function listPublishedSources(
+  caller: ListCaller,
+  before: string | null,
+  config: TenantRpcConfig,
+): Promise<PublishedSourcesOutcome> {
+  const args: Record<string, string> = before === null ? {} : { p_before: before };
+  const read = await readRows("list_published_sources_v1", PublishedRow, caller, config, args);
+  if (!read.ok) return read;
+  return {
+    ok: true,
+    hasMore: read.rows.some((r) => r.has_more),
+    items: read.rows.map((r) => ({
+      sourceVersionId: r.source_version_id,
+      collectionName: r.collection_name,
+      projectName: r.project_name,
+      kind: r.kind,
+      filename: r.filename,
+      publishedAt: r.published_at,
+      excerpt: r.excerpt,
       authority: r.authority,
       authorityChoices: r.authority_choices,
     })),

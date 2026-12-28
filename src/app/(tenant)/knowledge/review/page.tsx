@@ -1,4 +1,5 @@
 import { headers } from "next/headers";
+import Link from "next/link";
 import { redirect } from "next/navigation";
 import type { ReactNode } from "react";
 
@@ -16,6 +17,7 @@ function Page({ children }: { children: ReactNode }) {
       <header className={formStyles.header}>
         <h1 className={formStyles.title}>Review documents</h1>
         <p className={formStyles.subtitle}>Answers can use a document only after it is approved and published.</p>
+        <Link href="/knowledge/review/published">Published documents</Link>
       </header>
       {children}
     </div>

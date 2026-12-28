@@ -15,7 +15,9 @@ the source is. Owner decision of 2026-12-24 on [#708](https://github.com/TerraOI
   `src/platform/retrieval/` and `src/platform/chat/search.ts`, for the value and the filter
 - PR-3: `supabase/migrations/20261228020000_review_authority.sql`, `supabase/tests/database/198_review_authority.test.sql`,
   and the review page (T-205) with its reads and routes, for the choice when approving
-- PR-4: the same page, for changing the value of a published document
+- PR-4: `supabase/migrations/20261228030000_published_sources.sql`, `supabase/tests/database/199_published_sources.test.sql`,
+  `src/app/(tenant)/knowledge/review/published/` and `src/components/knowledge/document-published*`, for changing the
+  value of a published document
 
 ## Must not edit
 - `src/contracts/` without an ADR (generated types excepted). `Claim.authority` already carries the value.
@@ -54,7 +56,8 @@ question, because that lookup takes no filter. Nothing in the app sets a filter 
 - [x] positive: the value reaches the answer's claim (**PR-2**)
 - [x] positive: a reviewer chooses the value when approving (**PR-3**)
 - [x] negative: the card offers exactly the values the setter accepts from this reviewer (**PR-3**)
-- [ ] positive: a reviewer changes the value of a published document (PR-4)
+- [x] positive: a reviewer changes the value of a published document (**PR-4**)
+- [x] negative: the list shows no document that the reviewer cannot read (**PR-4**)
 
 ## Done evidence
 Suite 193, and on staging: a document approved as a vendor manual, cited in an answer with that authority.
