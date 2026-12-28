@@ -211,7 +211,7 @@ One file per packet under `supabase/tests/database/`. Claim a new number in the 
 | 150 | `150_dead_copy_upload` | T-112 with T-211 ([#643](https://github.com/TerraOI/TerraOI/issues/643), [#882](https://github.com/TerraOI/TerraOI/issues/882); a document whose processing ended is marked failed, and a dead copy does not block a new upload) |
 | 151 | `151_review_earlier_copy` | T-205 with T-213 ([#643](https://github.com/TerraOI/TerraOI/issues/643); the review queue names an identical file that was rejected or revoked before) |
 | 155 | `155_passage_read_policies` | T-114 ([#918](https://github.com/TerraOI/TerraOI/issues/918); the read policies on passages and vectors work out the readable versions once per query, and give the same rows as before) |
-| 160 | `160_form_ingestion` | T-113 with T-301 ([#535](https://github.com/TerraOI/TerraOI/issues/535); a submitted form gets one index job and reaches review; notes wait) |
+| 160 | `160_form_ingestion` | T-113 with T-301 ([#535](https://github.com/TerraOI/TerraOI/issues/535); a submitted form gets one index job and reaches review) |
 | 162 | `162_joined_models` | T-114 ([#919](https://github.com/TerraOI/TerraOI/issues/919); a question about one model finds a passage that writes two models joined) |
 | 165 | `165_raise_stored_answers` | T-213 ([#938](https://github.com/TerraOI/TerraOI/issues/938); a class raise also raises the stored answers that cite the raised documents) |
 | 166 | `166_raise_during_answer` | T-213 ([#938](https://github.com/TerraOI/TerraOI/issues/938); two sessions at once: an answer completed beside a class raise) |

@@ -37,10 +37,10 @@ sees received / processing / needs review / ready / failed — never a claim tha
   cloud worker; scans, images and PDFs that fail the text-layer quality check go to the local-box
   pull worker. Locators (page/section/table/row) and OCR confidence are metadata, and a failed
   parse is visible, not an empty "successful" source.
-- **A submitted form has no extract job** ([#535](https://github.com/TerraOI/TerraOI/issues/535)): its text is on the version
+- **A submitted form or an approved note has no extract job** ([#535](https://github.com/TerraOI/TerraOI/issues/535)): its text is on the version
   since capture. The outbox dispatch queues one `index` job for it, at the active `corpus` generation, and the
-  job reads that text as one artifact with an empty locator. The form then stops at `awaiting_review` like any
-  other version. An approved note gets no job yet.
+  job reads that text as one artifact with an empty locator. It then stops at `awaiting_review` like any
+  other version. A note in an `auto_publish` collection, at `public` or `internal` class, is published instead.
 - **Index** (§12.4): the pinned `EmbeddingIndex` generation only. Metadata-only ACL changes
   change visibility immediately without re-embedding.
 - **Publish** (F13): atomic activation of a complete version once policy and reviewer checks pass.

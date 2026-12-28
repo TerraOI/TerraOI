@@ -176,8 +176,8 @@ function OwnedQueue({ load, names }: { load: QueueLoad; names: readonly Knowledg
     }
     setDecided((all) => [...all, id]);
     forget(id);
-    // #535: approval creates no ingestion job yet, so never say "published" or "added".
-    setNotice(decision === "approve" ? "Approved. The note is not searchable yet." : "Rejected.");
+    // #535: processing starts now and a second review may follow, so never say "published" or "added".
+    setNotice(decision === "approve" ? "Approved. The note is now being processed." : "Rejected.");
     router.refresh();
   }
 
@@ -187,8 +187,8 @@ function OwnedQueue({ load, names }: { load: QueueLoad; names: readonly Knowledg
         Waiting for your review
       </h2>
       <p className={formStyles.subtitle}>
-        Approving a submission records your decision. It does not make it searchable. The author can read the
-        reason you give.
+        Approving a submission lets chat use it once it is processed. In some collections it then also waits
+        under Review documents. The author can read the reason you give.
       </p>
       <LiveStatus>
         {notice ? <p className={styles.message}>{notice}</p> : null}
