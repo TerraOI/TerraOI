@@ -80,13 +80,15 @@ This packet assumes a permission area named by the supervisor and adds no grant 
       drafts are listed too since [#102](https://github.com/TerraOI/TerraOI/issues/102). The rest is proven:
       suspended 091: 23, 092: 32, `review-http.test.ts:569`; no permission 090: 14, 091: 21, 092: 31; collection not
       readable 091: 4, 7, 10
-- [x] failure: approving a case whose expected source has been revoked (T-213) is refused; a second decision on
+- [ ] failure: approving a case whose expected source has been revoked (T-213) is refused; a second decision on
       the same case is refused or recorded as a conflict, never silently overwritten; a decision posted with a
       forged reviewer, an unknown case type or an answer-point list that names no source is a validation error
       and leaves the case in its previous state
-      — 091: 33, 092: 54 (revoked); 184: 13, 26, `review-http.test.ts:277`, `:409` (second decision); `:198` (forged
-      reviewer, unknown type), `:295` (no source named). SQL does not check the last one
-      ([#1078](https://github.com/TerraOI/TerraOI/issues/1078) point 5)
+      — not ticked: `review_eval_case_v2` does not refuse an answer-point list that names no source; only the app
+      does. **Owed:** the PR that next changes that function adds the rule to SQL, with a pgTAP test, and ticks
+      this line ([#1078](https://github.com/TerraOI/TerraOI/issues/1078) ruling, 2026-12-28). The rest is
+      proven: 091: 33, 092: 54 (revoked); 184: 13, 26, `review-http.test.ts:277`, `:409` (second decision); `:198` (forged
+      reviewer, unknown type), `:295` (no source named, in the app)
 
 - [x] positive and negative (marking, #548): a lead reads an answer with its citations and marks it, and the saved mark
       shows after a reload; an answer that cannot be read shows one fixed sentence and no form; a forged tenant or lead,

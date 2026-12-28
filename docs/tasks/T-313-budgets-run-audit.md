@@ -85,21 +85,22 @@ A box left open is not yet proven in full.
       maximum is input plus output per attempt, and each retry or fallback attempt takes its own reservation
       before its call: `G/call.test.ts:504`, `:533`, `B/meter.test.ts:12`, `:128`. No reservation, no call:
       `G/call.test.ts:722`
-- [ ] positive: the audit row is written **before** the final frame — asserted through
-      [T-104](./T-104-chat-skeleton.md)'s stream test, not internals — with expert and prompt versions, corpus
-      generation, chain positions, tier answered and the matrix revision
-      — not ticked: only the prompt version is open ([#1078](https://github.com/TerraOI/TerraOI/issues/1078) point
-      3). Order: `run-chat.test.ts:867`, 035: 98-104; the other fields: `run-chat-pass2-audit.test.ts:102`
+- [x] positive: the audit row is written **before** the final frame — asserted through
+      [T-104](./T-104-chat-skeleton.md)'s stream test, not internals — with the expert version, corpus
+      generation, chain positions, tier answered and the matrix revision. The expert version is also the record of
+      the prompt version ([#1078](https://github.com/TerraOI/TerraOI/issues/1078) ruling, 2026-12-28). To look the
+      prompt up: `expert_versions` holds `<expert_key>@<version>`; that row of `expert_definitions` names
+      `prompt_template_id` and `prompt_template_version`, and that row of `prompt_templates` holds the text.
+      Neither can be edited after it is published (075: 42, 45)
+      — order: `run-chat.test.ts:867`, 035: 98-104; the other fields: `run-chat-pass2-audit.test.ts:102`
 - [x] positive: free tiers are metered in units at zero cash cost, and exhausting an allowance reserves the next
       paid tier **before** calling it —
       `B/free-allowance.test.ts:10` (units, zero cash cost), `:26`, `:45`; `G/call.test.ts:641` (paid tier
       reserved, free providers not called), `:722` (no reservation, no call)
-- [ ] negative: N concurrent runs at the ceiling admit exactly the allowed number and no admitted reservation
+- [x] negative: N concurrent runs at the ceiling admit exactly the allowed number and no admitted reservation
       exceeds it (§14); tenant A's exhaustion never books, blocks or reads tenant B's account; another tenant or
-      a `suspended` membership reads no budget or audit row; a spend view shows amounts, chain positions and
-      failure classes but never prompt bodies, document text or signed URLs (§6.2)
-      — not ticked: there is no spend view ([#1078](https://github.com/TerraOI/TerraOI/issues/1078) point 4). The
-      rest is proven: 097: 5-8, 11-15 (real parallel sessions); 095: 17, 18, 25, 27, 66 (other tenant), 43-51
+      a `suspended` membership reads no budget or audit row
+      — 097: 5-8, 11-15 (real parallel sessions); 095: 17, 18, 25, 27, 66 (other tenant), 43-51
       (budget rows); 096: 6, 102 (audit rows)
 - [x] negative: a retry after an ambiguous timeout keeps the first reservation billed and books the retry as its
       own attempt, and duplicate outbox events do not double-book — the live stage key is `ingestion_jobs`'
@@ -127,6 +128,10 @@ A box left open is not yet proven in full.
 ceiling refusing a new run while the company2 host still runs, and no provider name in the employee UI.
 
 ## Out of scope
+A tenant's spend view. No packet builds one yet. The packet that does takes over this acceptance line
+([#1078](https://github.com/TerraOI/TerraOI/issues/1078) ruling, 2026-12-28): the view shows amounts, chain positions
+and failure classes, but never prompt bodies, document text or signed URLs (§6.2).
+
 The full ledger reconciliation UI (§15.0 defers it), provider-account dashboards and alerts (T-405),
 ingestion fair scheduling beyond the caps named in M1, invoice-level currency and timezone reconciliation,
 and the ceiling values themselves (a Company1 input, plan §20.8).
