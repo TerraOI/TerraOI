@@ -67,6 +67,8 @@ const row = {
   text_missing: null,
   content_may_be_missing: false,
   includes_hidden: false,
+  authority: "unclassified",
+  authority_choices: ["unclassified", "field_note"],
 };
 
 describe("document review page", () => {
@@ -74,7 +76,7 @@ describe("document review page", () => {
     fetchMock.mockResolvedValue(Response.json([row]));
     render(await DocumentReviewPage());
     const [url, init] = fetchMock.mock.calls[0]!;
-    expect(url).toBe("https://ref.example.test/rest/v1/rpc/list_knowledge_review_queue_v4");
+    expect(url).toBe("https://ref.example.test/rest/v1/rpc/list_knowledge_review_queue_v5");
     expect(init.headers.authorization).toBe("Bearer user-token");
     expect(JSON.parse(init.body)).toEqual({ p_organisation_id: ORG });
     expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("Review documents");
@@ -102,6 +104,8 @@ describe("document review page", () => {
             textMissing: null,
             contentMayBeMissing: false,
             includesHidden: false,
+            authority: "unclassified",
+            authorityChoices: ["unclassified", "field_note"],
           },
         ],
         hasMore: false,

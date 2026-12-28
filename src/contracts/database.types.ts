@@ -1911,6 +1911,11 @@ isOneToOne: false
               "approved": boolean,"collection_name": string,"content_may_be_missing": boolean,"created_at": string,"data_class": string,"earlier_at": string,"earlier_collection_name": string,"earlier_outcome": string,"excerpt": string,"filename": string,"has_more": boolean,"includes_hidden": boolean,"kind": string,"low_ocr_confidence": boolean,"may_decide": boolean,"passage_count": number,"project_name": string,"source_version_id": string,"text_missing": string
             }[]
                            },
+"list_knowledge_review_queue_v5":
+{ Args: { "p_organisation_id": string }; Returns: {
+              "approved": boolean,"authority": string,"authority_choices": (string)[],"collection_name": string,"content_may_be_missing": boolean,"created_at": string,"data_class": string,"earlier_at": string,"earlier_collection_name": string,"earlier_outcome": string,"excerpt": string,"filename": string,"has_more": boolean,"includes_hidden": boolean,"kind": string,"low_ocr_confidence": boolean,"may_decide": boolean,"passage_count": number,"project_name": string,"source_version_id": string,"text_missing": string
+            }[]
+                           },
 "list_knowledge_submissions_v1":
 { Args: { "p_organisation_id": string,"p_scope": string }; Returns: {
               "author_user_id": string,"cited_source_version_ids": (string)[],"collection_id": string,"collection_name": string,"created_at": string,"data_class": string,"has_more": boolean,"id": string,"kind": string,"project_id": string,"proposed_text": string,"review_reason": string,"state": string
@@ -2076,6 +2081,9 @@ isOneToOne: false
 { Args: { "p_organisation_id": string,"p_source_id": string }; Returns: boolean
                            } |
 { Args: { "p_source_id": string }; Returns: boolean
+                           },
+"source_authority_choices":
+{ Args: { "p_is_uploader": boolean,"p_kind": string,"p_review_independent": boolean,"p_service_key": string }; Returns: (string)[]
                            },
 "source_authority_needs_other_reviewer":
 { Args: { "p_authority": string }; Returns: boolean

@@ -7,6 +7,7 @@ vi.mock("@opennextjs/cloudflare", () => ({
 }));
 
 import { POST as decisionPost } from "@/app/api/knowledge/review/decision/route";
+import { POST as authorityPost } from "@/app/api/knowledge/review/authority/route";
 import { POST as publishPost } from "@/app/api/knowledge/review/publish/route";
 import { POST as reclassPost } from "@/app/api/knowledge/review/reclass/route";
 import { POST as revokePost } from "@/app/api/knowledge/review/revoke/route";
@@ -360,6 +361,7 @@ describe("review routes are wired to the caller's session", () => {
     { name: "publish", post: publishPost },
     { name: "revoke", post: revokePost },
     { name: "reclass", post: reclassPost },
+    { name: "authority", post: authorityPost },
   ] as const;
 
   for (const route of routes) {
