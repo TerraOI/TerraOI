@@ -18,11 +18,13 @@ measured on and the material the UAV and GPR leads spend weeks 3–4 approving.
   against §14.1's thresholds)
 - `evals/<expert>/documents/`, `evals/document-build.ts` and `evals/document-checks.ts`: the synthetic
   staging documents the citation-required drafts name, one PR per expert. The owner approved them on
-  2026-12-22. **Approvals based on them do not count toward the pilot-entry numbers.** The loader is a
-  later slice
+  2026-12-22. **Approvals based on them do not count toward the pilot-entry numbers.** Nothing uploads them
+  yet
+- `scripts/load-eval-drafts.mjs`: puts the committed drafts into `eval_cases` on staging, with the version id of
+  each document ([LOADING.md §5a](../../evals/LOADING.md)). `20261228120000_find_versions_by_hash.sql` finds the version
 - `evals/**/*.test.ts` — validators: every case file parses, names a published source version and
   locator, carries one of §14.1's four case types, and holds no client-identifying text
-- no migration: capture is merged with T-112a (`040`), eval tables are `090` in
+- no other migration: capture is merged with T-112a (`040`), eval tables are `090` in
   [T-312](./T-312-eval-harness.md)
 
 ## Must not edit

@@ -346,6 +346,9 @@ select is_empty($$
            -- evidence, and the versions to read for it. Their helper is granted to nobody. 201.
            ('public.approve_eval_case_again_v1(uuid, uuid, integer, uuid[])'::regprocedure),
            ('public.list_eval_case_current_sources_v1(uuid, uuid)'::regprocedure),
+           -- T-315 (`20261228120000_find_versions_by_hash.sql`, ADR-0018): published versions by file hash, for the eval
+           -- draft loader. SECURITY INVOKER, `p_organisation_id` first. 210.
+           ('public.find_published_versions_by_hash_v1(uuid, text[])'::regprocedure),
            -- `20261223230000_eval_evidence_reads.sql`: a published document's chunks, for picking a quote. 093.
            ('public.read_eval_source_chunks_v1(uuid, uuid, integer, integer, uuid, integer)'::regprocedure),
            -- T-302b PR-1 (`20261126120000_knowledge_submissions.sql`): F15 submit / review / withdraw.

@@ -158,6 +158,21 @@ describe("createEvalCaseDraft", () => {
     expect(JSON.stringify(outcome)).not.toContain("not an active member");
   });
 
+  it("tells a key that is taken from any other failure", async () => {
+    const reasonFor = async (status: number, code: string) => {
+      const { fetchImpl } = transport(() => new Response(JSON.stringify({ code }), { status }));
+      const outcome = await createEvalCaseDraft(CTX, TOKEN, PAYLOAD, {
+        postgrestBaseUrl: "http://127.0.0.1:1",
+        publishableKey: PUBLISHABLE_KEY,
+        fetchImpl,
+      });
+      return outcome.ok ? "ok" : outcome.reason;
+    };
+    expect(await reasonFor(409, "23505")).toBe("key_taken");
+    expect(await reasonFor(400, "23514")).toBe("backend_failure");
+    expect(await reasonFor(500, "XX000")).toBe("backend_failure");
+  });
+
   it("treats a non-uuid RPC payload as backend_failure", async () => {
     const { fetchImpl } = transport(
       () =>
