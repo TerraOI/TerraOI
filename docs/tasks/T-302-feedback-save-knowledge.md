@@ -83,26 +83,38 @@ here writes a knowledge table. Identity into Postgres is settled: #37 closed wit
 session plus the user's own access token, so a submission is written as the user, under RLS.
 
 ## Acceptance tests (write first)
-- [ ] positive: `src/components/chat/feedback.test.tsx` — a rating on a delivered answer writes one row keyed
+- [x] positive: `src/components/chat/feedback.test.tsx` — a rating on a delivered answer writes one row keyed
       to the `run_id` and never mutates the answer, and "Suggest correction" carries its text into the
       submission draft rather than into the answer
-- [ ] positive: `src/components/knowledge/submission-review.test.tsx` — the save form shows the answer's cited
+      — `feedback.test.tsx:39`; 085: 5, 7, 9; a completed answer refuses any change 165: 9-14; the correction goes
+      to the draft `save-knowledge.test.tsx:601`
+- [x] positive: `src/components/knowledge/submission-review.test.tsx` — the save form shows the answer's cited
       sources and requires the employee to confirm the audience before submitting
-- [ ] positive: `supabase/tests/database/085_chat_feedback.test.sql` — a second rating from the same user for
+      — `submission-review.test.tsx:50`, `:56`; `save-knowledge.test.tsx:329`
+- [x] positive: `supabase/tests/database/085_chat_feedback.test.sql` — a second rating from the same user for
       the same run updates that one row rather than adding a second signal
-- [ ] negative: same file — another tenant sees no rating or submission row, a company2 user cannot name a
+      — 085: 6, 7, 9 (`:84`-`:97`)
+- [x] negative: same file — another tenant sees no rating or submission row, a company2 user cannot name a
       company1 collection as the audience (composite FK `23503`), and a `suspended` membership
       (`left@company1.test`) can neither rate, save nor review
-- [ ] negative: a member of neither project cannot save an answer whose evidence is Site A-only; the reviewer of
+      — 085: 20 and 087: 16 (no row seen), 085: 24 (`23503`), 085: 18 (rate), 087: 18 (save), 085: 26 with 28
+      (review)
+- [x] negative: a member of neither project cannot save an answer whose evidence is Site A-only; the reviewer of
       a `client_confidential` submission must belong to the bound project; the author never appears as an
       eligible approver of their own submission; a save cannot widen an audience or lower a class (audiences
       are compared by containment, computed and re-checked on the server: [FAQ-0018](../FAQ.md)), and the
       stored class equals the highest class of the answer's dependencies even when a "public" collection is
       picked
-- [ ] failure: saving after the cited source was revoked (T-213) or project membership was removed (T-214) is
+      — 087: 53 with 52 as control; 085: 25, 27, 28; 087: 15 and 088: 7 (own submission); 087: 35-39 (audience), 34,
+      82, 85 (class), 20, 21 (a public collection is refused, so nothing of a higher class lands in it)
+- [x] failure: saving after the cited source was revoked (T-213) or project membership was removed (T-214) is
       refused with a re-read, not saved with a broken citation; a forged `run_id` from another conversation is
       refused; instruction-shaped correction text is stored as data and never obeyed (§4.8); an empty or
       oversized submission is a validation error with no partial write
+      — 087: 109-113 (access lost after the answer was given, by leaving the project and by `revoke_source_v1`); the
+      form reads again `save-knowledge.test.tsx:515`; run id 087: 57, 58, 085: 11, 16; stored as data 085: 6, 9; an
+      approved note reaches chat as an ordinary passage (197: 7, 11), and instructions in passages are not obeyed
+      `document-bait.loopback.test.ts`; empty or oversized 085: 13, 15, 29-33, 087: 89-93
 
 ## Done evidence
 `pnpm verify`; `pnpm db:test` for the rating table (CI `database` job here); staging: rate one answer

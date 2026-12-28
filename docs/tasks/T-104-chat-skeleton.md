@@ -87,9 +87,10 @@ Each box below names the assertions that carry it. A box marked **CI** has an as
 but has not been executed here — there is no Docker in this worktree, so pgTAP runs only in CI's
 `database` job. No box is claimed on staging.
 
-- [ ] negative: a client that posts `organisationId`, `userId`, `role` or `host` gets a 400, and those
+- [x] negative: a client that posts `organisationId`, `userId`, `role` or `host` gets a 400, and those
       keys never reach the run
       — `envelope.test.ts` / `http.test.ts`
+      — `http.test.ts:227` (one case per key: 400, no store built, no run), `envelope.test.ts:46`
 - [x] **CI** positive (pgTAP `supabase/tests/database/035_chat_persistence.test.sql`): a persisted answer row
       carries `data_class` equal to the highest class of its cited sources and its source-version
       dependency ids, so T-213 and T-214 can invalidate or withhold it
@@ -129,10 +130,10 @@ but has not been executed here — there is no Docker in this worktree, so pgTAP
       — `run-chat.test.ts` (empty retrieval: zero adapter calls, zero meter reservations, the refused
       row written before the frame is emitted), 035 49-53 (**CI**: the refusal keeps its answer json,
       its class and no invented evidence row)
-- [ ] failure: gateway unavailable → `unavailable`; persisted and audited before delivery
-      — asserted through the injected fail-closed seam (`gateway: null` → `unavailable` persisted,
-      claims withheld from the wire), but no production gateway bundle exists yet, so this half stays
-      open until T-115 / T-004 staging can close it
+- [x] failure: gateway unavailable → `unavailable`; persisted and audited before delivery
+      — over the real gateway builder: `production-gateway.loopback.test.ts:285` (a database not bound or not
+      readable: `unavailable`, no model called), `:275` (every provider down); stored `http.test.ts:411`; committed
+      to the audit before the answer is stored `run-chat.test.ts:1127`
 
 ### T-104b (after M1)
 Postponed by the [#563 ruling](https://github.com/TerraOI/TerraOI/issues/563). It does not hold T-104 open.

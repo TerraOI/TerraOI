@@ -55,26 +55,35 @@ pgTAP runs only in CI's `database` job and Vitest in its `verify` job, both gree
 ([run 51223772264](https://github.com/TerraOI/TerraOI/actions/runs/51223772264)).
 A box left open is not yet proven in full.
 
-- [ ] positive: `supabase/tests/database/080_forms.test.sql` — `submit_form_v1` writes exactly one
+- [x] positive: `supabase/tests/database/080_forms.test.sql` — `submit_form_v1` writes exactly one
       submission, one `source_version` with structured values plus rendered text, and one outbox event in one
       transaction, and the stored template version is the one validated
-- [ ] positive: `src/platform/forms/seeded-templates.test.ts` — at least two templates parse, one per seeded
+      — 080: 171-176 (`:321`-`:334`, one of each), 41, 42 (values and text), 45, 106 (version), 204-205 (a failure
+      at the last insert leaves nothing)
+- [x] positive: `src/platform/forms/seeded-templates.test.ts` — at least two templates parse, one per seeded
       service key (`uav-compliance`, `gpr`) as §7.6 requires, each bound to a publishable collection
+      — `seeded-templates.test.ts:22`; the seeded rows themselves 080: 178-180 (`:1361`-`:1384`) and 170
 - [x] positive: drafts are private to their author, and a correction creates a linked new submission instead
       of an in-place edit (§7.6 step 4) —
       080 `50` `:396`, `51` `:401`, `139` `:1023` (private), `55` `:441`, `56` `:455`, `58` `:460`, `59` `:465`,
       `60` `:469` (correction)
-- [ ] negative: same pgTAP file — a company1 submission naming a company2 template or collection is refused
+- [x] negative: same pgTAP file — a company1 submission naming a company2 template or collection is refused
       by the composite FK (`23503`) and a company2 member sees no company1 row; a `client_confidential` Site A
       template refuses a submitter outside Site A (T-214's predicate), and a `suspended` membership creates no
       draft and no submission
-- [ ] negative: a template with a script key, a `data:`/`https:` value, a CSS key or a `$ref` is refused at
+      — 080: 32, 207 (template, both ways round), 155, 158-160 (collection), 34, 153 (no row seen), 48, 87 (outside
+      Site A), 202-203 (left Site A after drafting), 53, 163-164 (suspended)
+- [x] negative: a template with a script key, a `data:`/`https:` value, a CSS key or a `$ref` is refused at
       write; unknown or oversized values fail validation and create no source version
-- [ ] failure: the template is retired mid-draft → refusal naming the version validated; re-versioned
+      — 080: 62-66 (`:650`-`:666`); 170 and `template-guard.test.ts:40` run one shared list of refused templates;
+      values 080: 23, 24, 208 (no draft, source or version written)
+- [x] failure: the template is retired mid-draft → refusal naming the version validated; re-versioned
       mid-draft while that version is still published → accepted against the draft's own pinned version.
       Never a silent re-validation against the new one (§16 Forms/OCR row; owner ruling 2026-12-03,
       [FAQ-0017](../FAQ.md)). A replayed submit is one
       submission; a collection whose policy requires review lands in `awaiting_review`, never published
+      — 080: 61, 200; the refusal names the version `forms-service.test.ts:805`; pinned version 103-107; replay 46,
+      177; review 160: 9, 10
 
 ## Done evidence
 `pnpm verify`; `pnpm db:test` (CI `database` job — no Docker here); staging: `field2@company1.test` fills

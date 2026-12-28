@@ -49,22 +49,37 @@ ever created, and an `Answer` cannot represent one, so nothing durable is stored
 Protocol: [docs/contracts/chat-protocol.md](../../docs/contracts/chat-protocol.md).
 
 ## Acceptance tests (write first)
-- [ ] positive: `src/platform/chat/conversation-list.test.ts` — history lists only the signed-in user's
+- [x] positive: `src/platform/chat/conversation-list.test.ts` — history lists only the signed-in user's
       own conversations on this host; a second user on the same tenant sees none of them (§6.2)
-- [ ] positive: `src/app/api/evidence/[id]/route.test.ts` — opening citation [1] re-checks source
+      — 035: 92 (`:1392`), 94, 97 (another member and the admin see none), 55 (one person in two tenants sees this
+      tenant's only); `conversation-list.test.ts:53`
+- [x] positive: `src/app/api/evidence/[id]/route.test.ts` — opening citation [1] re-checks source
       access and streams the object (attachment or sandboxed, `nosniff`, `no-store`), and the persisted
       answer row stores **no** URL or object key
+      — `route.test.ts:107` (asked on every click), `:88` (streamed with the reader's token, and the headers); every
+      file type `stored-file.test.ts`; nothing stored 035: 69, 71, 72. Real Storage is a staging check
 - [ ] negative: same files — a conversation id from another tenant or another user returns a 404 with no
       content; an expert outside `TenantContext.permittedServiceKeys` is never listed and a forged
       `expertKey` is refused
-- [ ] negative: a citation whose source was revoked (T-213) or whose project membership was removed
+      — not ticked: the packet and the code differ on the 404
+      ([#1078](https://github.com/TerraOI/TerraOI/issues/1078) point 1). No content is given: 035: 57, 61, 79;
+      `conversation-list.test.ts:67`. Experts: `expert-picker.test.ts:48`, `http.test.ts:431`
+- [x] negative: a citation whose source was revoked (T-213) or whose project membership was removed
       (T-214) is refused when opened, and the whole answer is withheld at read time, its text included
       ([#555 ruling](https://github.com/TerraOI/TerraOI/issues/555), 2026-12-23; for M1 this is what "marked for
       revalidation" means)
-- [ ] negative: `searching` with `retrievalMode: lexical_only` is shown as reduced search quality and
+      — 038: 45, 47 (not opened); 129: 8-12 (project access removed), 16-19 (after `revoke_source_v1`); nothing in
+      the page `chat-ux.test.tsx:132`
+- [x] negative: `searching` with `retrievalMode: lexical_only` is shown as reduced search quality and
       `tier_changed` shows chain-position wording only — no provider name or record id reaches the DOM
+      — `chat-ux.test.tsx:378`, `:411` (reduced quality), `:386` (position only), `:300`, `:327` (no provider name
+      or record id in the page)
 - [ ] failure: a superseded version (quote and locators only), a forged evidence id, and an attachment still
       in `processing` each produce a safe state; the answer never claims an unread attachment was read
+      — not ticked: only the wording for a replaced version is open
+      ([#1078](https://github.com/TerraOI/TerraOI/issues/1078) point 2). Its file is not opened 038: 32-33, and the
+      answer and its quote stay readable 129: 15a-15b. Forged id: `route.test.ts:114`, 038: 39. Chat refuses every
+      attachment for now: `envelope.test.ts:199`, `http.test.ts:323`
 
 ## Done evidence
 `pnpm verify`; staging: on `company1-staging.terraoi.app` open a cited answer at a phone viewport

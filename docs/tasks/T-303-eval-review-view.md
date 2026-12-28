@@ -60,23 +60,33 @@ plan §18.3 still lists "Named UAV and GPR evaluation reviewers" as open (§20.8
 This packet assumes a permission area named by the supervisor and adds no grant of its own.
 
 ## Acceptance tests (write first)
-- [ ] positive: `src/components/evals/case-review.test.tsx` — a lead sees a drafted case with question,
+- [x] positive: `src/components/evals/case-review.test.tsx` — a lead sees a drafted case with question,
       expected answer points, expected source version and locator, and case type, and approving records
       the reviewer and the time from the session
+      — `case-review.test.tsx:45`, `:81` (no reviewer or time is sent); 090: 17, 092: 7 (both come from the session)
 - [x] positive: an **edit** returns the case to a pending decision rather than approving the old text, and
       the approved set is what Lane 2's export returns (no approved case is committed, #963)
-- [ ] negative: a company1 lead never sees a company2 case, and a case id from another tenant returns no row
+- [x] negative: a company1 lead never sees a company2 case, and a case id from another tenant returns no row
       and no existence signal
-- [ ] negative: a case whose expected source is a Site A `client_confidential` version is hidden from a
+      — 091: 14 (`:317`), 27 (`:424`); 090: 18
+- [x] negative: a case whose expected source is a Site A `client_confidential` version is hidden from a
       reviewer outside Site A and shown to a member of it; approving can never attach a source version the
       reviewer may not read
+      — 091: 4-10 (hidden), 14, 16 (shown to a member); 092: 19, 20, 25 (nothing unreadable can be attached)
 - [ ] negative: a `suspended` membership (`left@company1.test`) sees and decides nothing, a member without the
       review permission gets no nav entry and a refusal from the RPC, only `agent_drafted` cases appear as
       drafts, and a case drafted from a collection the reviewer cannot see is not listed even for a guessed id
-- [ ] failure: approving a case whose expected source has been revoked (T-213) is refused; a second decision on
+      — not ticked: the navigation entry waits for [#658](https://github.com/TerraOI/TerraOI/issues/658), and pilot
+      drafts are listed too since [#102](https://github.com/TerraOI/TerraOI/issues/102). The rest is proven:
+      suspended 091: 23, 092: 32, `review-http.test.ts:569`; no permission 090: 14, 091: 21, 092: 31; collection not
+      readable 091: 4, 7, 10
+- [x] failure: approving a case whose expected source has been revoked (T-213) is refused; a second decision on
       the same case is refused or recorded as a conflict, never silently overwritten; a decision posted with a
       forged reviewer, an unknown case type or an answer-point list that names no source is a validation error
       and leaves the case in its previous state
+      — 091: 33, 092: 54 (revoked); 184: 13, 26, `review-http.test.ts:277`, `:409` (second decision); `:198` (forged
+      reviewer, unknown type), `:295` (no source named). SQL does not check the last one
+      ([#1078](https://github.com/TerraOI/TerraOI/issues/1078) point 5)
 
 - [x] positive and negative (marking, #548): a lead reads an answer with its citations and marks it, and the saved mark
       shows after a reload; an answer that cannot be read shows one fixed sentence and no form; a forged tenant or lead,

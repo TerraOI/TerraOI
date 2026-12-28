@@ -77,7 +77,7 @@ async function run(
       recheck: async () => ({ policyRevision: 1, tenantOn: true }),
       search: searchReturning({
         packs: [packOf(CHUNK_ONE, SOURCE_VERSION_PUBLIC, CHUNK_TEXT, "internal")],
-        corpusGenerations: [1],
+        corpusGenerations: [7],
         diagnostics: "ok",
         mode: "hybrid",
       }),
@@ -97,6 +97,24 @@ describe("the run audit when pass 2 runs", () => {
     if (outcome.kind !== "delivered") return;
     expect(reserved).toHaveLength(2);
     expect((await audit.listAttempts(ORG_COMPANY1, outcome.runId)).map((row) => row.attemptId)).toEqual(reserved);
+  });
+
+  it("the ledger and the commit say who composed and who verified, at which place and tier, and the answer does not (T-215, T-313)", async () => {
+    const { outcome } = await run(fakeAdapter("claude", [answered(VERDICT, "hosted-gamma")]));
+    if (outcome.kind !== "delivered") throw new Error("expected a delivered run");
+    const ledger = await audit.listAttempts(ORG_COMPANY1, outcome.runId);
+    expect(ledger.map((row) => [row.attemptId.split(":")[2], row.providerKey, row.chainPosition, row.capabilityTier])).toEqual([
+      ["compose", "local_box", 1, "medium"],
+      ["verify", "claude", 1, "large"],
+    ]);
+    expect(audit.commits()).toEqual([
+      expect.objectContaining({ expertVersions: [`gpr-field-officer@${PROVISIONAL_VERSION}`], corpusGenerations: [7], matrixRevision: "7" }),
+    ]);
+    const wire = JSON.stringify(frames);
+    for (const row of ledger) {
+      expect(wire).not.toContain(row.providerKey);
+      expect(wire).not.toContain(row.model);
+    }
   });
 
   it("a verify attempt that failed is in the ledger too: the gateway appends only for a call that answered", async () => {
