@@ -10,6 +10,7 @@ const LINKS = [
   { href: "/forms", label: "Forms" },
   { href: "/knowledge/upload", label: "Add a document" },
   { href: "/knowledge/review", label: "Review documents" },
+  { href: "/evals", label: "Review eval cases" },
   { href: "/admin", label: "Admin" },
   { href: "/account", label: "Your account" },
 ] as const;

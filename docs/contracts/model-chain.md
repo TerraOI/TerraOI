@@ -99,7 +99,8 @@ The chain also reads what the extraction Worker's minute check stored
 scheduled check says down is skipped as `unhealthy`, so nobody waits for an offline box. This is a
 hint, not a control. A check older than 150 seconds says nothing, a read that fails or takes more than
 one second changes nothing, and when no other provider may answer, the one reported down is still
-tried. Clearance, tier and the kill switch decide as before.
+tried. When another provider may answer but fails during the call, the one reported down stays skipped
+for that call. Clearance, tier and the kill switch decide as before.
 Reservations, actual usage and which tier answered go to the run audit — never into `Answer`.
 
 Input units are estimated by one function, `src/platform/gateway/input-estimate.ts`

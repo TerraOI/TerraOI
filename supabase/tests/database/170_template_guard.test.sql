@@ -139,8 +139,8 @@ select is(pg_temp.try_template(pg_temp.nested(2000)), '23514', 'refused: a schem
 select is(pg_temp.try_template(pg_temp.nested(50)), 'stored', 'accepted: a schema nested 50 levels deep');
 
 -- ---------------------------------------------------------------- 1.0 is the number 1 (#1037)
-select is(public.form_submission_body_text('{"first": {"order": 1.0}, "second": {"order": 2}}', '{"second": "b", "first": "a"}'),
-  E'first: a\nsecond: b', 'a field with order 1.0 comes first in the stored text, as on the form');
+select is(public.form_submission_body_text('{"second": {"order": 1.0}, "first": {"order": 2}}', '{"first": "a", "second": "b"}'),
+  E'second: b\nfirst: a', 'a field with order 1.0 comes first in the stored text, as on the form');
 select is(public.form_submission_body_text('{"zulu": {"order": 1}}', '{"alpha": "a", "zulu": "z"}'),
   E'zulu: z\nalpha: a', 'and a field with no order comes last');
 select is(public.form_values_reject_reason('{"properties": {"note": {"type": "string", "maxLength": 5.0}}}', '{"note": "123456"}'),

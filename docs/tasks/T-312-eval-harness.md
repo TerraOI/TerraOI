@@ -119,22 +119,29 @@ A box left open is not yet proven in full.
       an eval run never widens `narrowClearance` to make a case runnable —
       `E/run.test.ts:242`, `:275`, `E/ask-case-gateway.test.ts:245` (zero calls); `E/run.test.ts:155`, `:325`,
       `E/ask-case-gateway.test.ts:223` (never widened)
-- [ ] negative: cases drafted from a collection the reviewing expert may not read do not exist for them; a
+- [x] negative: cases drafted from a collection the reviewing expert may not read do not exist for them; a
       company1 case never appears in company2's set and an id from another tenant returns no row; an approval
       by a `suspended` membership or by someone not entitled to the expert's collections is not valid, and its
       case stays out of the scored set; isolation and bait cases must show the expert **refusing**, not an
-      absent answer, which scores as a failure
-- [ ] failure: a provider outage mid-run is an infrastructure failure class, never a zero that would push tuning
+      absent answer, which scores as a failure —
+      not readable: 091 `4`-`7` `:253`-`:262`, `12` `:280`, `29` `:453`; other tenant: 090 `18` `:146`, `19` `:154`, 091 `26`-`28`
+      `:423`-`:428`; suspended: 090 `32` `:296`, `33` `:304`, `61` `:735`; not entitled to the source: 091 `9`-`11` `:270`-`:277`,
+      `60` `:294`; refusing: `E/score.test.ts:51`, `:61`, 090 `87` `:1130`, `88` `:1133`. Access to the source is checked when
+      the case is approved. Later only the loss of `evals.review` ends an approval (ADR-0018)
+- [x] failure: a provider outage mid-run is an infrastructure failure class, never a zero that would push tuning
       the wrong way; a corpus generation that changed mid-run discards the run; F36 refuses publication when any
       threshold or the approved count is short and the previous expert version stays selectable; a case whose
-      expected source was revoked (T-213) re-queues for review instead of silently scoring zero
+      expected source was revoked (T-213) re-queues for review instead of silently scoring zero —
+      outage: `E/run.test.ts:171`, `E/score.test.ts:69`, 090 `96` `:1155`; changed corpus: `E/run.test.ts:184`, `:220`; F36:
+      `E/thresholds.test.ts:108`, 090 `83`-`96` `:1116`-`:1155`, `113` `:1200`, `131`-`132` `:1311`-`:1321` (previous version);
+      revoked source: 091 `32` `:480`, `33` `:488`
 - [x] negative (#474): `scripts/eval-nightly.test.mjs` — with the staging secrets set but no live asker, or with
       no approved case for one expert, the nightly reports `unavailable` naming each missing item and exits 0;
       the stand-in Vitest command is not run; the summary step never writes "passed". No existing assertion is
       loosened
-- [ ] failure (#875): when a provider outside the case's clearance was used, the run is recorded as `failed` with its
+- [x] failure (#875): when a provider outside the case's clearance was used, the run is recorded as `failed` with its
       attempts and no results, and the clearance error still reaches the caller, even if recording the audit
-      fails too — `E/run-and-persist-clearance.test.ts`
+      fails too — `E/run-and-persist-clearance.test.ts:148` (recorded, then thrown), `:194`, `:202`
 - [x] positive and negative (#548 part 1): one case through chat's pipeline returns the ranked passages and the
       citations of the verified answer; it writes no conversation, message or chat run; a source the eval user
       cannot read is never retrieved or cited; attempts go to the eval sink only, and each is reserved —

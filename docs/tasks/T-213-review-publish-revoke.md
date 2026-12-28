@@ -112,9 +112,10 @@ Derived-output invalidation reads the `data_class` and source-version dependency
       ([T-217](./T-217-source-authority.md) PR-1, #708: `193_source_authority.test.sql`)
 - [x] negative: after `revoke_source_v1` the published+active predicate returns zero for that version;
       in-flight jobs are failed closed (**PR-1**)
-- [ ] negative: each affected derived row (T-104's messages/answers and their dependency ids) is marked
+- [x] negative: each affected derived row (T-104's messages/answers and their dependency ids) is marked
       for revalidation and keeps the **highest** data class it inherited before the revoke
-      (waits on #178)
+      — the mark is made at read time (#555 ruling above): 129: 17-20 (`:447`-`:470`); every stored answer, run and quote
+      keeps its class after all its sources are revoked 129: 15c (`:429`), 20a (`:484`)
 - [x] failure: a duplicate review decision is a no-op; publishing a version whose embedding is incomplete
       is refused (**PR-1**)
 - [x] positive: `src/platform/knowledge/review-rpc*.test.ts` + `review-handlers.test.ts` — `withTenantRpc`
@@ -148,7 +149,9 @@ Derived-output invalidation reads the `data_class` and source-version dependency
       embedding, the next try indexes the document at the new class, a class that may not be embedded stores no vectors,
       attempts stay limited, and other refusals keep their code; `147_raise_during_index_write.test.sql`: with two
       database sessions, a write that waits for the raise gets the same answer ([#941](https://github.com/TerraOI/TerraOI/issues/941))
-- [ ] positive: a reviewer reads a waiting document's full extracted text, page by page ([#848](https://github.com/TerraOI/TerraOI/issues/848), [#857](https://github.com/TerraOI/TerraOI/pull/857), slot `124`)
+- [x] positive: a reviewer reads a waiting document's full extracted text, page by page ([#848](https://github.com/TerraOI/TerraOI/issues/848), [#857](https://github.com/TerraOI/TerraOI/pull/857), slot `124`)
+      — 124: 13-15 (`:220`-`:225`, every page, in order), 28-29 (`:263`, `:266`, nothing cut); refused to everyone
+      else 124: 6-12 (`:198`-`:216`)
 - [x] positive and negative: `189_review_file_open.test.sql`: a reviewer opens a waiting file and leaves one record; another
       tenant, another project, a suspended member and a member without review permission get nothing; it ends after a
       rejection; an ordinary member still cannot read a waiting file ([#848](https://github.com/TerraOI/TerraOI/issues/848))

@@ -67,6 +67,10 @@ points may be committed **at all** (§4.7 + §6.2) is a decision owed, not made 
 ## Acceptance tests (write first)
 - [ ] positive: `evals/uav-expert/cases.test.ts` — every committed case file parses, names a published source
       version with a locator, and carries one of the four §14.1 case types
+      — not ticked: a committed draft can name only a `SYNTH-*` fixture, never a published version (#963, #999).
+      Proven: every file parses (`cases.test.ts:31`) with a §14.1 case type (`evals/client-text.test.ts:143`), names a fixture with a
+      locator, or `none` when it expects no answer (`:118`-`:132`), and the locators resolve
+      (`documents.test.ts`)
 - [ ] positive: staging runbook — each corpus file reaches `published` (or `awaiting_review`) with chunk count
       and corpus generation recorded, drafts are produced only from what published, and the adversarial six
       (§14.1 step 2) exist before any domain input is needed
@@ -78,11 +82,20 @@ points may be committed **at all** (§4.7 + §6.2) is a decision owed, not made 
       identifier or quoted document sentence in any `evals/` file (AGENTS.md §4.7). Client names come from
       the `EVAL_CLIENT_DENYLIST` CI secret, never the repo; quotes over 11 words fail; SharePoint site ids,
       tenant URLs and `-my.sharepoint.com` OneDrive URLs fail (owner ruling 2026-12-03, [FAQ-0019](../FAQ.md))
-- [ ] failure: a scanned PDF with the box offline has its `extract` job waiting `queued` for the box as
+      — not ticked: the client-name check is not on `main`. #315 had it, #598 reverted it, and it comes back
+      after the owner limits the `eval-denylist` environment to `main` and adds the secret
+      ([#333](https://github.com/TerraOI/TerraOI/issues/333)). It then runs in #315's trusted job, not in PR CI,
+      where any PR could print the list. The rest is proven in `evals/client-text.test.ts`: each rule on a planted
+      sample (`:44`), every file at any depth (`:81`, `:95`), and a file that is not text is refused (`:87`). Quotes
+      are looked for in JSON and Markdown only
+- [x] failure: a scanned PDF with the box offline has its `extract` job waiting `queued` for the box as
       "queued for OCR", read from the job and not from the version (T-211,
       [#781](https://github.com/TerraOI/TerraOI/issues/781)), and the
       runbook records that as expected, not as a failed load; an unsupported type is refused with a message,
       never half-ingested; an unapproved draft never enters a scored run
+      — waiting for the box: 043: 5-6 (`:179`, `:181`), 23-24 (`:242`, `:247`), `upload-session.test.ts:1291`; the
+      runbook: [LOADING.md §3b](../../evals/LOADING.md); unsupported type: `upload-session.test.ts:955`; an
+      unapproved draft: `src/platform/evals/draft.test.ts:103`
 - [x] positive: `evals/{uav,gpr}-expert/documents.test.ts`: every fixture a citation-required draft names has
       a synthetic document whose locators resolve through the real extractor and chunker, or a listed gap
 

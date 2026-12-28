@@ -225,6 +225,7 @@ describe("TenantShell workspace links (#658, plan §9.1)", () => {
     ["Forms", "/forms"],
     ["Add a document", "/knowledge/upload"],
     ["Review documents", "/knowledge/review"],
+    ["Review eval cases", "/evals"],
     ["Admin", "/admin"],
     ["Your account", "/account"],
   ];
@@ -255,7 +256,10 @@ describe("TenantShell workspace links (#658, plan §9.1)", () => {
   it.each([
     ["/admin/members", [["Admin", "true"]]],
     ["/forms/some-template", [["Forms", "true"]]],
+    ["/evals/marking", [["Review eval cases", "true"]]],
+    ["/evals/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/evidence", [["Review eval cases", "true"]]],
     ["/administrator", []],
+    ["/evaluation", []],
     ["/knowledge/submissions", []],
   ])("on %s marks the area it belongs to, if any", (path, expected) => {
     pathname = path;

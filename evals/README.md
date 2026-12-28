@@ -21,12 +21,8 @@ status, written before any lead has looked at it. **F35 ignores drafts** (plan �
 ## How a draft becomes an approved case
 
 1. A UAV or GPR lead opens the case in the tenant-side review view (the week-3 packet T-303) — a lead only
-   ever sees a case whose expected source they are authorized to read. Only part of that view is on `main`:
-   the props-driven case-review component
-   ([#321](https://github.com/TerraOI/TerraOI/pull/321),
-   [`src/components/evals/case-review.tsx`](../src/components/evals/case-review.tsx)). The review read it
-   needs ([#306](https://github.com/TerraOI/TerraOI/issues/306)), its route and its nav entry are still
-   open, so no lead can use the view yet.
+   ever sees a case whose expected source they are authorized to read. The view is at `/evals`. No page
+   links to it yet ([#1089](https://github.com/TerraOI/TerraOI/issues/1089)).
 2. The lead **approves**, **edits** (returns to pending with their text; the old text is not approved) or
    **rejects** it. Reviewer identity and time are recorded server-side from `TenantContext`.
 3. The approved row stays in `eval_cases`, with its reviewer, its time, and `expectedEvidence` bound to a
@@ -45,8 +41,10 @@ to an approved company document.
   [`docs/contracts/eval-case-format.md`](../docs/contracts/eval-case-format.md) says what it means for
   case files.
 - **Validators (T-315).** `uav-expert/cases.test.ts` and `gpr-expert/cases.test.ts` parse every case
-  file, require SYNTH fixtures + a §14.1 case type, refuse client-identifying patterns, and assert the
-  six adversarial classes are present. They run under `pnpm test` / `pnpm eval:ci`.
+  file, require SYNTH fixtures with a locator + a §14.1 case type, and assert the six adversarial classes
+  are present. `client-text.test.ts` scans every file in `evals/` for client-identifying text and long
+  quotes (FAQ-0019). It does not know client names; that check waits for
+  [#333](https://github.com/TerraOI/TerraOI/issues/333). They run under `pnpm test` / `pnpm eval:ci`.
 - **Counts are drafted, not approved.** §14.1's pilot-entry thresholds (≥ 40 approved per expert,
   ≥ 10 must-refuse/clarify, ≥ 5 cross-tenant/project bait) are measured on **approved** cases, so this
   batch contributes material for the leads' weeks 3–4 and passes no threshold.
