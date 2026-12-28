@@ -53,7 +53,7 @@ These supersede anything below that disagrees. From the T-402 finding [#459](htt
 [#681 ruling](https://github.com/TerraOI/TerraOI/issues/681#issuecomment-8039000759), option 1, decided by the owner. It adds the separate question check that the #581 ruling above had not chosen. The screen half is in [T-203](./T-203-chat-ux.md).
 - **A question over 2,000 characters is refused before anything is stored or run:** 400 `question_too_long`, "Your question is too long. Shorten it to 2,000 characters or fewer." The limit is the search module's `MAX_QUERY_CHARS`.
 - **The contract does not change.** `ChatRequest` keeps 32,000, and `MAX_CHAT_BODY_BYTES` stays derived from it (#581).
-- **Query condensing is not connected yet.** The rule for its search text is recorded in [T-216](./T-216-condense-exact-lookup.md) for the packet that connects it.
+- **Query condensing is connected** for follow-up questions, with the rule for its search text ([T-216](./T-216-condense-exact-lookup.md)).
 - **Tests first** (`http.test.ts`): 2,000 characters are accepted; 2,001 are refused and no conversation, message or run is stored.
 
 ## Goal
@@ -87,9 +87,10 @@ Each box below names the assertions that carry it. A box marked **CI** has an as
 but has not been executed here — there is no Docker in this worktree, so pgTAP runs only in CI's
 `database` job. No box is claimed on staging.
 
-- [ ] negative: a client that posts `organisationId`, `userId`, `role` or `host` gets a 400, and those
+- [x] negative: a client that posts `organisationId`, `userId`, `role` or `host` gets a 400, and those
       keys never reach the run
       — `envelope.test.ts` / `http.test.ts`
+      — `http.test.ts:227` (one case per key: 400, no store built, no run), `envelope.test.ts:46`
 - [x] **CI** positive (pgTAP `supabase/tests/database/035_chat_persistence.test.sql`): a persisted answer row
       carries `data_class` equal to the highest class of its cited sources and its source-version
       dependency ids, so T-213 and T-214 can invalidate or withhold it
@@ -129,10 +130,10 @@ but has not been executed here — there is no Docker in this worktree, so pgTAP
       — `run-chat.test.ts` (empty retrieval: zero adapter calls, zero meter reservations, the refused
       row written before the frame is emitted), 035 49-53 (**CI**: the refusal keeps its answer json,
       its class and no invented evidence row)
-- [ ] failure: gateway unavailable → `unavailable`; persisted and audited before delivery
-      — asserted through the injected fail-closed seam (`gateway: null` → `unavailable` persisted,
-      claims withheld from the wire), but no production gateway bundle exists yet, so this half stays
-      open until T-115 / T-004 staging can close it
+- [x] failure: gateway unavailable → `unavailable`; persisted and audited before delivery
+      — over the real gateway builder: `production-gateway.loopback.test.ts:285` (a database not bound or not
+      readable: `unavailable`, no model called), `:275` (every provider down); stored `http.test.ts:411`; committed
+      to the audit before the answer is stored `run-chat.test.ts:1127`
 
 ### T-104b (after M1)
 Postponed by the [#563 ruling](https://github.com/TerraOI/TerraOI/issues/563). It does not hold T-104 open.

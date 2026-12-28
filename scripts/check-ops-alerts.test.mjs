@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { evaluateMode, parseArgs } from "./check-ops-alerts.mjs";
-import { evaluateAlerts, ruleIds } from "./ops-metrics.mjs";
+import { ALERT_RULES, METRICS, evaluateAlerts, ruleIds } from "./ops-metrics.mjs";
 
 /**
  * The CLI is thin on purpose, so these tests are about the three things a thin CLI gets wrong:
@@ -270,5 +270,46 @@ describe("the rules listing", () => {
     const unset = out.lines.filter((l) => l.includes("threshold to set:"));
     expect(unset).toHaveLength(7);
     expect(out.lines.join("\n")).toContain("definitional");
+  });
+});
+
+describe("an alert line carries no content (T-405: a client_confidential corpus never surfaces in an alert message)", () => {
+  const CONTENT = "Opsleak clause of a confidential report";
+  const metricsOf = (rule) => METRICS.filter((metric) => rule.metricIds.includes(metric.id));
+
+  /** Facts under which the rule fires, with the content in every place where a reader could leave it. */
+  function factsFor(rule, values) {
+    const metrics = metricsOf(rule);
+    return {
+      tables: [...metrics.map((metric) => metric.source.table), CONTENT],
+      columnsByTable: {
+        ...Object.fromEntries(metrics.map((metric) => [metric.source.table, [...(metric.sourceColumns ?? []), CONTENT]])),
+        [CONTENT]: [CONTENT],
+      },
+      writtenColumns: [
+        ...metrics.flatMap((metric) => metric.owedFor ?? []).map((gap) => gap.replace(/^writer:/, "")),
+        CONTENT,
+      ],
+      values: { ...values, [CONTENT]: CONTENT },
+      rows: [{ body_text: CONTENT, data_class: "client_confidential" }],
+    };
+  }
+  const linesFor = (rule, facts, thresholds) =>
+    evaluateMode({ mode: "evaluate", rules: [rule], facts, thresholds: { ...thresholds, [CONTENT]: CONTENT } }).lines;
+
+  it.each(ALERT_RULES.map((rule) => [rule.id, rule]))("%s", (id, rule) => {
+    const contentAsValue = Object.fromEntries(rule.metricIds.map((metricId) => [metricId, CONTENT]));
+    const fired = linesFor(rule, factsFor(rule, rule.dryRun.values), rule.dryRun.thresholds);
+    expect(fired).toEqual([expect.stringMatching(new RegExp(`^${id} fired`))]);
+
+    const lines = [
+      ...fired,
+      ...linesFor(rule, factsFor(rule, contentAsValue), rule.dryRun.thresholds),
+      ...linesFor(rule, factsFor(rule, {}), rule.dryRun.thresholds),
+      ...linesFor(rule, { tables: [CONTENT], values: contentAsValue }, rule.dryRun.thresholds),
+      ...linesFor(rule, factsFor(rule, contentAsValue), {}),
+    ];
+    expect(lines).toHaveLength(5);
+    expect(lines.join("\n")).not.toContain("Opsleak");
   });
 });

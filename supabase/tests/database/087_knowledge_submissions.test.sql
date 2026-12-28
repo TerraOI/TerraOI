@@ -3,7 +3,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 
-select plan(108);
+select plan(113);
 
 -- ---------------------------------------------------------------- helpers
 create function pg_temp.try_submit(
@@ -992,6 +992,45 @@ select is((select string_agg(r.label || '=' || coalesce(public.submission_data_c
   'colleague=null company2=null missing=null own=internal',
   '108 a colleague''s run, another tenant''s and one that does not exist all give null too');
 reset role;
+
+-- ---------------------------------------------------------------- 109-113 access lost after the answer (T-302)
+-- The answer was readable when it was given. The save checks again.
+select pg_temp.make_run('a4_left', '00000000-0000-4000-8000-0000000000a4',
+  array['71000000-0000-4000-8000-000000000002'::uuid], p_data_class => 'client_confidential');
+select pg_temp.make_run('a1_later', '00000000-0000-4000-8000-0000000000a1',
+  array['71000000-0000-4000-8000-000000000001'::uuid]);
+create temp table later_saves (step text primary key, result text);
+grant select, insert on later_saves to authenticated;
+set local role authenticated;
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a4';
+insert into later_saves values ('a4 before', pg_temp.try_submit_reason('51000000-0000-4000-8000-000000000002',
+  array['71000000-0000-4000-8000-000000000002'::uuid], (select id from fx_runs where name = 'a4_left')));
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a1';
+insert into later_saves values ('a1 before', pg_temp.try_submit_reason('d3020000-0000-4000-8000-000000000002',
+  array['71000000-0000-4000-8000-000000000001'::uuid], (select id from fx_runs where name = 'a1_later')));
+reset role;
+select is((select string_agg(step || '=' || result, ' ' order by step) from later_saves), 'a1 before=ok a4 before=ok',
+  '109 control: while the cited source can be read, both answers can be saved');
+
+delete from public.project_memberships
+ where project_id = '41000000-0000-4000-8000-000000000001' and user_id = '00000000-0000-4000-8000-0000000000a4';
+create temp table later_count as select count(*) as n from public.knowledge_submissions;
+set local role authenticated;
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a4';
+select is(pg_temp.try_submit_reason('51000000-0000-4000-8000-000000000002',
+  array['71000000-0000-4000-8000-000000000002'::uuid], (select id from fx_runs where name = 'a4_left')), '42501',
+  '110 after leaving Site A, a member cannot save their own Site A answer into the project');
+select is(pg_temp.try_submit_reason('d3020000-0000-4000-8000-000000000002',
+  array['71000000-0000-4000-8000-000000000002'::uuid], (select id from fx_runs where name = 'a4_left')), '42501',
+  '111 …nor into a tenant-wide collection, which they can still write to');
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a1';
+select public.revoke_source_v1('11111111-1111-4111-8111-111111111111', '61000000-0000-4000-8000-000000000001', 'synthetic');
+select is(pg_temp.try_submit_reason('d3020000-0000-4000-8000-000000000002',
+  array['71000000-0000-4000-8000-000000000001'::uuid], (select id from fx_runs where name = 'a1_later')), '42501',
+  '112 after revoke_source_v1, an answer that cites the source cannot be saved');
+reset role;
+select is((select count(*) from public.knowledge_submissions), (select n from later_count),
+  '113 …and none of the refusals left a submission with a broken citation');
 
 select * from finish();
 rollback;

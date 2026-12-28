@@ -60,15 +60,15 @@ An open box names what is still unproven.
 - [x] negative: a policy row permitting a data class the platform route does not clear is refused (the tenant can narrow, never widen, §12.4)
       — 046: 62-63 (`:300`, `:302`), both `23514`; a policy that stays inside the platform matrix is accepted
       59-60 (`:293`, `:295`)
-- [ ] failure: a malformed or missing configuration row makes the gateway fail closed (no provider selected), never fall back to a default chain
-      — not ticked: waits on PR-5b ([#825](https://github.com/TerraOI/TerraOI/pull/825), draft). Proven so far:
-      the database read raises 046: 91 (`:476`), 97-105 (`:548`-`:594`), and the repository gives no
-      configuration `config-repository.test.ts:203`, `:229`, `:246`. Nothing on `main` hands that result to the
-      gateway yet, so "no provider selected" is not shown
-- [ ] positive: in a configured environment the builder yields a `GatewayDeps` the existing gateway tests accept
-      — not ticked: the builder is PR-5b ([#825](https://github.com/TerraOI/TerraOI/pull/825), draft)
-- [ ] failure: a missing binding, a malformed configuration or a failed read each make the builder yield no bundle, and the consumer answers `unavailable`
-      — not ticked: the builder is PR-5b ([#825](https://github.com/TerraOI/TerraOI/pull/825), draft)
+- [x] failure: a malformed or missing configuration row makes the gateway fail closed (no provider selected), never fall back to a default chain
+      — 046: 91 (`:476`), 97-105 (`:548`-`:594`); `config-repository.test.ts:288`; the builder then gives no bundle
+      `production-bundle.test.ts:349`, and chat calls no provider `production-gateway.loopback.test.ts:285`
+- [x] positive: in a configured environment the builder yields a `GatewayDeps` the existing gateway tests accept
+      — `production-bundle.test.ts:199` (a real gateway call over the built bundle, with the configuration the
+      gateway tests use)
+- [x] failure: a missing binding, a malformed configuration or a failed read each make the builder yield no bundle, and the consumer answers `unavailable`
+      — `production-bundle.test.ts:334` (binding), `:349` (configuration and read); chat answers `unavailable`
+      `production-gateway.loopback.test.ts:285`, `http.test.ts:411`
 
 ## Done evidence
 CI `database` job output (assertion count), `pnpm verify` output, `supabase db lint --level error`.

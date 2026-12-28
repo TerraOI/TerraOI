@@ -42,6 +42,8 @@ export interface CorpusSearch {
   search(input: {
     context: TenantContext;
     question: string;
+    /** What to search for in place of a follow-up question's own words (T-216). */
+    searchedQuery?: string;
     serviceKey: ServiceKey;
     projectId: string | null;
     /** The resolved release's collection bindings (D-13). Empty is refused, never "every collection". */

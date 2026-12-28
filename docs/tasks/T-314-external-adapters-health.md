@@ -69,13 +69,19 @@ A box left open is not yet proven in full.
 - [ ] positive: `src/platform/gateway/health.test.ts` — a box that stops answering is offline within one check
       interval and its chain entries are skipped without waiting for a user-visible timeout; a circuit opens
       after repeated failures and closes only after the cooldown **and** a successful health check (§16)
+      — not ticked: the wording needs a supervisor correction. The first half holds (`G/health.test.ts`, "a box that
+      stops answering is skipped within one check interval"). The circuit closes on a different rule, tested in
+      `G/circuit.test.ts`: a successful health check closes it at once, also during the cooldown. After the cooldown one
+      call is let through without a health check, and its success closes the circuit too
 - [x] negative: a `client_confidential` or `restricted` payload produces **zero** DeepSeek and OpenRouter
       calls in the mock, whatever ids or tenant policy the caller passes (§16, §18.2) (**PR-1**)
 - [x] negative: an OpenRouter request never reaches an upstream model outside the pinned allow-list, and a
       provider config row wider than the clearance matrix is refused at load
       (**PR-1** pin check; wider-than-matrix refusal already in gateway config parse)
-- [ ] negative: an open circuit skips that provider for every tenant until it recovers, and no tenant setting,
-      header or expert chain re-opens a provider the platform took out
+- [x] negative: an open circuit skips that provider for every tenant until it recovers, and no tenant setting,
+      header or expert chain re-opens a provider the platform took out — tenant setting and expert chain
+      `G/health.test.ts` ("an open circuit skips that provider for every tenant", "an expert chain that lists the
+      open-circuit provider first still skips it"); header, on a real socket `G/open-circuit-no-override.test.ts`
 - [x] failure: 200-with-garbage advances as `output_rejected` rather than crashing; an exhausted allowance
       reads as `quota_exhausted` before a 429 arrives; a health endpoint that fails authentication reads as
       offline; no employee-visible string names a provider or model, and no secret appears in a health log —

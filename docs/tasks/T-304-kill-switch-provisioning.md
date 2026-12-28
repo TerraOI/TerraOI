@@ -113,10 +113,14 @@ A box left open is not yet proven in full.
       through T-115's route selection, not a page), and an expert switched off is not selectable —
       `src/platform/gateway/provider-switch.test.ts:119`, `:132`, `:178`, `:317`; 100 `20` `:331` (a provider
       switch names no tenant), `32` `:424`; expert 100 `27b`–`27d` `:408`–`:412`, 075 `102`
-- [ ] failure: the script interrupted mid-run leaves `provisioning` and is resumable — never an `active`
+- [x] failure: the script interrupted mid-run leaves `provisioning` and is resumable — never an `active`
       tenant with a domain but no roles; a switch flipped mid-run is re-checked before delivery
       (`persistFinalAndAuditBeforeDelivery`, §9.4) and the answer is withheld, with the incident note
-      recording that already-sent provider data is not erased by cancelling new calls (§17.1)
+      recording that already-sent provider data is not erased by cancelling new calls (§17.1) —
+      a repeated run adds nothing twice 100 `73`-`76`, `79c`, and leaves the tenant in provisioning `79f`; activation is
+      refused without a domain or an admin role 132 `40`, `41`, and leaves nothing behind when it fails halfway `44`;
+      a switch flipped before delivery withholds the answer `src/platform/chat/run-chat-switch-recheck.test.ts`;
+      the note is the first section of `docs/runbooks/incident-notes.md`
 
 ## Done evidence
 `pnpm verify`; `pnpm db:test` (CI `database` job — no Docker here); staging drill: provision a third

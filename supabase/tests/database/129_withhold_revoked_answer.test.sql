@@ -20,7 +20,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 
-select plan(27);
+select plan(29);
 
 -- A statement run as the current role; 'error:<sqlstate>' on a refusal. Never returns the bare word
 -- `ok`, which pg_prove would read as a test point (COORDINATION §6b).
@@ -385,6 +385,27 @@ select is(pg_temp.try_sql($q$
 select is(pg_temp.direct_messages('129a0000-0000-4000-8000-000000000001'),
   '(empty)',
   '15 …and the co-worker still reads none of a4''s messages');
+
+-- ================================================================ 15a-15b a cited version that was replaced (T-203)
+-- A newer version is not a loss of access, so the answer and its quote stay. 038: 32-33 refuse the old file.
+reset role;
+insert into public.source_versions (id, organisation_id, source_id, collection_id, version_number, uploaded_by, data_class,
+                                    content_hash, object_ref, state, parser_generation, body_text)
+select '129d0000-0000-4000-8000-000000000001', v.organisation_id, v.source_id, v.collection_id, v.version_number + 1,
+       v.uploaded_by, v.data_class, md5('129-v2') || md5('129-v2-tail'), v.object_ref || '-v2', 'awaiting_review',
+       v.parser_generation, 'Synthetic replacement.'
+  from public.source_versions v where v.id = '71000000-0000-4000-8000-000000000001';
+update public.source_versions set state = 'superseded' where id = '71000000-0000-4000-8000-000000000001';
+set local role authenticated;
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a4';
+select pg_temp.try_clear_scope();
+select pg_temp.try_scope('11111111-1111-4111-8111-111111111111');
+select is(pg_temp.history('129a0000-0000-4000-8000-000000000001'),
+  'user:Synthetic Site A question.:-,assistant:null:true,'
+  || 'user:Synthetic public question.:-,assistant:SYNTHETIC-PUBLIC-SUMMARY:false',
+  '15a an answer whose cited version was replaced is not withheld');
+select is(pg_temp.evidence('129b0000-0000-4000-8000-000000000002'), 'chunk:Synthetic sample manual, section one',
+  '15b …and its quote stays readable');
 
 -- ================================================================ 16-19 after the source is revoked
 reset role;

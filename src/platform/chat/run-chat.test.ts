@@ -212,6 +212,7 @@ describe("retrieval empty", () => {
       "appendUserMessage",
       "startRun",
       "getRun",
+      "loadConversation",
       "completeRun",
     ]);
     expect(h.store.completed).toHaveLength(1);
