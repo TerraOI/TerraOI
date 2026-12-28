@@ -39,7 +39,7 @@ const OUTAGE = "This could not be confirmed because the service is unavailable. 
 const HANDLED = ["rejected", "constraint", "tenancy", "forbidden"];
 
 /** `null` when it was applied, else the failure's code. */
-export async function post(step: "authority" | "decision" | "publish", body: Record<string, string>): Promise<string | null> {
+export async function post(step: "authority" | "decision" | "publish" | "revoke", body: Record<string, string>): Promise<string | null> {
   try {
     const response = await fetch(`/api/knowledge/review/${step}`, {
       method: "POST",

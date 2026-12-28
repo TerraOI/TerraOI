@@ -13,6 +13,7 @@ const TOKEN = "eyJhbGciOiJFUzI1NiJ9.eyJzdWIiOiJ1In0.sig";
 const ORG = "11111111-1111-4111-8111-111111111111";
 const COLLECTION = "51000000-0000-4000-8000-000000000001";
 const VERSION = "71000000-0000-4000-8000-000000000001";
+const SOURCE = "61000000-0000-4000-8000-000000000001";
 
 function context(): TenantContext {
   return createTenantContext({
@@ -209,6 +210,7 @@ describe("listReviewQueue", () => {
 
 describe("listPublishedSources (#708)", () => {
   const published = {
+    source_id: SOURCE,
     source_version_id: VERSION,
     collection_name: "UAV reference",
     project_name: null,
@@ -228,6 +230,7 @@ describe("listPublishedSources (#708)", () => {
       hasMore: true,
       items: [
         {
+          sourceId: SOURCE,
           sourceVersionId: VERSION,
           collectionName: "UAV reference",
           projectName: null,
@@ -242,8 +245,8 @@ describe("listPublishedSources (#708)", () => {
     });
     await listPublishedSources(caller, VERSION, deps);
     expect(calls.map(({ url, body }) => [url.split("/").pop(), body])).toEqual([
-      ["list_published_sources_v1", { p_organisation_id: ORG }],
-      ["list_published_sources_v1", { p_organisation_id: ORG, p_before: VERSION }],
+      ["list_published_sources_v2", { p_organisation_id: ORG }],
+      ["list_published_sources_v2", { p_organisation_id: ORG, p_before: VERSION }],
     ]);
   });
 

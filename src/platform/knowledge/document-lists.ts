@@ -53,6 +53,7 @@ const QueueRow = z.union([
 ]);
 
 const PublishedRow = z.strictObject({
+  source_id: z.uuid(),
   source_version_id: z.uuid(),
   collection_name: z.string().min(1),
   project_name: z.string().min(1).nullable(),
@@ -65,9 +66,10 @@ const PublishedRow = z.strictObject({
   has_more: z.boolean(),
 });
 
-/** A published document whose authority a reviewer may change (#708). */
+/** A published document. A reviewer may change its authority (#708), or revoke it by `sourceId` (#865). */
 export interface PublishedSource
   extends Pick<ReviewQueueItem, "sourceVersionId" | "collectionName" | "projectName" | "kind" | "filename" | "excerpt" | "authority" | "authorityChoices"> {
+  sourceId: string;
   publishedAt: string;
 }
 
@@ -191,12 +193,13 @@ export async function listPublishedSources(
   config: TenantRpcConfig,
 ): Promise<PublishedSourcesOutcome> {
   const args: Record<string, string> = before === null ? {} : { p_before: before };
-  const read = await readRows("list_published_sources_v1", PublishedRow, caller, config, args);
+  const read = await readRows("list_published_sources_v2", PublishedRow, caller, config, args);
   if (!read.ok) return read;
   return {
     ok: true,
     hasMore: read.rows.some((r) => r.has_more),
     items: read.rows.map((r) => ({
+      sourceId: r.source_id,
       sourceVersionId: r.source_version_id,
       collectionName: r.collection_name,
       projectName: r.project_name,
