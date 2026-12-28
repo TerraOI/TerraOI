@@ -27,8 +27,8 @@ export const STAGING_READY_FLAGS = [
 export const EVAL_EXPERT_KEYS = ["uav-expert", "gpr-expert"];
 
 /**
- * False until the T-312 PR that builds the staging `GatewayDeps` and calls `runExpertEvalAndPersist`
- * per expert (#474 ruling §1, after T-116 PR-5b). A code change only: never read from the environment.
+ * False until this job has a signed-in eval user and a gateway, and calls `runLiveEvalExperts`
+ * (src/platform/evals/live-eval-runner.ts; #474 ruling §1). A code change only: never read from the environment.
  */
 export const LIVE_ASKER_WIRED = false;
 
