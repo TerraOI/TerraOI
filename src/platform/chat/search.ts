@@ -34,7 +34,7 @@ export function createChatCorpusSearch(
 
   return {
     async search(input) {
-      const { context, question, serviceKey, projectId, collectionIds } = input;
+      const { context, question, searchedQuery, serviceKey, projectId, collectionIds } = input;
       if (serviceKey.trim().length === 0 || collectionIds.length === 0) return nothing("not_wired");
       if (credentials.accessToken === null) return nothing("backend_failure");
       if (projectId !== null && !context.permittedProjectIds.includes(projectId)) return nothing("backend_failure");
@@ -44,6 +44,7 @@ export function createChatCorpusSearch(
           context,
           accessToken: credentials.accessToken,
           originalQuery: question,
+          ...(searchedQuery === undefined ? {} : { searchedQuery }),
           serviceKeys: [serviceKey],
           collectionIds,
           // No project stated means none is sent, and RLS alone decides which projects are searched.

@@ -237,7 +237,19 @@ export class RecordingStore implements ChatStore {
         createdAt: "2026-11-13 09:00:00+00",
         lastActivityAt: "2026-11-13 09:00:00+00",
       },
-      messages: [],
+      // The question `appendUserMessage` just stored, and nothing before it.
+      messages: [
+        {
+          id: "4a010000-0000-4000-8000-000000000001",
+          seq: 1,
+          role: "user",
+          bodyText: "Synthetic question.",
+          dataClass: "internal",
+          createdAt: "2026-11-13 09:00:00+00",
+          runId: null,
+          run: null,
+        },
+      ],
     });
   }
 

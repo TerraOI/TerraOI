@@ -3,6 +3,7 @@ import type { ProgressEvent } from "@/contracts/chat";
 import type { DataClass } from "@/contracts/data-class";
 import type { TenantContext } from "@/contracts/tenant-context";
 import { composeAnswer, type ComposeAudit, type EvidencePackEntry } from "@/platform/agents/compose";
+import { condenseQuery, type AuthorizedHistoryTurn, type CondenseResult, type CondenseSkipReason } from "@/platform/agents/condense";
 import { withDefaultSemanticVerifier } from "@/platform/agents/compose-deps";
 import type { RunAuditStore } from "@/platform/audit/run-audit";
 import { toRunAttemptAudits, type GatewayRunAuditMeta } from "@/platform/gateway/call";
@@ -32,6 +33,11 @@ export interface AnswerPipelineInput
   question: string;
   questionDataClass: DataClass;
   policy: ReturnType<typeof composePolicy>;
+  /**
+   * The messages before a follow-up question, for the search rewrite only (T-216). Empty or absent for
+   * a question that stands alone, and `null` when they could not be read.
+   */
+  history?: readonly AuthorizedHistoryTurn[] | null;
 }
 
 export interface AnswerPipelineDeps {
@@ -45,6 +51,9 @@ export interface AnswerPipelineDeps {
   onProgress?: (event: ProgressEvent) => void;
 }
 
+/** How a follow-up's search text was made: rewritten, or why not. Its words are in no log (#909). */
+export type SearchRewrite = "condensed" | CondenseSkipReason | "history_unavailable";
+
 /** Why a run stopped before any model call. A search that failed is named first: it alone stops the run. */
 export type NotComposedReason = "search_failed" | "gateway_unavailable";
 
@@ -56,6 +65,8 @@ export interface AnswerPipelineResult {
   /** Set when the ledger may lack a row for this run: then nothing may be committed or stored. */
   ledgerFault: "compose_failed" | "persist_failed" | null;
   corpusGenerations: number[];
+  /** Absent when the question had no earlier messages. */
+  searchRewrite?: SearchRewrite;
 }
 
 /**
@@ -96,12 +107,76 @@ export function templateAnswer(
   });
 }
 
+/** The rewrite is one short text, so it waits less than an answer does and reserves no more than search accepts. */
+const REWRITE_LIMITS = { maxOutputTokens: 500, stageDeadlineMs: 10_000 };
+
 /** The search did not run to an end, so it says nothing about the corpus (ADR-0009 rule 2). */
 const SEARCH_FAILED: readonly RetrievalDiagnostics[] = ["backend_failure", "index_unavailable", "not_wired"];
 
 export async function runAnswerPipeline(input: AnswerPipelineInput, deps: AnswerPipelineDeps): Promise<AnswerPipelineResult> {
   const { context, runId, conversationId, question, questionDataClass, expert, policy, instruction, serviceKey, projectId } = input;
   const { runAudit, now } = deps;
+  const auditMetaFor = (generations: number[]): GatewayRunAuditMeta => ({
+    expertKey: expert.key,
+    expertVersions: [`${expert.key}@${expert.version}`],
+    corpusGenerations: generations,
+    policyRevision: context.policyRevision,
+    policyRevisionDelivered: context.policyRevision,
+  });
+
+  // A follow-up is rewritten into a full search query first (plan §8.1 step 5). Only the search uses
+  // it: the answer is composed from the question as asked.
+  const { history } = input;
+  let rewrite: CondenseResult | null = null;
+  if (history?.length && deps.gateway !== null) {
+    const { config, adapters, health, meter, providerSwitches, tenantPolicy } = deps.gateway;
+    const { maxOutputTokens, stageDeadlineMs } = policy.limits;
+    try {
+      rewrite = await condenseQuery(
+        {
+          context,
+          runId,
+          followUp: question,
+          authorizedHistory: history,
+          expert: {
+            key: expert.key,
+            version: expert.version,
+            modelChains: { condense: expert.modelChains.condense },
+            limits: {
+              maxOutputTokens: Math.min(maxOutputTokens, REWRITE_LIMITS.maxOutputTokens),
+              stageDeadlineMs: Math.min(stageDeadlineMs, REWRITE_LIMITS.stageDeadlineMs),
+            },
+          },
+          dataClass: questionDataClass,
+          tenantPolicy,
+          runAuditMeta: auditMetaFor([]),
+        },
+        { config, adapters, health, meter, providerSwitches, runAudit: runAudit ?? undefined },
+      );
+    } catch {
+      // As for compose below: its attempts are lost, so nothing of this run may be committed (#810 B2).
+      deps.onRetrieved?.(null);
+      return {
+        answer: templateAnswer(
+          expert.key,
+          expert.version,
+          runId,
+          "unavailable",
+          "unavailable",
+          policy.refusalTemplates.unavailable,
+          questionDataClass,
+          [],
+          now().toISOString(),
+        ),
+        audit: null,
+        notComposed: undefined,
+        ledgerFault: "compose_failed",
+        corpusGenerations: [],
+      };
+    }
+  }
+  const searchRewrite: SearchRewrite | undefined =
+    history === null ? "history_unavailable" : rewrite?.status === "skipped" ? rewrite.reason : rewrite?.status;
 
   // Retrieval through T-114's seam, narrowed to the expert's service and collections (D-13). A
   // search that did not run ends `unavailable`, never as a corpus that cannot answer (ADR-0009).
@@ -110,6 +185,7 @@ export async function runAnswerPipeline(input: AnswerPipelineInput, deps: Answer
     retrieval = await deps.search.search({
       context,
       question,
+      ...(rewrite === null ? {} : { searchedQuery: rewrite.searchedQuery }),
       serviceKey,
       projectId,
       collectionIds: expert.collectionBindings,
@@ -128,13 +204,7 @@ export async function runAnswerPipeline(input: AnswerPipelineInput, deps: Answer
   let audit: ComposeAudit | null = null;
   let notComposed: NotComposedReason | undefined;
   let ledgerFault: AnswerPipelineResult["ledgerFault"] = null;
-  const runAuditMeta: GatewayRunAuditMeta = {
-    expertKey: expert.key,
-    expertVersions: [`${expert.key}@${expert.version}`],
-    corpusGenerations,
-    policyRevision: context.policyRevision,
-    policyRevisionDelivered: context.policyRevision,
-  };
+  const runAuditMeta = auditMetaFor(corpusGenerations);
 
   if (!searchFailed && packs.length === 0 && runAudit !== null) {
     // No evidence: no model is dialled at all. `composeAnswer` makes exactly this choice
@@ -240,16 +310,22 @@ export async function runAnswerPipeline(input: AnswerPipelineInput, deps: Answer
   // Failed and ambiguous attempts go in the ledger too, so every spent reservation has a row
   // (#297 D-9). The gateway appends only for a call that answered; the store is idempotent on
   // `attemptId`, so the rows it already wrote are not written twice.
-  if (runAudit !== null && audit !== null && audit.matrixRevision !== null) {
+  if (runAudit !== null) {
+    const made = [
+      rewrite,
+      audit === null ? null : { attempts: [...audit.composeAttempts, ...audit.verifyAttempts], matrixRevision: audit.matrixRevision },
+    ];
     try {
-      const attempts = [...audit.composeAttempts, ...audit.verifyAttempts];
-      for (const row of toRunAttemptAudits(attempts, audit.matrixRevision, now().toISOString())) {
-        await runAudit.appendAttempt(context.organisationId, runId, row);
+      for (const calls of made) {
+        if (calls === null || calls.matrixRevision === null) continue;
+        for (const row of toRunAttemptAudits(calls.attempts, calls.matrixRevision, now().toISOString())) {
+          await runAudit.appendAttempt(context.organisationId, runId, row);
+        }
       }
     } catch {
       ledgerFault = "persist_failed";
     }
   }
 
-  return { answer, audit, notComposed, ledgerFault, corpusGenerations };
+  return { answer, audit, notComposed, ledgerFault, corpusGenerations, searchRewrite };
 }

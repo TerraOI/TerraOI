@@ -13,7 +13,7 @@ import {
   type RunRefusalMarker,
 } from "@/platform/audit/run-audit";
 
-import { runAnswerPipeline, templateAnswer, type NotComposedReason } from "./answer-pipeline";
+import { runAnswerPipeline, templateAnswer, type NotComposedReason, type SearchRewrite } from "./answer-pipeline";
 import type { ChatFrame } from "./envelope";
 import type {
   ChatRefusalKey,
@@ -25,6 +25,7 @@ import type {
 } from "./deps";
 import { QUESTION_DATA_CLASS } from "./deps";
 import type { LoadExpertRelease } from "@/platform/agents/expert-release-db";
+import { turnsBefore } from "./follow-up";
 import { OUT_OF_SCOPE, composePolicy, findExpert, resolveExpertAccess, type ExpertAccess } from "./experts";
 import type { ChatStore, StoreFailure, StoredRun } from "./store";
 
@@ -99,6 +100,8 @@ export type ChatRunOutcome =
       audit: ComposeAudit | null;
       /** Set when the run could not reach a model, so `audit` is `null`. For logs only. */
       notComposed?: NotComposedReason;
+      /** How a follow-up's search text was made. For logs only. */
+      searchRewrite?: SearchRewrite;
     }
   /** The run stopped at a database answer, before or without an answer frame. */
   | { kind: "store_failure"; stage: ChatStoreStage; failure: StoreFailure; detail: string; runId: string | null }
@@ -382,7 +385,7 @@ export async function runChat(input: ChatInput, deps: ChatRunDeps): Promise<Chat
 export async function streamChat(input: ChatInput, prepared: PreparedChat, deps: ChatRunDeps): Promise<ChatRunOutcome> {
   const { context, request } = input;
   const now = deps.now ?? (() => new Date());
-  const { expert, policy, instruction, serviceKey, projectId, conversationId, run, existing, replayed } = prepared;
+  const { expert, policy, instruction, serviceKey, projectId, conversationId, userMessageId, run, existing, replayed } = prepared;
 
   if (existing.withheld) {
     // Round-1 B2 / F24: a cited source is no longer readable — do not re-emit quotes from storage.
@@ -441,7 +444,9 @@ export async function streamChat(input: ChatInput, prepared: PreparedChat, deps:
   const runAudit: RunAuditStore | null =
     auditStore === null ? null : boundedAudit(auditStore, deps.auditTimeoutMs ?? AUDIT_CALL_TIMEOUT_MS);
   const expertVersions = [`${expert.key}@${expert.version}`];
-  const { answer, audit, notComposed, ledgerFault, corpusGenerations } = await runAnswerPipeline(
+  // Read only when a model can rewrite the search with it.
+  const history = deps.gateway === null ? [] : await turnsBefore(context, deps.store, { conversationId, userMessageId });
+  const { answer, audit, notComposed, ledgerFault, corpusGenerations, searchRewrite } = await runAnswerPipeline(
     {
       context,
       runId: run,
@@ -453,6 +458,7 @@ export async function streamChat(input: ChatInput, prepared: PreparedChat, deps:
       instruction,
       serviceKey,
       projectId,
+      history,
     },
     {
       search: deps.search,
@@ -534,7 +540,7 @@ export async function streamChat(input: ChatInput, prepared: PreparedChat, deps:
       }
     }
     deps.emit({ kind: "answer", answer: withheld, persisted: false });
-    return { kind: "delivered", runId: run, status: withheld.status, persisted: false, audit, notComposed };
+    return { kind: "delivered", runId: run, status: withheld.status, persisted: false, audit, notComposed, searchRewrite };
   }
 
   // 7. Persist, and only then deliver. `chat_complete_run_v1` is the re-authorization gate: it
@@ -597,5 +603,5 @@ export async function streamChat(input: ChatInput, prepared: PreparedChat, deps:
   const delivered: AnswerValue = { ...answer, dataClass: completed.value.dataClass };
   await recordOutcome("delivered");
   deps.emit({ kind: "answer", answer: delivered, persisted: true });
-  return { kind: "delivered", runId: run, status: delivered.status, persisted: true, audit, notComposed };
+  return { kind: "delivered", runId: run, status: delivered.status, persisted: true, audit, notComposed, searchRewrite };
 }
