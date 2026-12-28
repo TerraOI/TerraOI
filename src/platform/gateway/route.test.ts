@@ -439,6 +439,45 @@ describe("verify chain (issue #9, plan §12.1, §12.4 (d)/(e))", () => {
   });
 });
 
+describe("a provider that the minute check found down (#1036)", () => {
+  const reported = (...down: string[]): HealthReader => ({
+    availability: (providerKey) => (down.includes(providerKey) ? "reported_down" : "available"),
+    quotaExhausted: () => false,
+  });
+  const keys = (decision: RouteDecision) => decision.eligible.map((entry) => entry.providerKey);
+
+  it("is skipped while another provider can answer", () => {
+    const decision = route(
+      { task: "compose", dataClass: "client_confidential", chain: FULL_COMPOSE_CHAIN, nowMs: T0 },
+      { health: reported("local_box") },
+    );
+    expect(keys(decision)).toEqual(["claude"]);
+    expect(decision.skipped).toContainEqual({ providerKey: "local_box", reason: "unhealthy" });
+  });
+
+  it("is tried after all, in chain order, when nobody else is left", () => {
+    const decision = route(
+      { task: "compose", dataClass: "client_confidential", chain: FULL_COMPOSE_CHAIN, nowMs: T0 },
+      { health: reported("claude", "local_box") },
+    );
+    expect(keys(decision)).toEqual(["local_box", "claude"]);
+    expect(decision.eligible.map((entry) => entry.chainPosition)).toEqual([1, 3]);
+    expect(decision.skipped.map((skip) => skip.providerKey)).not.toContain("local_box");
+  });
+
+  it("the last resort relaxes no other rule: clearance, tier and the switch still decide", () => {
+    const all = reported("local_box", "workers_ai", "claude", "deepseek", "openrouter");
+    const request = { task: "compose", chain: FULL_COMPOSE_CHAIN, nowMs: T0 } as const;
+    expect(keys(route({ ...request, dataClass: "restricted" }, { health: all }))).toEqual(["local_box"]);
+    expect(keys(route({ ...request, dataClass: "restricted", minTier: "large" }, { health: all }))).toEqual([]);
+    const switchedOff = selectModelRoute(
+      { ...request, dataClass: "restricted" },
+      { config: testConfiguration(), health: all, adapters: { has: () => true }, switches: new Map([["local_box", "off"]]) },
+    );
+    expect(switchedOff.eligible).toEqual([]);
+  });
+});
+
 describe("health, circuits and quota (plan §12.4 (b)/(c), F37)", () => {
   it("an open circuit is skipped and closes after a successful health check", () => {
     const book = new CircuitBook({ openAfterFailures: 2, cooldownMs: 30_000 });

@@ -27,8 +27,12 @@ import type { ProviderSwitchState } from "./provider-switch";
  */
 
 export interface HealthReader {
-  /** Circuit state at `nowMs`; anything but `available` removes the provider from the chain. */
-  availability(providerKey: ProviderKey, nowMs: number): "available" | "circuit_open" | "unhealthy";
+  /**
+   * Circuit state at `nowMs`. `circuit_open` and `unhealthy` remove the provider from the chain.
+   * `reported_down` (#1036: the minute check, not this isolate, found it down) removes it only while
+   * another provider can answer, so a wrong check cannot stop every answer.
+   */
+  availability(providerKey: ProviderKey, nowMs: number): "available" | "circuit_open" | "unhealthy" | "reported_down";
   /** F38 quota window state at `nowMs` — (c) of chain walking, tracked separately from the circuit. */
   quotaExhausted(providerKey: ProviderKey, nowMs: number): boolean;
 }
@@ -155,6 +159,8 @@ export function selectModelRoute(request: RouteRequest, deps: RouteDeps): RouteD
   // Intersect-only, so a tenant list can never widen the reviewed baseline (§12.4, issue #16 N4).
   const cleared = new Set(effectiveClearance(config, request.tenantPolicy)[request.dataClass]);
 
+  const reportedDown: RouteEntry[] = [];
+
   chain.forEach((providerKey, index) => {
     const chainPosition = index + 1;
     const row = rows.get(providerKey);
@@ -220,7 +226,7 @@ export function selectModelRoute(request: RouteRequest, deps: RouteDeps): RouteD
       }
       model = verifierModel.model;
     }
-    decision.eligible.push({
+    (availability === "reported_down" ? reportedDown : decision.eligible).push({
       providerKey,
       chainPosition,
       capabilityTier: row.capabilityTier,
@@ -228,6 +234,10 @@ export function selectModelRoute(request: RouteRequest, deps: RouteDeps): RouteD
       model,
     });
   });
+
+  // These passed every other rule, clearance included, so the last resort relaxes nothing.
+  if (decision.eligible.length === 0) decision.eligible = reportedDown;
+  else for (const { providerKey } of reportedDown) skipped.push({ providerKey, reason: "unhealthy" });
 
   return decision;
 }
