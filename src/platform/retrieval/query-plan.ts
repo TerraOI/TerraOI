@@ -24,6 +24,8 @@ import type {
  * A full page of exact hits falls through too (#639): a real identifier matches a few chunks, a common
  * word fills the page. A file-name match still answers alone, and the exact hits are kept for when
  * hybrid finds nothing or fails.
+ * When the question was rewritten, a document named by the question as asked is looked up first (§8.1
+ * step 4): a rewrite puts words around the name, and only the whole text can match a file name.
  * A query with a `hybrid.effectiveOn` date or an authority filter goes to hybrid only: the exact lane has
  * neither.
  */
@@ -39,8 +41,7 @@ export interface QueryPlanInput {
   /** Employee question as asked (always recorded). */
   originalQuery: string;
   /**
-   * Query actually searched. Until F30 lands this equals `originalQuery`; condensation may rewrite
-   * it later without changing the original.
+   * Query actually searched: F30's rewrite of a follow-up (T-216). Without one, `originalQuery`.
    */
   searchedQuery?: string;
   serviceKeys?: readonly string[];
@@ -233,6 +234,27 @@ export async function planCorpusQuery(
   // Nor does it take an authority filter (#708): a hit could be any kind of source.
   if ((input.hybrid?.authorityFilters?.length ?? 0) > 0) {
     return runHybrid(input, deps, scope, originalQuery, searchedQuery, "authority_filter");
+  }
+
+  if (searchedQuery !== originalQuery && originalQuery.length <= MAX_IDENTIFIER_CHARS) {
+    const named = await deps.exact.lookup({
+      context: input.context,
+      accessToken: input.accessToken,
+      identifier: originalQuery,
+      ...scope,
+    });
+    // Anything but a file name, a refusal included, is left to the lookup of the rewritten question.
+    if (named.ok && named.hits.some((hit) => hit.matchKind === "filename")) {
+      return {
+        ok: true,
+        lane: "exact",
+        originalQuery,
+        searchedQuery: originalQuery,
+        hits: named.hits,
+        evidence: exactHitsToEvidence(named.hits),
+        exactSkipped: false,
+      };
+    }
   }
 
   // An ordinary question longer than an identifier can be is not an identifier: skip the exact lane

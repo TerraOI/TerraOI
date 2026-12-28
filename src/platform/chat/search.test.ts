@@ -306,6 +306,15 @@ describe("a lexical hit", () => {
     expect(outcome.corpusGenerations).toEqual([]);
   });
 
+  it("searches a rewritten follow-up in place of its own words, in both lanes (T-216)", async () => {
+    await adapter().search(input({ question: "and the second one?", searchedQuery: QUESTION }));
+    expect(seen.map((call) => [call.path.replace(/^.*\/rpc\//, ""), call.body.p_identifier ?? call.body.p_query_text])).toEqual([
+      ["exact_lookup_v1", "and the second one?"],
+      ["exact_lookup_v1", QUESTION],
+      ["search_corpus_v1", QUESTION],
+    ]);
+  });
+
   it("sends no query vector and no index: the lane is lexical only (D-10)", async () => {
     await adapter().search(input());
     expect(seen[1]?.body).toMatchObject({ p_query_embedding: null, p_embedding_index_id: null });

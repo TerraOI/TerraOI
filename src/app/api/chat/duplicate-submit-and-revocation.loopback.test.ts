@@ -846,8 +846,9 @@ describe(`T-104 the browser disconnects while the model composes, then sends the
     expect(late).toContain(`<p>${answer.claims[0]?.text}</p>`);
     expect(late).toContain(`“${CHUNK_TEXT}”`);
 
-    // Two reloads, each one read of the stored conversation; neither asked for a run.
-    expect(rpcCalls(CHAT_RPCS.loadConversation).map((call) => call.status)).toEqual([200, 200]);
+    // The run's own read of the earlier messages (T-216), then two reloads, each one read of the stored
+    // conversation; neither reload asked for a run.
+    expect(rpcCalls(CHAT_RPCS.loadConversation).map((call) => call.status)).toEqual([200, 200, 200]);
     expect(rpcCalls(CHAT_RPCS.startRun)).toHaveLength(1);
     expect(outcomes).toHaveLength(1);
     expectRanOnce();
