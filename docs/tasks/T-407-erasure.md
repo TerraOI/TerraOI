@@ -44,6 +44,10 @@ Organization (suite 196):
 - [x] an organization in use, a wrong slug and a direct delete are refused
 - [ ] on staging: the files are deleted in Storage, and the second call answers `deleted`
 
+After a restore ([#1073](https://github.com/TerraOI/TerraOI/issues/1073)):
+- [x] what was erased after the backup is erased again in the restored copy (suite 207)
+- [ ] **before the first real customer data:** a daily copy of the same list outside the database, so that a lost database is covered too (supervisor ruling, [#1073](https://github.com/TerraOI/TerraOI/issues/1073)). Where it is kept is the owner's decision
+
 ## Done evidence
 The suite numbers in each PR. The owner runs each case once on staging with synthetic data.
 

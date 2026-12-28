@@ -102,4 +102,4 @@ Postmark keeps its own log of the emails it sent. Check it for this address.
 
 ## Backups
 
-Backups keep the erased rows until they expire.
+Backups keep the erased rows until they expire. After a restore the erasures are repeated from a list, before the copy serves anybody: step 2 (c) of [restore-rehearsal.md](restore-rehearsal.md).
