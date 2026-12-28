@@ -20,7 +20,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 
-select plan(29);
+select plan(31);
 
 -- A statement run as the current role; 'error:<sqlstate>' on a refusal. Never returns the bare word
 -- `ok`, which pg_prove would read as a test point (COORDINATION §6b).
@@ -409,6 +409,24 @@ select is(pg_temp.evidence('129b0000-0000-4000-8000-000000000002'), 'chunk:Synth
 
 -- ================================================================ 16-19 after the source is revoked
 reset role;
+-- The class on every stored row of the three answers, read as the owner (T-213: a revoke never lowers it).
+create function pg_temp.stored_classes() returns text language sql as $fn$
+  select string_agg(kind || ' ' || run || '=' || class, ', ' order by kind, run)
+    from (select 'answer' as kind, right(m.run_id::text, 1) as run, m.data_class as class
+            from public.messages m where m.role = 'assistant' and m.run_id::text like '129b0000-%'
+          union all
+          select 'run', right(r.id::text, 1), r.data_class
+            from public.agent_runs r where r.id::text like '129b0000-%'
+          union all
+          select 'quote', right(e.run_id::text, 1) || '/' || e.claim_id, e.data_class
+            from public.agent_run_evidence e where e.run_id::text like '129b0000-%') x;
+$fn$;
+select is(pg_temp.stored_classes(),
+  'answer 1=client_confidential, answer 2=internal, answer 3=client_confidential, '
+  || 'quote 1/claim-1=client_confidential, quote 2/claim-1=public, quote 3/claim-1=client_confidential, '
+  || 'quote 3/claim-2=public, quote 3/claim-3=internal, '
+  || 'run 1=client_confidential, run 2=internal, run 3=client_confidential',
+  '15c control: each answer took the highest class among its sources, above the class it was asked under');
 set local role authenticated;
 set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a1';
 select pg_temp.try_clear_scope();
@@ -451,6 +469,19 @@ select is((select string_agg(m.body_text, ',' order by m.seq)
   'SYNTHETIC-SITE-A-SUMMARY,SYNTHETIC-PUBLIC-SUMMARY',
   '20 the stored assistant text is still on the rows: withholding is at read time, and revoking wrote '
   || 'no mark on the derived rows (#555)');
+
+-- Site A holds the highest class of answers 1 and 3. Without it, nothing they cite is above internal.
+set local role authenticated;
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a1';
+select pg_temp.try_clear_scope();
+insert into t_setup values ('revoke-site-a', pg_temp.try_revoke('61000000-0000-4000-8000-000000000002'));
+reset role;
+select is((select result from t_setup where step = 'revoke-site-a') || ': ' || pg_temp.stored_classes(),
+  'revoked: answer 1=client_confidential, answer 2=internal, answer 3=client_confidential, '
+  || 'quote 1/claim-1=client_confidential, quote 2/claim-1=public, quote 3/claim-1=client_confidential, '
+  || 'quote 3/claim-2=public, quote 3/claim-3=internal, '
+  || 'run 1=client_confidential, run 2=internal, run 3=client_confidential',
+  '20a with every cited source revoked, each stored answer, run and quote keeps the class it had (T-213)');
 
 -- ================================================================ 21-22 the helper is not an oracle
 set local role authenticated;

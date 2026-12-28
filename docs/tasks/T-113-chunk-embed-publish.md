@@ -79,14 +79,13 @@ An open box names what is still unproven.
       configured route is refused before any provider call (incomparable vectors)
       — `src/platform/gateway/embed.test.ts:152` (model, dimensions or metric differs: `index_route_mismatch`,
       and nothing is sent); `src/platform/retrieval/embeddings.test.ts:47`, `:56`
-- [ ] negative: a vector insert is refused when the chunk's `data_class` is **not** in that index's
+- [x] negative: a vector insert is refused when the chunk's `data_class` is **not** in that index's
       `cleared_for` — the chunk stays unembedded with a visible reason, and the class is never
       lowered to fit the index (#13(4))
-      — not ticked: only the visible reason is unproven. The insert is refused: 036: 17 (`:565`), 23 (`:715`);
+      — the insert is refused: 036: 17 (`:565`), 23 (`:715`);
       the chunk stays unembedded: 036: 71 (`:1218`), `workers/index-embed.test.ts:75`; the class is not lowered:
-      036: 26 (`:745`), `embeddings.test.ts:116`. The planner names `class_not_cleared_for_index`
-      (`embeddings.test.ts:103`), but the index path drops it: `embedPinned` and `workers/index-embed.ts` answer
-      `lexical_only` with no reason, and none is stored or logged
+      036: 26 (`:745`), `embeddings.test.ts:116`; the reason is in the Worker's log, with nothing sent and the class unchanged
+      `workers/index-pull.test.ts:1186`. No page shows it to the uploader
 - [x] negative: every chunk carries the **highest** data class among its inputs; a chunk derived
       from a `client_confidential` source can never be labeled `internal`
       — `chunker.test.ts:188`, `:196`, `:204`; in the database 036: 16 (`:556`), 23 (`:715`, a lowered class is
@@ -109,9 +108,10 @@ An open box names what is still unproven.
       — an interrupted embed leaves the previous version active 036: 35 (`:859`),
       40-41 (`:873`, `:877`), 70 (`:1213`), 72 (`:1253`); one call switches the pointer and both states 47-52
       (`:960`-`:976`); re-runs are no-ops 33 (`:828`), 55-56 (`:1016`, `:1019`), 58 (`:1026`)
-- [ ] metadata-only ACL change flips visibility immediately without re-embedding
-      — not ticked: struck by the 2026-11-09 ruling above. It is a read-path property, asserted in T-214 (`060`)
-      and T-114
+- [x] metadata-only ACL change flips visibility immediately without re-embedding
+      — a read-path property (2026-11-09 ruling above), proven in T-214: a removed project member finds nothing
+      060: 43 (`:202`); archiving the project and undoing it hides and returns the passages of the vector search,
+      with both embeddings in place throughout 060: 49-54 (`:526`-`:555`)
 
 ## Done evidence
 `pnpm verify`; staging: publish one synthetic Company1 `public` PDF, then in the company2 workspace
