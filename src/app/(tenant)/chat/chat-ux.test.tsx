@@ -178,6 +178,19 @@ describe("evidence panel (T-203)", () => {
     expect(document.body.innerHTML).not.toMatch(/storage\/v1|token=|knowledge\//);
   });
 
+  it("says beside a source that it is a saved answer, and beside no other source (ADR-0030)", () => {
+    const base = answeredFixture(RUN_ID);
+    const claim = base.claims[0]!;
+    const passage = claim.evidence[0]!;
+    if (passage.kind !== "chunk") throw new Error("fixture");
+    const answer: Answer = { ...base, claims: [{ ...claim, evidence: [passage, { ...passage, savedAnswer: true }] }] };
+    render(<ChatPanel experts={EXPERTS} initial={{ conversationId: CONVERSATION, expertKey: "gpr-field-officer", turns: [{ role: "assistant", answer, progress: [] }] }} />);
+    const [document_, saved] = [...screen.getByRole("region", { name: "Evidence" }).querySelectorAll("ul > li")];
+    expect(saved?.textContent).toContain("Saved answer, reviewed by a colleague");
+    expect(document_?.textContent).not.toContain("Saved answer");
+    expectNoIdsOrProviders();
+  });
+
   it("opens a cited passage in a new tab on click, and offers that for passages only (F24)", () => {
     const opened = vi.fn();
     vi.stubGlobal("open", opened);

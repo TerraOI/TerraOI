@@ -154,6 +154,8 @@ export interface RetrievedChunk {
   publishedAt: string | null;
   serviceKey: string | null;
   authority: SourceAuthority;
+  /** The passage comes from a saved answer or correction, not from an independent source (ADR-0030). */
+  savedAnswer: boolean;
   indexGeneration: number | null;
   lane: "both" | "lexical" | "vector" | null;
   rank: number;
@@ -268,6 +270,7 @@ const ChunkRow = z.looseObject({
   o_published_at: z.string().nullable(),
   o_service_key: z.string().nullable(),
   o_authority: SourceAuthority,
+  o_saved_answer: z.boolean(),
   o_index_generation: Int.nullable(),
   o_lane: z.enum(["both", "lexical", "vector"]).nullable(),
   o_rank: Int,
@@ -607,6 +610,7 @@ export function createSearchCorpusClient(deps: SearchCorpusDeps): SearchCorpusCl
             publishedAt: parsed.data.o_published_at,
             serviceKey: parsed.data.o_service_key,
             authority: parsed.data.o_authority,
+            savedAnswer: parsed.data.o_saved_answer,
             indexGeneration: parsed.data.o_index_generation,
             lane: parsed.data.o_lane,
             rank: parsed.data.o_rank,

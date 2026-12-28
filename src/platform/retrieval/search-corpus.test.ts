@@ -136,6 +136,7 @@ function chunkRow(overrides: Record<string, unknown> = {}): Record<string, unkno
     o_published_at: "2026-10-01T08:00:00+00:00",
     o_service_key: "uav",
     o_authority: "vendor_manual",
+    o_saved_answer: false,
     o_index_generation: 2,
     o_lane: "both",
     o_rank: 1,
@@ -161,6 +162,7 @@ function diagnosticsRow(status: string, signals: Record<string, unknown> = {}): 
     o_published_at: null,
     o_service_key: null,
     o_authority: null,
+    o_saved_answer: null,
     o_index_generation: null,
     o_lane: null,
     o_lexical_rank: null,
@@ -339,6 +341,17 @@ describe("search_corpus_v1 client: local refusals (no socket opened)", () => {
     expect(good.evidence.map((chunk) => chunk.authority)).toEqual(["vendor_manual"]);
     for (const value of [undefined, null, "sop"]) {
       const bad = await client(rowsTransport([chunkRow({ o_authority: value })]).fetchImpl).search(baseCall());
+      expect(failureOf(bad).reason).toBe("response_shape");
+    }
+  });
+
+  it("each passage says whether it is a saved answer, and a row that does not say fails the search (#1102)", async () => {
+    for (const value of [true, false]) {
+      const good = await client(rowsTransport([chunkRow({ o_saved_answer: value })]).fetchImpl).search(baseCall());
+      expect(good.evidence.map((chunk) => chunk.savedAnswer)).toEqual([value]);
+    }
+    for (const value of [undefined, null]) {
+      const bad = await client(rowsTransport([chunkRow({ o_saved_answer: value })]).fetchImpl).search(baseCall());
       expect(failureOf(bad).reason).toBe("response_shape");
     }
   });

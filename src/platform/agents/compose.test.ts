@@ -443,6 +443,47 @@ describe("a hung provider leaves time for the next one (issue #635)", () => {
   });
 });
 
+describe("a passage from a saved answer (#1102, ADR-0030)", () => {
+  const SAVED = { ...SURVEY_CHUNK, savedAnswer: true };
+
+  async function run(evidence: ComposeRunInput["evidence"]) {
+    const h = depsOf({
+      local_box: [
+        answered(
+          candidate([
+            claimOf("c1", "source_fact", "Calibrate the antenna", [ref("chk-0001", VERSION_A, "Calibrate the antenna")]),
+            claimOf("c2", "source_fact", "The survey log", [ref("chk-0002", VERSION_B, "The survey log")]),
+          ]),
+          "open-weights-alpha",
+        ),
+      ],
+    });
+    const { answer } = await composeAnswer(input({ evidence }), h.deps);
+    const messages = adapterFor(h, "local_box").calls[0]?.messages ?? [];
+    const text = (role: string) => messages.find((message) => message.role === role)?.text ?? "";
+    return { answer, system: text("system"), headers: text("user").split("\n").filter((line) => line.startsWith("<<evidence")) };
+  }
+
+  it("is named in its own header, and the rules say that it and its documents are one source", async () => {
+    const { system, headers } = await run([CALIBRATION_CHUNK, SAVED]);
+    expect(headers.map((line) => line.endsWith(" origin=saved_answer"))).toEqual([false, true]);
+    expect(system).toContain("A block with origin=saved_answer in its header");
+    expect(system).toContain("count as one source");
+  });
+
+  it("reaches the reader on the citation of that passage only", async () => {
+    const { answer } = await run([CALIBRATION_CHUNK, SAVED]);
+    expect(answer.claims.map((claim) => claim.evidence.map((cited) => cited.kind === "chunk" && cited.savedAnswer))).toEqual([[undefined], [true]]);
+  });
+
+  it("changes nothing in the prompt when no passage is one", async () => {
+    const { answer, system, headers } = await run([CALIBRATION_CHUNK, { ...SURVEY_CHUNK, savedAnswer: false }]);
+    expect(system).not.toContain("saved_answer");
+    expect(headers.join()).not.toContain("origin=");
+    expect(JSON.stringify(answer)).not.toContain("savedAnswer");
+  });
+});
+
 describe("the prompt states the reply's shape", () => {
   type Shape = {
     claims: [{ evidence: [Record<string, unknown>] } & Record<string, unknown>];

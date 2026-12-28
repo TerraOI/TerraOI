@@ -104,5 +104,6 @@ function packOf(chunk: RetrievedChunk): EvidencePackEntry {
     text: chunk.bodyText,
     dataClass: chunk.dataClass,
     authority: chunk.authority,
+    savedAnswer: chunk.savedAnswer,
   };
 }

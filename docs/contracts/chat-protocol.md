@@ -96,6 +96,9 @@ dependencies, §6.2). Rules the schema enforces:
   record version + observed-at, `form_field` with submission + field path + template version);
   spans are ordered, and a URL or signed object reference cannot be represented.
 
+A `chunk` citation of a saved answer or correction carries `savedAnswer: true`, and the page shows "Saved answer, reviewed
+by a colleague" beside it. The platform sets it, never a model ([ADR-0030](../decisions/0030-saved-answer-label.md)).
+
 Citation access is a separate call (F24): `GET /api/evidence/:id`, where `:id` is the citation's `chunkId`,
 re-authorizes on every click and streams the file with the reader's own token. No URL is created, and an
 answer never stores one (plan §4.4, [ADR-0014](../decisions/0014-reader-access-to-cited-objects.md)).

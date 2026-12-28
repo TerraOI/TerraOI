@@ -61,6 +61,8 @@ export interface ExactHit {
   publishedAt: string | null;
   serviceKey: string | null;
   authority: SourceAuthority;
+  /** The passage comes from a saved answer or correction, not from an independent source (ADR-0030). */
+  savedAnswer: boolean;
   matchKind: ExactMatchKind;
   rank: number;
 }
@@ -114,6 +116,7 @@ const HitRow = z.looseObject({
   o_published_at: z.string().nullable(),
   o_service_key: z.string().nullable(),
   o_authority: SourceAuthority,
+  o_saved_answer: z.boolean(),
   o_match_kind: z.enum(["body_phrase", "filename", "provision", "equipment_model"]),
   o_rank: Int,
 });
@@ -307,6 +310,7 @@ export function createExactLookupClient(deps: ExactLookupDeps): ExactLookupClien
           publishedAt: parsed.data.o_published_at,
           serviceKey: parsed.data.o_service_key,
           authority: parsed.data.o_authority,
+          savedAnswer: parsed.data.o_saved_answer,
           matchKind: parsed.data.o_match_kind,
           rank: parsed.data.o_rank,
         });

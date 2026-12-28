@@ -92,6 +92,16 @@ describe("pass 1 deterministic binding (plan §12.1)", () => {
     expect(() => EvidenceRef.parse(ref)).not.toThrow();
   });
 
+  it("says that a citation comes from a saved answer when its passage does, and says nothing otherwise (ADR-0030)", () => {
+    const pack = EVIDENCE.map((passage) => ({ ...passage, savedAnswer: passage.chunkId === "chk-0001" }));
+    const cites = (chunkId: string, sourceVersionId: string, quotedText: string) =>
+      chunkRefs(bindClaimsToEvidence([claim({ id: "c1", evidence: [{ kind: "chunk", sourceVersionId, chunkId, quotedText }] })], pack).bound)[0];
+    const marked = cites("chk-0001", VERSION_A, "the antenna");
+    expect(marked?.savedAnswer).toBe(true);
+    expect(() => EvidenceRef.parse(marked)).not.toThrow();
+    expect(cites("chk-0002", VERSION_B, "the operator")).not.toHaveProperty("savedAnswer");
+  });
+
   it("never trusts an offset a model might still send: the candidate shape has no span at all", () => {
     // The unbound citation type is `ChunkEvidence` minus `span`; a span here is an excess property,
     // so this line is the seam the compose schema enforces at parse time.

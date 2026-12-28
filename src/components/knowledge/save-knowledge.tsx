@@ -6,6 +6,7 @@ import { LiveStatus } from "@/components/a11y/live-status";
 import type { Answer } from "@/contracts/answer";
 import { isIngestibleInM1 } from "@/contracts/provider-route";
 
+import { SAVED_ANSWER_LABEL } from "./saved-answer-label";
 import { SubmissionReview, type AudienceOption, type CitedSource, type SubmissionOutcome } from "./submission-review";
 import styles from "./submission-review.module.css";
 
@@ -97,7 +98,8 @@ function citedSources(answer: Answer): CitedSource[] {
     if (evidence.kind !== "chunk") continue;
     const letters = Array.from(evidence.quotedText);
     const quote = letters.length > QUOTE_MAX ? `${letters.slice(0, QUOTE_MAX).join("")}…` : evidence.quotedText;
-    const locator = `characters ${evidence.span.startChar}–${evidence.span.endChar}`;
+    const place = `characters ${evidence.span.startChar}–${evidence.span.endChar}`;
+    const locator = evidence.savedAnswer === true ? `${place} · ${SAVED_ANSWER_LABEL}` : place;
     found.set(`${quote}\u0000${locator}`, { title: `“${quote}”`, locator });
   }
   return [...found.values()];
