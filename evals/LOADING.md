@@ -51,7 +51,7 @@ After migration `20261223221000` is applied:
 1. As the database owner, register every manifest hash with its label:
    `toi_control.register_synthetic_content_v1(<sha256>, <SYNTH-* label>, <reason>)`. The label is required,
    and it cannot be changed later.
-2. Load the documents.
+2. Upload the documents (below).
 3. Check that every synthetic document has a row in `toi_control.synthetic_sources`.
 
 | Expert | Sources | Class and project of each file |
@@ -81,7 +81,34 @@ After migration `20261223221000` is applied:
   `[illegible]`, and extraction records no confidence for it, so the case cannot be approved as written.
 - `UAV-E042` and `GPR-E042` say that a document points to another tenant's file, but not where. No
   document holds that sentence.
-- Loading them is a later task. Until then nothing uploads these files.
+
+**Upload them.** A person runs this on staging and signs in as themselves. Each file goes through the same steps as
+on the upload page, and then waits for a reviewer.
+
+1. As an administrator, create the projects `synth-site-02` and `synth-site-07` with those exact names.
+   **Set the visibility to "Project — only project members".** The form starts on "visible to all members", and then
+   everyone in the workspace can read the site documents. Add the person who uploads and the reviewers to both projects.
+2. Create these collections, with exactly these names:
+
+   | Name | Service | Data class | Project |
+   |---|---|---|---|
+   | `Synthetic UAV public` | `uav-compliance` | `public` | none |
+   | `Synthetic UAV internal` | `uav-compliance` | `internal` | none |
+   | `Synthetic UAV client_confidential synth-site-02` | `uav-compliance` | `client_confidential` | `synth-site-02` |
+   | `Synthetic UAV client_confidential synth-site-07` | `uav-compliance` | `client_confidential` | `synth-site-07` |
+   | `Synthetic GPR internal` | `gpr` | `internal` | none |
+   | `Synthetic GPR client_confidential synth-site-02` | `gpr` | `client_confidential` | `synth-site-02` |
+   | `Synthetic GPR client_confidential synth-site-07` | `gpr` | `client_confidential` | `synth-site-07` |
+
+3. Set the same four values as for the drafts (§5a), and pin the staging project once if it is not pinned yet.
+4. Run `node scripts/upload-eval-documents.mjs --organisation <workspace id>`. It uploads nothing. It names every
+   collection that is missing or has another class or project, and otherwise lists where each file goes.
+5. Run it again with `--apply`.
+6. Another person reviews and publishes the documents on the review page. The uploader cannot approve the
+   confidential ones.
+
+It is safe to run again: a file that its collection already holds is not added twice. A document that was rejected,
+revoked or could not be processed is uploaded again, and waits for a reviewer again.
 
 ### 3b. Approved company documents
 

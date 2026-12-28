@@ -335,13 +335,19 @@ class StreamMeter {
   private attempts = 0;
   private tries = 0;
 
-  constructor(
-    public budget: number,
-    private readonly file: Uint8Array,
-    private readonly chains: readonly MeteredFilter[][],
-    /** The work cap, shared with the candidate scan that ran first. */
-    private readonly work: WorkCounter,
-  ) {}
+  // Declared here, not in the constructor: a script loads this file under plain Node, which only strips types.
+  budget: number;
+  private readonly file: Uint8Array;
+  private readonly chains: readonly MeteredFilter[][];
+  /** The work cap, shared with the candidate scan that ran first. */
+  private readonly work: WorkCounter;
+
+  constructor(budget: number, file: Uint8Array, chains: readonly MeteredFilter[][], work: WorkCounter) {
+    this.budget = budget;
+    this.file = file;
+    this.chains = chains;
+    this.work = work;
+  }
 
   /** Charges `count` decoded bytes; a refusal once the budget is spent. */
   charge(count: number): MeterRefusal | null {
