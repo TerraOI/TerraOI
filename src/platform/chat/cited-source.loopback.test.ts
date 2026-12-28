@@ -168,7 +168,7 @@ describe("opening a cited source over a real socket", () => {
     storage = sendThenHang;
     const reader = (await openStream({ timeoutMs: 100 })).body.getReader();
     expect(new TextDecoder().decode((await reader.read()).value)).toBe("first");
-    await expect(reader.read()).rejects.toThrow(/^cited_source_stream_failed$/);
+    await expect(reader.read()).rejects.toThrow(/^stored_file_stream_failed$/);
     await storageClosed;
   });
 
@@ -178,7 +178,7 @@ describe("opening a cited source over a real socket", () => {
       setTimeout(() => res.destroy(), 20);
     };
     const { body } = await openStream();
-    await expect(new Response(body).text()).rejects.toThrow(/^cited_source_stream_failed$/);
+    await expect(new Response(body).text()).rejects.toThrow(/^stored_file_stream_failed$/);
   });
 
   it("a slow reader is not timed out: only waits on Storage count", async () => {
@@ -207,7 +207,7 @@ describe("opening a cited source over a real socket", () => {
     await reader.read();
     client.abort();
     await storageClosed;
-    await expect(reader.read()).rejects.toThrow(/^cited_source_stream_failed$/);
+    await expect(reader.read()).rejects.toThrow(/^stored_file_stream_failed$/);
   });
 
   it("a client that has already gone never reaches Storage", async () => {

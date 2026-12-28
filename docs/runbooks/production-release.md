@@ -174,6 +174,6 @@ The register row for a release carries: the tag, the version id, the migration f
 1. a production job in `.github/workflows/` (the supervisor's; proposed in T-404 and deliberately not written by an agent);
 2. a `production` GitHub environment with approval requirements — and the plan-level question behind it ([T-004](../tasks/T-004-infrastructure.md)'s "Check environment support" checkbox: on the current subscription, repository secrets are readable by any workflow on any branch, including one edited in a PR);
 3. T-004's production provisioning checkboxes;
-4. branch protection on `main`, which the `main-guard` stopgap stands in for today;
+4. (done: the `protect-main` ruleset protects `main`, and `main-guard` checks what the owner's bypass lets through);
 5. the production namespace ids of `IDENTITY_IP_RATE_LIMITER`, `IDENTITY_RATE_LIMITER` and `IDENTITY_EMAIL_RATE_LIMITER` in `wrangler.jsonc` (step 4, [#547](https://github.com/TerraOI/TerraOI/issues/547)): all three bindings are declared and required by the preflight, and production's namespace ids are still placeholders;
 6. `SUPABASE_URL` and `SUPABASE_ANON_KEY` for the web Worker (step 4): code on `main` reads both (`src/platform/identity/adapters.ts`), but no config declares them and the preflight does not require them, so a deploy that passes the preflight can still lack them.

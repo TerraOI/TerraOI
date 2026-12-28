@@ -2,6 +2,7 @@ import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 
 import { CreateProjectForm } from "@/components/admin/create-project-form";
+import { ProjectList } from "@/components/admin/project-list";
 import { buildAdminPorts } from "@/platform/tenancy/admin-adapters";
 import { buildAdminProjectsView } from "@/platform/tenancy/admin-service";
 
@@ -22,7 +23,12 @@ export default async function AdminProjectsPage() {
     case "redirect":
       redirect(view.location);
     case "ready":
-      return <CreateProjectForm csrfToken={view.csrfToken} />;
+      return (
+        <>
+          <CreateProjectForm csrfToken={view.csrfToken} />
+          <ProjectList projects={view.projects} />
+        </>
+      );
     case "no_access":
     case "not_found":
     case "unavailable":
