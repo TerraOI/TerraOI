@@ -16,7 +16,8 @@ describe("buildChatHttpDeps — gatewayFor", () => {
     const env: Partial<ChatEnv> = { BUDGET_DB: { connectionString: "synthetic" }, TOI_CLAUDE_API_KEY: "synthetic" };
     const bundles = [{ id: 1 }, { id: 2 }] as unknown as ProductionGatewayBundle[];
     build.mockResolvedValueOnce(bundles[0]).mockResolvedValueOnce(bundles[1]);
-    const deps = buildChatHttpDeps(env);
+    const waitUntil = () => undefined;
+    const deps = buildChatHttpDeps(env, { waitUntil });
     expect(build).not.toHaveBeenCalled();
 
     const company1 = contextFor();
@@ -24,8 +25,8 @@ describe("buildChatHttpDeps — gatewayFor", () => {
     await expect(deps.gatewayFor(company1)).resolves.toBe(bundles[0]);
     await expect(deps.gatewayFor(company2)).resolves.toBe(bundles[1]);
     expect(build.mock.calls).toEqual([
-      [env, company1],
-      [env, company2],
+      [env, company1, { waitUntil }],
+      [env, company2, { waitUntil }],
     ]);
   });
 });

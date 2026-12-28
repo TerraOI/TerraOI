@@ -447,7 +447,7 @@ describe("createProductionGatewayBundle: per request (AGENTS.md §4.1, #297 D-12
     expect(network.requests).toHaveLength(0);
   });
 
-  it("two requests share the circuit book and nothing else", async () => {
+  it("two requests share the circuit state and nothing else", async () => {
     const { databases, network, build } = await harness({ failing: [HOSTS.local_box] });
     const first = present(await build());
     await ask(first, { passTag: "one" });
@@ -458,7 +458,7 @@ describe("createProductionGatewayBundle: per request (AGENTS.md §4.1, #297 D-12
     const second = present(await build(syntheticContext({ organisationId: OTHER_ORG, userId: OTHER_USER })));
     expect(databases.clients.length).toBeGreaterThan(opened);
     const shared = (Object.keys(second) as (keyof ProductionGatewayBundle)[]).filter((key) => first[key] === second[key]);
-    expect(shared).toEqual(["health"]);
+    expect(shared).toEqual([]);
 
     // The fixture's circuit opens after two failures, so the second request skips the box unasked.
     const before = network.requests.length;
@@ -477,9 +477,63 @@ describe("createProductionGatewayBundle: per request (AGENTS.md §4.1, #297 D-12
       };
       const { build } = await harness({ sql: { load_gateway_configuration_v2: row } });
     const first = present(await build());
-    expect(present(await build()).health).toBe(first.health);
+    for (const atMs of [0, 1]) first.health.recordFailure("claude", atMs, "timeout");
+    expect(present(await build()).health.availability("claude", 2)).toBe("circuit_open");
     cooldownMs = 5_000;
-    expect(present(await build()).health).not.toBe(first.health);
+    expect(present(await build()).health.availability("claude", 2)).toBe("available");
+  });
+
+  it("stores one row when failed calls open a circuit and one when a call succeeds again (#1036)", async () => {
+    const failing: string[] = [HOSTS.local_box];
+    const databases = fakeDatabases();
+    const network = fakeNetwork(failing);
+    const create = await freshBuilder();
+    const kept: Promise<unknown>[] = [];
+    let now = Date.parse("2026-12-27T21:00:00Z");
+    const request = async (passTag: string) => {
+      const bundle = present(
+        await create(ENV, syntheticContext(), {
+          openSql: databases.openSql,
+          fetchImpl: network.fetchImpl,
+          waitUntil: (task) => void kept.push(task),
+        }),
+      );
+      return callModelGateway(callInput({ tenantPolicy: bundle.tenantPolicy, passTag, nowMs: now }), { ...bundle, clock: () => now });
+    };
+    const rows = () => databases.callsTo("record_provider_health_v1");
+
+    // Two failures open the fixture's circuit. A trial after each cooldown fails too.
+    for (const tag of ["one", "two", "three", "four", "five"]) {
+      await request(tag);
+      now += 3_600_000;
+    }
+    expect(network.hosts().filter((host) => host === HOSTS.local_box)).toHaveLength(5);
+    failing.length = 0;
+    await request("six");
+    await request("seven");
+    await Promise.all(kept);
+
+    expect(kept).toHaveLength(2);
+    expect(rows().map(({ values, binding }) => [binding, values])).toEqual([
+      [CONFIG, ["local_box", "down", null, true, "passive", "2026-12-27T22:00:00.000Z", null]],
+      [CONFIG, ["local_box", "healthy", null, false, "passive", "2026-12-28T02:00:00.000Z", null]],
+    ]);
+    expect(databases.clients.every((client) => client.ended)).toBe(true);
+  });
+
+  it("a health row that cannot be stored does not touch the answer", async () => {
+    const { build } = await harness({
+      failing: [HOSTS.local_box],
+      sql: {
+        record_provider_health_v1: () => {
+          throw new Error(`terminated ${CONFIG.connectionString}`);
+        },
+      },
+    });
+    const bundle = present(await build());
+    for (const passTag of ["one", "two"]) expect(await ask(bundle, { passTag })).toMatchObject({ ok: true });
+    await vi.waitFor(() => expect(logged).toHaveBeenCalledWith("provider health write failed", { providerKey: "local_box" }));
+    expect(JSON.stringify(logged.mock.calls)).not.toMatch(/sentinel|postgres/);
   });
 });
 
