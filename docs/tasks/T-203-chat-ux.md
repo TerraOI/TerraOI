@@ -21,7 +21,7 @@ Plan refs: §9.1, §9.3, §4.4, §6.2, §8.2, §16 (chat and white-label rows); 
 
 ## Supervisor rulings to apply (2026-12-05)
 These supersede anything below that disagrees.
-- **Citation open** ([#296 ruling](https://github.com/TerraOI/TerraOI/issues/296), [FAQ-0031](../FAQ.md)): `GET /api/evidence/[id]` calls T-214's `cite_source_object_v1` on every click and **streams** the object from Storage with the reader's own token. No URL is ever created, and no URL or object key reaches the browser or an answer row. Headers: `Content-Disposition: attachment` except allow-listed PDF and image types, which get `Content-Security-Policy: sandbox`; `X-Content-Type-Options: nosniff`; `Cache-Control: private, no-store`. A citation whose version is no longer readable and published (including a superseded one) shows its quote and locators with "this version was replaced", not the file. The route PR records `Consumes:` on T-214's SQL PR.
+- **Citation open** ([#296 ruling](https://github.com/TerraOI/TerraOI/issues/296), [FAQ-0031](../FAQ.md)): `GET /api/evidence/[id]` calls T-214's `cite_source_object_v1` on every click and **streams** the object from Storage with the reader's own token. No URL is ever created, and no URL or object key reaches the browser or an answer row. Headers: `Content-Disposition: attachment` except allow-listed PDF and image types, which get `Content-Security-Policy: sandbox`; `X-Content-Type-Options: nosniff`; `Cache-Control: private, no-store`. A citation whose version is no longer readable and published (including a superseded one) shows its quote and locators, not the file. Opening it gives the same one sentence as a removed source or lost access, which does not say which of them it was: a separate "was replaced" message would tell somebody without access that the document exists ([#1078](https://github.com/TerraOI/TerraOI/issues/1078) ruling, 2026-12-28). The route PR records `Consumes:` on T-214's SQL PR.
 
 ## Goal
 An employee chooses from **only their permitted** experts, reads an evidence panel showing locators,
@@ -58,12 +58,13 @@ Protocol: [docs/contracts/chat-protocol.md](../../docs/contracts/chat-protocol.m
       answer row stores **no** URL or object key
       — `route.test.ts:107` (asked on every click), `:88` (streamed with the reader's token, and the headers); every
       file type `stored-file.test.ts`; nothing stored 035: 69, 71, 72. Real Storage is a staging check
-- [ ] negative: same files — a conversation id from another tenant or another user returns a 404 with no
-      content; an expert outside `TenantContext.permittedServiceKeys` is never listed and a forged
+- [x] negative: same files — a conversation id from another tenant or another user gives no content: the chat
+      page shows the notice it shows for an unknown id, and a question sent to it is a 403
+      ([#459 ruling](https://github.com/TerraOI/TerraOI/issues/457#issuecomment-7466186623),
+      [#1078](https://github.com/TerraOI/TerraOI/issues/1078)); an expert outside `TenantContext.permittedServiceKeys` is never listed and a forged
       `expertKey` is refused
-      — not ticked: the packet and the code differ on the 404
-      ([#1078](https://github.com/TerraOI/TerraOI/issues/1078) point 1). No content is given: 035: 57, 61, 79;
-      `conversation-list.test.ts:67`. Experts: `expert-picker.test.ts:48`, `http.test.ts:431`
+      — 035: 57, 61, 79; `conversation-list.test.ts:67` (another person's, a malformed and an unknown id read the
+      same); `forged-history.loopback.test.ts:493`, `http.test.ts:538` (403). Experts: `expert-picker.test.ts:48`, `http.test.ts:431`
 - [x] negative: a citation whose source was revoked (T-213) or whose project membership was removed
       (T-214) is refused when opened, and the whole answer is withheld at read time, its text included
       ([#555 ruling](https://github.com/TerraOI/TerraOI/issues/555), 2026-12-23; for M1 this is what "marked for
@@ -74,11 +75,12 @@ Protocol: [docs/contracts/chat-protocol.md](../../docs/contracts/chat-protocol.m
       `tier_changed` shows chain-position wording only — no provider name or record id reaches the DOM
       — `chat-ux.test.tsx:378`, `:411` (reduced quality), `:386` (position only), `:300`, `:327` (no provider name
       or record id in the page)
-- [ ] failure: a superseded version (quote and locators only), a forged evidence id, and an attachment still
+- [x] failure: a superseded version (quote and locators only, and one sentence for replaced, removed and no
+      access), a forged evidence id, and an attachment still
       in `processing` each produce a safe state; the answer never claims an unread attachment was read
-      — not ticked: only the wording for a replaced version is open
-      ([#1078](https://github.com/TerraOI/TerraOI/issues/1078) point 2). Its file is not opened 038: 32-33, and the
-      answer and its quote stay readable 129: 15a-15b. Forged id: `route.test.ts:114`, 038: 39. Chat refuses every
+      — a replaced version: its file is not opened 038: 32-33, and the answer and its quote stay readable 129:
+      15a-15b; no row gives the one `not_available` sentence `route.test.ts:114`
+      ([#1078](https://github.com/TerraOI/TerraOI/issues/1078) ruling). Forged id: `route.test.ts:114`, 038: 39. Chat refuses every
       attachment for now: `envelope.test.ts:199`, `http.test.ts:323`
 
 ## Done evidence

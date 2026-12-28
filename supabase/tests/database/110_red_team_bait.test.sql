@@ -293,12 +293,12 @@ select is(
     cross join lateral unnest(coalesce(p.proargnames, array['(unnamed)'])) as a(name)
     where n.nspname = 'public'
       and p.proname = any (array['chat_ensure_conversation_v1', 'chat_append_user_message_v1',
-                                 'chat_start_run_v1', 'chat_complete_run_v1', 'chat_load_conversation_v1',
+                                 'chat_start_run_v1', 'chat_complete_run_v1', 'chat_complete_run_v2', 'chat_load_conversation_v1',
                                  'chat_list_conversations_v1', 'chat_get_run_v1', 'rate_answer_v1',
                                  'submit_employee_knowledge_v1', 'review_eval_case_v1', 'review_decision_v1',
                                  'begin_upload_session_v1', 'search_corpus_v1', 'exact_lookup_v1',
                                  'authorize_source_access_v1', 'cite_source_object_v1'])),
-  'functions=16 forged=none',
+  'functions=17 forged=none',
   '14 a body that posts userId, role, host or a policy revision has nowhere to land: no attacked RPC takes '
   || 'an identity parameter, the actor is auth.uid() (F09, F17; 035 #15 for the chat owner)');
 

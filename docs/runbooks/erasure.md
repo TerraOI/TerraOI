@@ -37,7 +37,7 @@ Every step is `OWNER`. An erasure cannot be undone. An agent never runs one on r
    select * from toi_control.erase_document_v1('<organisation id>', '<source id>', 'tenant', '<operator>');
    ```
 
-   The text is gone now. Answers that cite the document are empty.
+   The text is gone now. Answers that cite the document are empty, and so is the stored search text of the other questions in those conversations.
 3. `o_files_to_delete` lists its files. Delete each one in the dashboard: Storage, bucket `knowledge`. Delete only the listed files. For a note or a form the list is empty and the answer is already `deleted`: go to step 5.
 4. Run the same call again. It must answer `deleted` with an empty list. If it answers `deleting`, the list shows what is left.
 5. Read `counts` of the record, as above. If `citingNotesKept` is not 0, notes that people wrote about this document are still there.

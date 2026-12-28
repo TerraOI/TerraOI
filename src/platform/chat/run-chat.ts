@@ -446,7 +446,7 @@ export async function streamChat(input: ChatInput, prepared: PreparedChat, deps:
   const expertVersions = [`${expert.key}@${expert.version}`];
   // Read only when a model can rewrite the search with it.
   const history = deps.gateway === null ? [] : await turnsBefore(context, deps.store, { conversationId, userMessageId });
-  const { answer, audit, notComposed, ledgerFault, corpusGenerations, searchRewrite } = await runAnswerPipeline(
+  const { answer, audit, notComposed, ledgerFault, corpusGenerations, searchRewrite, searchText } = await runAnswerPipeline(
     {
       context,
       runId: run,
@@ -577,7 +577,7 @@ export async function streamChat(input: ChatInput, prepared: PreparedChat, deps:
       return { kind: "audit_failure", reason: commit.reason, runId: run };
     }
   }
-  const completed = await deps.store.completeRun(context, { runId: run, answer });
+  const completed = await deps.store.completeRun(context, { runId: run, answer, searchText });
   if (!completed.ok) {
     // #810 E4: a lost reply may hide a write that landed, so no outcome is recorded for it.
     if (completed.kind !== "backend") await recordOutcome("withheld");

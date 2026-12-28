@@ -26,6 +26,7 @@ Conversation (suite 191):
 Document: an upload, an approved note or a submitted form (suite 192):
 - [x] the text, chunks, vectors and artifacts are gone; the version row stays, without content, in state `deleted`
 - [x] it works with a completed upload, artifacts and cited evidence, and removes the quotes that past answers hold
+- [x] the search text of a follow-up question goes too, in every conversation that cited the document, also when a run ends during the erasure (suite 207, [#1075](https://github.com/TerraOI/TerraOI/issues/1075))
 - [x] the other four foreign keys of #687 empty only their own column
 - [x] a note or a form loses its text in the submission too
 - [x] it ends as `deleted` only when none of its files is left in Storage

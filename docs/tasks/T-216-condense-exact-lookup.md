@@ -25,7 +25,11 @@ Plan refs: §8.1 steps 4–5, §8.2, §12.4 (per-task chains), §16 (retrieval r
   - A question that is exactly a document's file name finds that document, whatever the rewrite made of it (plan §8.1 step 4).
   - If the conversation cannot be read, the new question is searched alone.
   - Chat sends no query vector (D-10), so nothing embeds the text yet. The packet that adds one passes `searchedQueryDataClass`.
-  - **Open:** the search text itself is not stored. The run log holds only how it was made (`searchRewrite`).
+  - **The search text is stored on the run** ([#1075](https://github.com/TerraOI/TerraOI/issues/1075) ruling): `agent_runs.search_text`, its data class and how it was made, written by `chat_complete_run_v2` with the completion (suite 207). All three are null when the question was searched as asked.
+    - No role can read the columns and no function returns them. A reader added later needs the access check of the earlier answers. It must also work out the class again, because a class raise does not reach this text.
+    - Erasing the conversation removes it. Erasing a document empties it in every conversation with an answer that cited the document, and such a conversation stores none afterwards.
+    - The run log still holds only how it was made (`searchRewrite`), never the words (#909).
+  - **Owed after the deploy:** revoke `chat_complete_run_v1` from signed-in users, once no Worker calls it.
 
 ## Supervisor rulings to apply (2026-11-09)
 These supersede anything below that disagrees.

@@ -57,14 +57,14 @@ isOneToOne: false
                   ]
                 },"agent_runs": {
                   Row: {
-                    "answer_json": Json | null,"answer_status": string | null,"as_of": string | null,"completed_at": string | null,"conversation_id": string,"corpus_generations": (number)[] | null,"data_class": string,"expert_key": string,"expert_versions": (string)[] | null,"id": string,"idempotency_key": string,"organisation_id": string,"policy_revision": number,"refusal_reason": string | null,"requested_by": string,"started_at": string,"status": string,"user_message_id": string | null
+                    "answer_json": Json | null,"answer_status": string | null,"as_of": string | null,"completed_at": string | null,"conversation_id": string,"corpus_generations": (number)[] | null,"data_class": string,"expert_key": string,"expert_versions": (string)[] | null,"id": string,"idempotency_key": string,"organisation_id": string,"policy_revision": number,"refusal_reason": string | null,"requested_by": string,"search_text": string | null,"search_text_data_class": string | null,"search_text_origin": string | null,"started_at": string,"status": string,"user_message_id": string | null
                   }
                   ComputedFields: never
                   Insert: {
-                    "answer_json"?: Json | null,"answer_status"?: string | null,"as_of"?: string | null,"completed_at"?: string | null,"conversation_id": string,"corpus_generations"?: (number)[] | null,"data_class": string,"expert_key": string,"expert_versions"?: (string)[] | null,"id": string,"idempotency_key": string,"organisation_id": string,"policy_revision": number,"refusal_reason"?: string | null,"requested_by": string,"started_at"?: string,"status"?: string,"user_message_id"?: string | null
+                    "answer_json"?: Json | null,"answer_status"?: string | null,"as_of"?: string | null,"completed_at"?: string | null,"conversation_id": string,"corpus_generations"?: (number)[] | null,"data_class": string,"expert_key": string,"expert_versions"?: (string)[] | null,"id": string,"idempotency_key": string,"organisation_id": string,"policy_revision": number,"refusal_reason"?: string | null,"requested_by": string,"search_text"?: string | null,"search_text_data_class"?: string | null,"search_text_origin"?: string | null,"started_at"?: string,"status"?: string,"user_message_id"?: string | null
                   }
                   Update: {
-                    "answer_json"?: Json | null,"answer_status"?: string | null,"as_of"?: string | null,"completed_at"?: string | null,"conversation_id"?: string,"corpus_generations"?: (number)[] | null,"data_class"?: string,"expert_key"?: string,"expert_versions"?: (string)[] | null,"id"?: string,"idempotency_key"?: string,"organisation_id"?: string,"policy_revision"?: number,"refusal_reason"?: string | null,"requested_by"?: string,"started_at"?: string,"status"?: string,"user_message_id"?: string | null
+                    "answer_json"?: Json | null,"answer_status"?: string | null,"as_of"?: string | null,"completed_at"?: string | null,"conversation_id"?: string,"corpus_generations"?: (number)[] | null,"data_class"?: string,"expert_key"?: string,"expert_versions"?: (string)[] | null,"id"?: string,"idempotency_key"?: string,"organisation_id"?: string,"policy_revision"?: number,"refusal_reason"?: string | null,"requested_by"?: string,"search_text"?: string | null,"search_text_data_class"?: string | null,"search_text_origin"?: string | null,"started_at"?: string,"status"?: string,"user_message_id"?: string | null
                   }
                   Relationships: [
                     {
@@ -1608,6 +1608,12 @@ isOneToOne: false
                            },
 "chat_complete_run_v1":
 { Args: { "p_answer": Json,"p_organisation_id": string,"p_run_id": string }; Returns: Json
+                           },
+"chat_complete_run_v2":
+{ Args: { "p_answer": Json,"p_organisation_id": string,"p_run_id": string,"p_search_text": string,"p_search_text_data_class": string,"p_search_text_origin": string }; Returns: Json
+                           },
+"chat_conversation_cites_erased":
+{ Args: { "p_conversation_id": string,"p_organisation_id": string }; Returns: boolean
                            },
 "chat_conversation_owned":
 { Args: { "p_conversation_id": string }; Returns: boolean

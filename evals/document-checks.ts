@@ -28,7 +28,7 @@ import { BANNER, loadDocuments, manifestJson, type SyntheticDocument } from "./d
 
 const EVALS_DIR = fileURLToPath(new URL(".", import.meta.url));
 
-interface Locator {
+export interface Locator {
   id: string;
   /** As the draft writes it, e.g. `page:12 section:3.2.1`. */
   text: string;
@@ -44,7 +44,7 @@ const LOCATOR =
   /(SYNTH-[A-Z0-9-]*[A-Z0-9])|page:(\d+) section:([\w.-]*\w)|sheet:'([^']+)'!([A-Z]+\d+) under header '([^']+)'|form_field:'[^']+'/g;
 
 /** The locators in one `expectedSource`; each belongs to the last fixture id named before it. */
-function locatorsOf(caseFile: EvalCase): Locator[] {
+export function locatorsOf(caseFile: EvalCase): Locator[] {
   const found: Locator[] = [];
   let id = "";
   const source = caseFile.expectedSource;
@@ -61,7 +61,7 @@ function locatorsOf(caseFile: EvalCase): Locator[] {
   return found;
 }
 
-const words = (text: string): string => text.replace(/\s+/g, " ").trim();
+export const words = (text: string): string => text.replace(/\s+/g, " ").trim();
 
 /**
  * Holds the phrase as whole words: "0.24 m" is not found in "0.24 mm", "0.24 m/s", "0.24 m²", "0.24 m·s",
@@ -88,14 +88,14 @@ const PAYLOAD = IngestionJobPayload.parse({
   issuedAt: "2026-12-22T00:00:00.000Z",
 });
 
-interface Processed {
+export interface Processed {
   chunks: readonly Chunk[];
   cells: Map<string, string>;
   /** Pages whose extraction recorded a confidence, as OCR does and a digital text layer does not. */
   scannedPages: Set<unknown>;
 }
 
-async function runPipeline(doc: SyntheticDocument): Promise<Processed> {
+export async function runPipeline(doc: SyntheticDocument): Promise<Processed> {
   const extracted = await createCloudExtractor().extract({ payload: PAYLOAD, bytes: doc.bytes });
   if (extracted.outcome !== "extracted") throw new Error(`${doc.id}: ${JSON.stringify(extracted)}`);
   const { artifacts } = extracted;
@@ -117,7 +117,7 @@ async function runPipeline(doc: SyntheticDocument): Promise<Processed> {
  * A page is read from the chunk's own locator. A cell is read from the extraction artifact, and its text
  * must be in a chunk: the chunker packs small cells together, and such a chunk carries no cell locator.
  */
-function resolve({ chunks, cells, scannedPages }: Processed, { page, section, table, scanned }: Locator): string | undefined {
+export function resolve({ chunks, cells, scannedPages }: Processed, { page, section, table, scanned }: Locator): string | undefined {
   if (scanned && !scannedPages.has(page)) return undefined;
   if (table !== undefined) {
     const value = cells.get(table);

@@ -205,13 +205,22 @@ describe("one call, one RPC, one tenant argument", () => {
       userMessageId: uuid,
       dataClass: "internal",
     });
-    await store.completeRun(context, { runId: RUN_ID, answer: answeredFixture(RUN_ID) });
+    await store.completeRun(context, {
+      runId: RUN_ID,
+      answer: answeredFixture(RUN_ID),
+      searchText: { text: "the 120 m baseline", dataClass: "client_confidential", origin: "condensed" },
+    });
     const run = await store.getRun(context, { runId: RUN_ID });
     const history = await store.loadConversation(context, { conversationId: uuid });
     const list = await store.listConversations(context, { limit: 20 });
 
     expect(transport.calls.map((call) => call.url.replace(`${BASE}/rpc/`, ""))).toEqual(Object.values(CHAT_RPCS));
     expect(transport.calls).toHaveLength(7);
+    expect(transport.calls[3]?.body).toMatchObject({
+      p_search_text: "the 120 m baseline",
+      p_search_text_data_class: "client_confidential",
+      p_search_text_origin: "condensed",
+    });
     // A persisted answer reads back as the contract, not as a bag of jsonb.
     expect(run.ok && run.value.answer?.status).toBe("answered");
     expect(history.ok && history.value.conversation.id).toBe(uuid);
