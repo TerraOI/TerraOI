@@ -4,6 +4,7 @@ import type { TaskClass } from "@/contracts/provider-route";
 
 import { MAX_QUOTA_HOLD_MS, type ProviderEndpoint } from "./config";
 import type { EmbeddingAdapter } from "./embed";
+import { answersProbe } from "./provider-probes";
 
 /**
  * The M1 provider adapters (plan §12.4 rows 1–2 "Local box contract", plus the `verify` provider of
@@ -335,9 +336,7 @@ export function createLocalBoxAdapter(options: LocalBoxAdapterOptions): Provider
       // Non-2xx (including 401/403) is offline — auth failure must not look like a healthy box.
       const headers = headersOf();
       if (headers === undefined) return false;
-      const response = await post(`${base}/health`, { method: "GET", headers }, 5_000, fetchImpl);
-      if ("failure" in response) return false;
-      return response.ok;
+      return answersProbe({ url: `${base}/health`, headers }, fetchImpl);
     },
   };
 }
@@ -508,8 +507,9 @@ export function createWorkersAiEmbeddingAdapter(options: WorkersAiEmbeddingAdapt
  *   an internal host or a fragment of the prompt. It is read only to classify, and stops here.
  *
  * It also registers **no `health()`**: a probe against a billed Messages endpoint spends the same
- * quota an answer needs, and passive F37 checks are T-314. `workers_ai` is registered without one for
- * the same reason — a provider with no probe is unprobed, not dead.
+ * quota an answer needs. The scheduled check asks each provider a free question instead
+ * (`provider-probes.ts`, #1036), in the extraction Worker and not in the chain. `workers_ai` is
+ * registered without one for the same reason — a provider with no probe is unprobed, not dead.
  */
 const ANTHROPIC_VERSION = "2023-06-01";
 const ANTHROPIC_BASE_URL = "https://api.anthropic.com";

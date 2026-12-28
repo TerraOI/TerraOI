@@ -29,6 +29,12 @@ import {
   type WorkerEvent,
 } from "./ocr-pull";
 import {
+  runProviderHealthCheck,
+  type ProviderHealthEnv,
+  type ProviderHealthEvent,
+  type ProviderHealthResult,
+} from "./provider-health";
+import {
   createPublishWorkerDeps,
   runPublishWorkerPull,
   type PublishIterationOutcome,
@@ -48,12 +54,17 @@ import {
  * Publish pull runs whenever JOB_DB + token are bound; `job_api.publish_version_v1` applies T-213's
  * publication rule, so an unreviewed version is parked in `awaiting_review`, never published (TOI-013).
  *
+ * The provider health check (#1036) comes last: it takes up to five seconds for each provider that does
+ * not answer, and there it cannot hold up a pull. A pull's own processor time cannot make a healthy
+ * provider look slow either.
+ *
  * The tick is the loops' only caller, so `deps.log` is the one place their events can surface. Every
  * event carries the stage that wrote it, and an idle tick writes nothing (#648): see `stageLog`.
  */
 
 export type ScheduledEnv = CloudWorkerEnv &
-  EmbeddingEnv & {
+  EmbeddingEnv &
+  ProviderHealthEnv & {
     JOB_DB?: JobDbBinding;
     TOI_WORKER_TOKEN?: string;
   };
@@ -62,8 +73,9 @@ type LoopEvent = WorkerEvent | IndexWorkerEvent | PublishWorkerEvent;
 type StageEvent =
   | { kind: "scheduled_skip"; reason: string }
   | { kind: "outbox_dispatch"; result: DispatchOutboxResult }
-  | LoopEvent;
-type TickStage = "outbox" | "extract" | "index" | "publish";
+  | LoopEvent
+  | ProviderHealthEvent;
+type TickStage = "outbox" | "extract" | "index" | "publish" | "health";
 
 /**
  * Everything a tick can report: its own two markers and the three loops' events. The loops' unions
@@ -83,6 +95,8 @@ export type ScheduledDeps = {
    */
   publishJobApi?: PublishJobApiPort | null;
   fetchImpl?: typeof fetch;
+  /** Override the provider health check in tests; default calls `runProviderHealthCheck`. */
+  checkProviders?: typeof runProviderHealthCheck;
   log?: (event: ScheduledEvent) => void;
   /** Override outbox dispatch in tests; default calls `dispatchOutboxEvents`. */
   dispatchOutbox?: (env: ScheduledEnv) => Promise<DispatchOutboxResult | null | { skipped: string }>;
@@ -93,6 +107,7 @@ export type ScheduledTickResult = {
   pull: IterationOutcome[] | { skipped: string };
   indexPull: IndexIterationOutcome[] | { skipped: string };
   publishPull: PublishIterationOutcome[] | { skipped: string };
+  health: ProviderHealthResult;
 };
 
 /**
@@ -163,7 +178,8 @@ async function defaultDispatchOutbox(env: ScheduledEnv): Promise<DispatchOutboxR
 
 /**
  * One cron tick: drain extract_succeeded → index, index_succeeded → publish and form capture → index, then
- * (if wired) extract + index pulls, and always the publish pull when JOB_DB is bound.
+ * (if wired) extract + index pulls, always the publish pull when JOB_DB is bound, and last the provider
+ * health check.
  */
 export async function runScheduledTick(
   env: ScheduledEnv,
@@ -192,7 +208,8 @@ export async function runScheduledTick(
   const pull = await isolatePull("extract", deps, () => runScheduledCloudPull(env, deps));
   const indexPull = await isolatePull("index", deps, () => runScheduledIndexPull(env, deps));
   const publishPull = await isolatePull("publish", deps, () => runScheduledPublishPull(env, deps));
-  return { outbox, pull, indexPull, publishPull };
+  const health = await (deps.checkProviders ?? runProviderHealthCheck)(env, { log: stageLog(deps, "health") });
+  return { outbox, pull, indexPull, publishPull, health };
 }
 
 /**
@@ -213,7 +230,7 @@ function stageLog(deps: ScheduledDeps, stage: TickStage): (event: StageEvent) =>
  * dispatch uses. The error is dropped, not logged: its text can carry connection detail.
  */
 async function isolatePull<T>(
-  stage: Exclude<TickStage, "outbox">,
+  stage: Exclude<TickStage, "outbox" | "health">,
   deps: ScheduledDeps,
   run: () => Promise<T | { skipped: string }>,
 ): Promise<T | { skipped: string }> {

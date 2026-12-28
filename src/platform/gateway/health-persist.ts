@@ -16,6 +16,8 @@ export interface RecordProviderHealthArgs {
   quotaWindowResetAt: string | null;
 }
 
+export type HealthWriteFailed = (event: { kind: "provider_health_write_failed"; providerKey: string }) => void;
+
 export type RecordProviderHealthExec = (args: RecordProviderHealthArgs) => void | Promise<void>;
 
 export function observationToRecordArgs(observation: HealthObservation): RecordProviderHealthArgs {
@@ -40,7 +42,7 @@ export function observationToRecordArgs(observation: HealthObservation): RecordP
  */
 export function createPersistingHealthObservationSink(
   exec: RecordProviderHealthExec,
-  onError?: (event: { kind: "provider_health_write_failed"; providerKey: string }) => void,
+  onError?: HealthWriteFailed,
 ): HealthObservationSink {
   return {
     async record(observation: HealthObservation): Promise<void> {
