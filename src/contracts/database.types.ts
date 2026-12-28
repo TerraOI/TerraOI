@@ -1995,6 +1995,11 @@ isOneToOne: false
 "put_tenant_brand_v1":
 { Args: { "p_assets": Json,"p_brand": Json,"p_organisation_id": string }; Returns: number
                            },
+"raise_collection_rows":
+{ Args: { "p_collection_id": string,"p_new_data_class": string,"p_organisation_id": string }; Returns: {
+              "o_answers": number,"o_artifacts": number,"o_chunks": number,"o_embeddings": number,"o_versions": number
+            }[]
+                           },
 "rate_answer_v1":
 { Args: { "p_correction_text"?: string,"p_kind": string,"p_organisation_id": string,"p_run_id": string }; Returns: string
                            },
@@ -2082,6 +2087,9 @@ isOneToOne: false
                            },
 "revoke_membership_role_v1":
 { Args: { "p_organisation_id": string,"p_role_id": string,"p_user_id": string }; Returns: undefined
+                           },
+"revoke_source_rows":
+{ Args: { "p_organisation_id": string,"p_reason": string,"p_source_id": string }; Returns: undefined
                            },
 "revoke_source_v1":
 { Args: { "p_organisation_id": string,"p_reason"?: string,"p_source_id": string }; Returns: undefined
