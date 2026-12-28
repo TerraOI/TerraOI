@@ -154,10 +154,8 @@ select is(pg_temp.jobs(12), 'extract cancelled source_revoked, index cancelled s
   '6 and each job ends with the reason');
 select is(concat_ws(', ', pg_temp.replay(21, 'extract'), pg_temp.replay(21, 'index'), pg_temp.replay(21, 'publish')),
   'extract 42501, index 42501, publish 42501', '7 so is every stage of an approved version that was revoked before it was published');
--- The extract stage of a replaced version is not refused (#1072). Its result is not asserted here.
-do $$ begin perform pg_temp.replay(11, 'extract'); end; $$;
-select is(concat_ws(', ', pg_temp.replay(11, 'index'), pg_temp.replay(11, 'publish')), 'index 42501, publish 42501',
-  '8 the version that was replaced earlier cannot be indexed or published either');
+select is(concat_ws(', ', pg_temp.replay(11, 'extract'), pg_temp.replay(11, 'index'), pg_temp.replay(11, 'publish')),
+  'extract 42501, index 42501, publish 42501', '8 and every stage of the version that was replaced earlier (#1072)');
 select is(
   (select string_agg(v.state || ' ' || s.lifecycle_state || ' ' || coalesce(s.current_version_id::text, 'no current version'), ', ' order by v.id)
      from public.source_versions v join public.knowledge_sources s on s.id = v.source_id
