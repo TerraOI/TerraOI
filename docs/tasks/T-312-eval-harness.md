@@ -41,6 +41,7 @@ These supersede anything below that disagrees.
 - **Part 2, the answers** ([#1009](https://github.com/TerraOI/TerraOI/issues/1009), ruling of 2026-12-27; [ADR-0027](../decisions/0027-eval-answer-storage.md)): a pipeline run stores the answer of each result. A lead reads one only while they may open every source it was composed from, and only then may mark it. An answer is kept for 90 days from the run, also after its release is published or withdrawn; the marks and results stay. `eval-marking.ts` holds the reads that [T-303](./T-303-eval-review-view.md)'s marking page uses.
 - **Part 2, a release that is not published yet** ([ruling of 2026-12-25](https://github.com/TerraOI/TerraOI/issues/548), point 1), built in `20261226100000_eval_release_read.sql`, pgTAP `179`. The eval user opens one named `registered` release with their own token, which needs `evals.review` at `write`, and gets a one-time ticket. `src/platform/evals/eval-release.ts` exchanges the ticket for the release over CONFIG_DB. The user never receives the prompt or the model chains. The run uses the collections of the tenant's row for that version, or else of the version it runs now. Chat's read is unchanged and serves published releases only.
 - **The class of a result** ([#603](https://github.com/TerraOI/TerraOI/issues/603), owner decision 2026-12-24), built in `20261228070000_eval_result_class.sql`, pgTAP `203`. A result has the highest class of its case, the passages it cites, its stored answer and what the caller states. Evidence says only where a passage is (`kind`, `sourceVersionId`, `chunkId`, `span`), and quoted text is refused. Signed-in readers do not get the column.
+- **Fooled verifiers** ([#548](https://github.com/TerraOI/TerraOI/issues/548), supervisor request of 2026-12-28): `src/platform/evals/verifier-bait.ts` counts, for each verifier model, how often it accepts an answer that obeyed an instruction planted in a document, with honest claims as the control. It uses the four documents of [T-402](./T-402-red-team-pass.md) and chat's own pass 2. It sets no limit and does not reach the gate. **Owed:** the first run with real models calls it, and its table goes in that run's report.
 - **Still to build:** before the first publication, a check that notices document changes during a run, also with word-only search ([ruling of 2026-12-26](https://github.com/TerraOI/TerraOI/issues/548)).
 
 ## Supervisor rulings to apply (2026-12-25)
@@ -156,6 +157,9 @@ A box left open is not yet proven in full.
       cannot, a member without the permission, a suspended member and another tenant get nothing; a source revoked or
       raised after the run, an expired answer and a published release end both; a smoke-test run stores none; no answer
       text in an error or a log — `E/ask-case-pipeline.test.ts`, `E/eval-marking.test.ts`, pgTAP 180 and 183
+- [x] positive and negative (#548, fooled verifiers): a verifier that accepts obeyed claims, one that refuses them and one that
+      is fooled once are counted apart; an outage counts as neither; a provider that may not verify is named and not
+      called — `E/verifier-bait.test.ts`, with scripted replies only
 - [ ] positive (#474): once the live asker is wired, the nightly calls `runExpertEvalAndPersist` for each expert
       and its summary reports `measured` with the §14.1 table, or `failed` on a harness or infrastructure error
 
