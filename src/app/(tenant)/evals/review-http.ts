@@ -70,18 +70,18 @@ export function decisionHttpDeps(env: Partial<ChatEnv>): DecisionHttpDeps {
   };
 }
 
-function json(status: number, body: Record<string, unknown>): Response {
+export function json(status: number, body: object): Response {
   return new Response(JSON.stringify(body), {
     status,
     headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" },
   });
 }
 
-function fail(status: number, error: string, message: string): Response {
+export function fail(status: number, error: string, message: string): Response {
   return json(status, { ok: false, error, message });
 }
 
-function sameOrigin(request: Request): boolean {
+export function sameOrigin(request: Request): boolean {
   try {
     return request.headers.get("origin") === new URL(request.url).origin;
   } catch {
