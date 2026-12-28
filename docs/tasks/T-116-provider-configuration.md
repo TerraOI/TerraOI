@@ -62,13 +62,13 @@ An open box names what is still unproven.
       59-60 (`:293`, `:295`)
 - [x] failure: a malformed or missing configuration row makes the gateway fail closed (no provider selected), never fall back to a default chain
       — 046: 91 (`:476`), 97-105 (`:548`-`:594`); `config-repository.test.ts:288`; the builder then gives no bundle
-      `production-bundle.test.ts:349`, and chat calls no provider `production-gateway.loopback.test.ts:285`
+      `production-bundle.test.ts:349`, and chat calls no provider `production-gateway.loopback.test.ts:321`
 - [x] positive: in a configured environment the builder yields a `GatewayDeps` the existing gateway tests accept
       — `production-bundle.test.ts:199` (a real gateway call over the built bundle, with the configuration the
       gateway tests use)
 - [x] failure: a missing binding, a malformed configuration or a failed read each make the builder yield no bundle, and the consumer answers `unavailable`
       — `production-bundle.test.ts:334` (binding), `:349` (configuration and read); chat answers `unavailable`
-      `production-gateway.loopback.test.ts:285`, `http.test.ts:411`
+      `production-gateway.loopback.test.ts:321`, `http.test.ts:411`
 
 ## Done evidence
 CI `database` job output (assertion count), `pnpm verify` output, `supabase db lint --level error`.
