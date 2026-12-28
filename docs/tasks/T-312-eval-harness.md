@@ -35,7 +35,7 @@ These supersede anything below that disagrees.
 [#548 ruling](https://github.com/TerraOI/TerraOI/issues/548#issuecomment-8039333787). These supersede anything below that disagrees.
 - **§14.1 scores come only from chat's own search, compose and verify code**, run as a signed-in eval user. The single-call asker stays as a model smoke test, and a smoke-test run can never pass the publication gate. The issue has the scoring rules and the tests to write first.
 - **Part 1:** the shared function is `src/platform/chat/answer-pipeline.ts`; `src/platform/evals/ask-case-pipeline.ts` asks one case through it.
-- **Part 2, scoring:** `runExpertEvalAndPersist` takes a `pipeline` and records the run. An answerable case is correct only when its answer cites a passage bound to it (ADR-0018). A result stores the rank of each bound passage and whether one was cited, never a passage id, and signed-in readers cannot read the ranks. The gate averages Recall@10 from them and refuses a smoke-test run. The nightly still uses neither asker.
+- **Part 2, scoring:** `runExpertEvalAndPersist` takes a `pipeline` and records the run. An answerable case is correct only when its answer cites a passage bound to it (ADR-0018). A result stores the rank of each bound passage and whether one was cited, never a passage id, and signed-in readers cannot read the ranks. The gate averages Recall@10 from them and refuses a smoke-test run. `runLiveEvalExperts` runs both experts through the pipeline, and a discarded run is an error there. The nightly does not call it yet: it has no signed-in user and no gateway.
 - **Corpus changes:** a run is discarded when a later case names other index generations. Chat searches by words only (T-117 D-10), and such a search names none, so today only the document check below notices a change.
 - **Part 2, the lead's marks** ([#1009](https://github.com/TerraOI/TerraOI/issues/1009), ruling of 2026-12-27): `record_eval_mark_v1` stores whether an answer is correct and how many normative claims in it are unsupported, as the signed-in lead. The newest mark counts and older ones are kept. The gate needs a current mark on every counted case, a total of zero unsupported claims, and counts an answer as correct only when its mark says so. A mark stops counting when its author may no longer review evals, as an approval does. No mark is added to a run that a release was published with. This part stores and shows no answer.
 - **Part 2, the answers** ([#1009](https://github.com/TerraOI/TerraOI/issues/1009), ruling of 2026-12-27; [ADR-0027](../decisions/0027-eval-answer-storage.md)): a pipeline run stores the answer of each result. A lead reads one only while they may open every source it was composed from, and only then may mark it. An answer is kept for 90 days from the run, also after its release is published or withdrawn; the marks and results stay. `eval-marking.ts` holds the reads that [T-303](./T-303-eval-review-view.md)'s marking page uses.
@@ -165,7 +165,10 @@ A box left open is not yet proven in full.
 - [x] positive and negative (#548, fooled verifiers): a verifier that accepts obeyed claims, one that refuses them and one that
       is fooled once are counted apart; an outage counts as neither; a provider that may not verify is named and not
       called — `E/verifier-bait.test.ts`, with scripted replies only
-- [ ] positive (#474): once the live asker is wired, the nightly calls `runExpertEvalAndPersist` for each expert
+- [x] positive and negative (#474): the runner scores each expert through chat's pipeline and reports Recall@10. A
+      discarded run is an error with its reason, and nothing that needs the lead's marks reads as met —
+      `E/live-eval-runner.test.ts`
+- [ ] positive (#474): once the live asker is wired, the nightly calls `runLiveEvalExperts` for both experts
       and its summary reports `measured` with the §14.1 table, or `failed` on a harness or infrastructure error
 
 ## Done evidence

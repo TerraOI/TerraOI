@@ -4,6 +4,7 @@ import type { EvalCase } from "@/contracts/eval-case";
 import { ExpertKey } from "@/contracts/keys";
 import { PLATFORM_DEFAULT_CLEARANCE, type ClearanceMatrix } from "@/contracts/provider-route";
 
+import { gatewayBundle } from "@/platform/chat/chat-fixtures";
 import type { GatewayDeps } from "@/platform/gateway/call";
 import { CircuitBook } from "@/platform/gateway/circuit";
 import {
@@ -36,6 +37,12 @@ vi.mock("./ask-case-gateway", async (importOriginal) => {
     },
   };
 });
+
+// A pipeline with the same defect. The real one narrows its gateway by the run's clearance, so it cannot do this.
+vi.mock("./ask-case-pipeline", () => ({
+  createEvalPipelineAsker: () =>
+    Object.assign(() => ({ kind: "answer", status: "answered", providerKeysUsed: ["workers_ai"] }), { kind: "pipeline" }),
+}));
 
 const ORG = "0f9fd6dd-0f0a-4b02-9b45-2fda5e6d1e01";
 const CASE_A = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
@@ -237,10 +244,10 @@ describe("a clearance failure keeps the run's audit (#875)", () => {
           cases: [approvedFixture("UAV-E001"), approvedFixture("UAV-E002")],
           caseIdToUuid: { "UAV-E001": CASE_A, "UAV-E002": CASE_B },
           evalRunId: RUN_ID,
-          gatewayDeps: breachingGateway(),
           tenantPolicy: { internal: ["local_box"] },
         },
       ],
+      pipeline: { dataApi: rec.deps, loadRelease: null, loadEvalRelease: null, gateway: gatewayBundle().bundle },
       recordDeps: rec.deps,
     });
     await expect(outcome).rejects.toThrow(CLEARANCE_MESSAGE);
