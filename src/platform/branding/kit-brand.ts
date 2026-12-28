@@ -156,6 +156,12 @@ export function kitAssetUrl(path: string | null): string | null {
   return path !== null && (path === logoPath || path === faviconPath) ? `/brand/${path}` : null;
 }
 
+/** The platform logo as PNG: Outlook does not show an SVG image, and Gmail not reliably. The kit has both under one name. */
+export function kitEmailLogoUrl(): string {
+  const { logo } = kitConfig.modes[kitConfig.defaultMode];
+  return `/brand/${kitAssetPath(logo.replace("/svg/", "/png/").replace(/\.svg$/, ".png"))}`;
+}
+
 /** A platform brand stamped with the host it is being served on, for host-keyed caching. */
 export function platformBrandForHost(host: string): LoadedBrand {
   const base = platformBrand();

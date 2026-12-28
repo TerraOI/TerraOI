@@ -21,7 +21,7 @@ export type SignInBrandFields = {
  * (ADR-0004 §3). One place only — pages and T-204 must not hand-write the mapping.
  *
  * Tenant logos arrive as versioned paths (`{configVersion}/{name}`); those become
- * `/brand-assets/...` via `brandAssetUrl`. Platform fallback has a null logo path.
+ * `/brand-assets/...` via `brandAssetUrl`. The platform brand's become `/brand/...`.
  */
 export function toSignInBrand(brand: LoadedBrand): SignInBrandFields {
   return {

@@ -31,7 +31,7 @@ function source(overrides: Partial<BrandSource> = {}): BrandSource {
     displayName: "Company1",
     descriptor: "Operational Intelligence",
     tagline: "Company1 operations.",
-    logo: { path: "1/company1-logo.svg", bytes: 4096 },
+    logo: { path: "1/company1-logo.png", bytes: 4096 },
     primary: "#183B66",
     onPrimary: "#FFFFFF",
     accent: "#637D99",
@@ -146,7 +146,7 @@ describe("every mode and surface renders an email the port sends", () => {
 
   it("customer mode logo is on the tenant origin and carries the tenant name as alt text", () => {
     const email = renderEmail("invite", fieldsFor("customer", "invite"), inputFor("invite"));
-    expect(email.html).toContain(`src="https://${TENANT_HOST}/brand-assets/1/company1-logo.svg"`);
+    expect(email.html).toContain(`src="https://${TENANT_HOST}/brand-assets/1/company1-logo.png"`);
     expect(email.html).toContain('alt="Company1"');
   });
 

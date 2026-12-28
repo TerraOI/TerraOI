@@ -3,7 +3,7 @@ import { z } from "zod";
 import { TenantBrand, showPoweredByFor, type BrandMode } from "@/contracts/tenant-brand";
 import { brandSurfaceContract } from "@/platform/branding/brand-modes";
 import { brandAssetUrl } from "@/platform/branding/brand-source";
-import { platformBrandForHost } from "@/platform/branding/kit-brand";
+import { kitEmailLogoUrl, platformBrandForHost } from "@/platform/branding/kit-brand";
 import { LoadedBrandSchema, type LoadedBrand } from "@/platform/branding/tenant-brand";
 import { parseHost, type HostClass } from "@/platform/tenancy/host";
 
@@ -67,7 +67,7 @@ export interface EmailBrandFields {
   senderDisplayName: string;
   /** The tenant's approved reply-to, or null: none stored, or a platform brand. */
   replyTo: string | null;
-  /** Absolute `https://<brand host>/brand-assets/...`, or null (the platform has no logo asset yet). */
+  /** A PNG on `https://<brand host>`, or null: the tenant has no logo, or one that email programs do not show. */
   logoUrl: string | null;
   primary: string;
   onPrimary: string;
@@ -77,6 +77,12 @@ export interface EmailBrandFields {
   supportLabel: string;
   attributionText: string;
   attributionHtml: string;
+}
+
+/** Outlook does not show SVG, and Gmail not reliably, so only a PNG goes into an email. The name is in its text either way. */
+function emailLogoPath(brand: LoadedBrand): string | null {
+  if (brand.mode === "terraoi") return kitEmailLogoUrl();
+  return brand.logoPath?.endsWith(".png") ? brandAssetUrl(brand.logoPath) : null;
 }
 
 /** The kit platform brand, unchanged apart from the host stamp: what the loader falls back to. */
@@ -135,7 +141,7 @@ export function emailBrandFields(
   const valid = accepted !== null && accepted.mode !== "terraoi" && replyTo === undefined ? null : accepted;
   const brand = valid ?? platformBrandForHost(expected.host);
   const powered = brandSurfaceContract(brand, "email").showPoweredBy;
-  const logo = brandAssetUrl(brand.logoPath);
+  const logo = emailLogoPath(brand);
   return {
     surface,
     mode: brand.mode,

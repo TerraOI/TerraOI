@@ -27,7 +27,7 @@ function source(overrides: Partial<BrandSource> = {}): BrandSource {
     displayName: "Company1",
     descriptor: "Operational Intelligence",
     tagline: "Company1 operations.",
-    logo: { path: "1/company1-logo.svg", bytes: 4096 },
+    logo: { path: "1/company1-logo.png", bytes: 4096 },
     primary: "#183B66",
     onPrimary: "#FFFFFF",
     accent: "#637D99",
@@ -45,9 +45,9 @@ const TENANT_HOST = "company1.terraoi.app";
 const inputFor = (surface: EmailSurface) =>
   surface === "invite" ? { invitationToken: "invitation-token-0123456789-abcdefghijklmno" } : {};
 
-/** The platform logo from the build-time kit copy (#118), absolute on the host the email is for. */
+/** The platform logo from the build-time kit copy (#118), as PNG, absolute on the host the email is for. */
 function platformLogoOn(host: string): string {
-  return `https://${host}/brand/v${BRAND_KIT_VERSION}/svg/terraoi-logo-color.svg`;
+  return `https://${host}/brand/v${BRAND_KIT_VERSION}/png/terraoi-logo-color.png`;
 }
 
 function tenantBrand(mode: "powered" | "customer"): LoadedBrand {
@@ -97,7 +97,20 @@ describe("email brand fields, one row per mode per email surface", () => {
       expect(fields.logoUrl).toBe(platformLogoOn(PLATFORM_BRAND_HOST));
     } else {
       // Absolute and on the tenant's own origin, so the link scan in email.ts accepts it.
-      expect(fields.logoUrl).toBe(`https://${TENANT_HOST}/brand-assets/1/company1-logo.svg`);
+      expect(fields.logoUrl).toBe(`https://${TENANT_HOST}/brand-assets/1/company1-logo.png`);
+    }
+  });
+
+  // Outlook shows no SVG, so there would be an empty or broken image above the tenant's name.
+  it.each(["svg", "ico"])("a tenant logo stored as .%s is left out, and the rest of its brand stays", (extension) => {
+    const brand = { ...tenantBrand("customer"), logoPath: `1/company1-logo.${extension}` };
+    for (const surface of EMAIL_SURFACES) {
+      const fields = emailBrandFields(brand, surface, TENANT_HOST);
+      expect(fields.fallback).toBe(false);
+      expect(fields.logoUrl).toBeNull();
+      const { html } = renderEmail(surface, fields, inputFor(surface));
+      expect(html).not.toContain("<img");
+      expect(html).toContain(">Company1</p>");
     }
   });
 

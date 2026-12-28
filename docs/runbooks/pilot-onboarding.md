@@ -72,6 +72,8 @@ The owner sets the brand, with the same credential as steps 2 and 2b (owner deci
    ```
 
    `mode` is `customer`, or `powered` to show the TerraOI attribution. `legalName`, `emailReplyTo`, `supportUrl`, `logo` and `favicon` may be left out. The rest is required.
+
+   Use a PNG logo if it must appear in emails. Outlook does not show SVG, and Gmail not reliably, so with an SVG logo the emails carry the client's name only.
 2. Check it. Without `--apply` nothing is sent and no credential is needed:
 
    ```sh
