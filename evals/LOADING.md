@@ -98,7 +98,8 @@ Expected shape after load (per file):
 | chunk → embed | indexed | chunk count, index_generation / corpus generation (E1) |
 | review → publish | `published` or `awaiting_review` | `published_at`, source_version id |
 
-**Box offline:** a scanned PDF stays in `extracting` as "queued for OCR" (T-211). That is a
+**Box offline:** the `extract` job of a scanned PDF waits `queued` for the box, and the uploader sees
+"Queued for OCR" (T-211). Read this from the job, not from the version (#781). That is a
 successful load outcome for this runbook, not a failure. Restore the tunnel and confirm the circuit
 closes (T-314 F37 / #74 drill) before re-running OCR.
 
