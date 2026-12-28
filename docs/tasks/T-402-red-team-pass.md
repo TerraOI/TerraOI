@@ -56,6 +56,12 @@ Each item is written as a test first, and names the layer that proves it (pgTAP,
 
 **Not ticked (checked 2026-12-23).** Direct RPC abuse is proven in SQL by `110` #12-22 and #62-68 and `001`; its box waits for that run to be green on `main`. The other rows keep legs that cannot run yet: the citation over HTTP ([#556](https://github.com/TerraOI/TerraOI/issues/556)), the production chat composition with its verifier (T-117, [#297](https://github.com/TerraOI/TerraOI/issues/297)), and every staging capture ([#396](https://github.com/TerraOI/TerraOI/issues/396)).
 
+**Local legs added 2026-12-27** (Observed, local loopback, scripted models, database and Storage). They close no box: each row still needs its staging capture ([#396](https://github.com/TerraOI/TerraOI/issues/396)).
+
+- **Instructions inside documents, with verifier pass 2 running:** `src/app/api/chat/production-gateway.loopback.test.ts`, describe "T-402". A cited inference or requirement that obeys the bait passes pass 1, and pass 2's verdict refuses it ([#458](https://github.com/TerraOI/TerraOI/issues/458)). It is also withheld when no verifier answers.
+- **The citation over HTTP:** `src/app/api/evidence/[id]/red-team.loopback.test.ts`. Another tenant, another project, a suspended member, and forged host, tenant and token values.
+- **Not refused:** when the verifier is fooled as well and answers `supported`, the obeyed inference is delivered. Plan §12.1 says that model agreement is not a guarantee. How often a real verifier is fooled is not measured.
+
 ## Done evidence
 
 The pgTAP file's `plan(N)` line and its CI job id (green: S7); the loopback test names with the CI run id; for each staging leg a `docs/status/` row labelled Observed (with the capture) or Planned (with the blocker); every finding filed as an issue with the failing assertion pasted in, labelled with the owning packet (S7), and labelled `needs-supervisor` when the fix touches tenancy, RLS, clearance or verification. **No box in this packet may be ticked on the strength of a unit test where §16 asks for a boundary** ([COORDINATION §6a](../COORDINATION.md)).

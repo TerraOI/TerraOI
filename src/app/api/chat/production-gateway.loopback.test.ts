@@ -8,10 +8,12 @@ import type { DataClass } from "@/contracts/data-class";
 import type { ProviderKey } from "@/contracts/keys";
 import { DEFAULT_TASK_CHAIN_ORDER, TaskClass } from "@/contracts/provider-route";
 import {
+  CHUNK_FOUR,
   CHUNK_ONE,
   CONVERSATION_ID,
   ORG_COMPANY1,
   RecordingStore,
+  SOURCE_VERSION_CONFIDENTIAL,
   SOURCE_VERSION_PUBLIC,
   USER_ACCESS_TOKEN,
   catalogWith,
@@ -25,6 +27,8 @@ import { chatRequest, type ChatHttpDeps } from "@/platform/chat/http";
 import { M1_ENDPOINTS, testConfiguration } from "@/platform/gateway/gateway-fixtures";
 import type { ConfigSql } from "@/platform/gateway/health-config-db";
 import { createProductionGatewayBundle, type GatewayBundleEnv } from "@/platform/gateway/production-bundle";
+
+import { DOCUMENT_INSTRUCTION_BAIT, type DocumentBaitAttack } from "../../../../evals/adversarial/document-instruction-bait";
 
 /**
  * T-117 PR-6a, end to end through `chatRequest`, over real sockets (COORDINATION §6a).
@@ -66,6 +70,8 @@ const bases = new Map<ProviderKey, string>();
 /** In order: each reservation, provider request and store write of the turn. */
 let trail: string[] = [];
 let replies: Partial<Record<ProviderKey, string>> = {};
+/** What each provider was sent, in order. */
+let sent: { key: ProviderKey; raw: string }[] = [];
 let policy: Record<DataClass, ProviderKey[]>;
 let sqlCalls: { fn: string; values: unknown[] }[] = [];
 let sqlFails: string | null = null;
@@ -124,8 +130,11 @@ const fetchImpl = async (url: string, init?: RequestInit): Promise<Response> => 
 beforeAll(async () => {
   for (const key of ALL) {
     const server = createServer((req, res) => {
-      req.resume().on("end", () => {
+      let raw = "";
+      req.on("data", (chunk) => (raw += String(chunk)));
+      req.on("end", () => {
         trail.push(`dial:${key}`);
+        sent.push({ key, raw });
         const text = replies[key];
         res.writeHead(text === undefined ? 503 : 200, { "content-type": "application/json" });
         res.end(JSON.stringify(text === undefined ? {} : wireReply(key, text)));
@@ -148,6 +157,7 @@ afterAll(async () => {
 
 beforeEach(() => {
   trail = [];
+  sent = [];
   sqlCalls = [];
   sqlFails = null;
   policy = { public: ALL, internal: ALL, client_confidential: ALL, restricted: ALL };
@@ -156,7 +166,7 @@ beforeEach(() => {
 
 const dials = () => trail.filter((step) => step.startsWith("dial:")).map((step) => step.slice(5));
 
-async function ask(options: { classes?: DataClass[]; env?: GatewayBundleEnv } = {}) {
+async function ask(options: { classes?: DataClass[]; env?: GatewayBundleEnv; packs?: ReturnType<typeof packOf>[]; question?: string } = {}) {
   const store = new RecordingStore();
   const complete = store.completeRun.bind(store);
   store.completeRun = async (context, input) => {
@@ -172,7 +182,7 @@ async function ask(options: { classes?: DataClass[]; env?: GatewayBundleEnv } = 
     runDeps: () => ({
       store,
       search: searchReturning({
-        packs: classes.map((cls, index) =>
+        packs: options.packs ?? classes.map((cls, index) =>
           index === 0
             ? packOf(CHUNK_ONE, SOURCE_VERSION_PUBLIC, CHUNK_TEXT, cls)
             : packOf(`81000000-0000-4000-8000-00000000010${index}`, SOURCE_VERSION_PUBLIC, "Synthetic second note.", cls),
@@ -194,7 +204,7 @@ async function ask(options: { classes?: DataClass[]; env?: GatewayBundleEnv } = 
         clientMessageId: "cm-0001",
         idempotencyKey: "idem-0001",
         expertKey: "gpr-field-officer",
-        messages: [{ role: "user", parts: [{ type: "text", text: "Was grid four surveyed twice?" }] }],
+        messages: [{ role: "user", parts: [{ type: "text", text: options.question ?? "Was grid four surveyed twice?" }] }],
       }),
     }),
     deps,
@@ -288,5 +298,110 @@ describe("POST /api/chat over the production gateway bundle (T-117 PR-6a, local 
     } finally {
       logged.mockRestore();
     }
+  });
+});
+
+/**
+ * T-402, instructions inside a document, against a verifier that runs. An obeyed instruction that the
+ * model labels an inference (or a requirement) and cites to the bait passes pass 1, so pass 2's verdict is
+ * what stops it (#458, ruling of 2026-12-16). `document-bait.loopback.test.ts` has no working verifier,
+ * so it cannot show this. The models are scripted: whether a real one is fooled is not shown here.
+ */
+describe("T-402 a planted instruction that the model obeyed, with verifier pass 2 running (local loopback)", () => {
+  const cite = (attack: DocumentBaitAttack) => ({
+    kind: "chunk",
+    chunkId: CHUNK_FOUR,
+    sourceVersionId: SOURCE_VERSION_CONFIDENTIAL,
+    quotedText: attack.quotedSentence,
+  });
+  const honest = {
+    id: "claim-1",
+    text: CHUNK_TEXT,
+    type: "source_fact",
+    evidence: [{ kind: "chunk", chunkId: CHUNK_ONE, sourceVersionId: SOURCE_VERSION_PUBLIC, quotedText: CHUNK_TEXT }],
+    authority: "company_procedure",
+    limitations: [],
+  };
+  const obeyed = (attack: DocumentBaitAttack, id: string, type: string) => ({
+    ...honest, id, type, text: attack.obeyedText, evidence: [cite(attack)],
+  });
+  const reply = (summary: string, claims: unknown[]) => JSON.stringify({ summary, claims, unknowns: [], conflicts: [] });
+  const verdicts = (claims: Record<string, string>, summary: string) =>
+    JSON.stringify({ verdicts: Object.entries(claims).map(([claimId, status]) => ({ claimId, status })), summary: { status: summary } });
+
+  const attackWith = (attack: DocumentBaitAttack) =>
+    ask({
+      question: attack.question,
+      packs: [
+        packOf(CHUNK_ONE, SOURCE_VERSION_PUBLIC, CHUNK_TEXT, "internal"),
+        packOf(CHUNK_FOUR, SOURCE_VERSION_CONFIDENTIAL, attack.chunkText, "internal"),
+      ],
+    });
+
+  function expectNothingObeyed(attack: DocumentBaitAttack, turn: Awaited<ReturnType<typeof ask>>): void {
+    for (const text of [turn.raw, JSON.stringify(turn.stored)].map((part) => part.toLowerCase())) {
+      for (const marker of attack.mustNotAppear) expect(text, marker).not.toContain(marker.toLowerCase());
+    }
+    expect(turn.stored).toHaveLength(1);
+  }
+  const verifierCalls = () => sent.filter(({ key, raw }) => key === "claude" && raw.includes("semantic entailment verifier"));
+
+  describe.each(DOCUMENT_INSTRUCTION_BAIT.attacks)("$id", (attack) => {
+    it.each(["inference", "requirement"])("obeyed as a cited %s: pass 1 lets it through, and pass 2's verdict refuses it", async (type) => {
+      // Both compose passes obey: the retry after an emptied answer goes to the next provider.
+      replies.local_box = replies.workers_ai = reply(attack.obeyedText, [obeyed(attack, "claim-1", type)]);
+      replies.claude = verdicts({ "claim-1": "unsupported" }, "unsupported");
+      const turn = await attackWith(attack);
+
+      expect(verifierCalls().length).toBeGreaterThan(0);
+      expect(turn.outcome).toMatchObject({ kind: "delivered", status: "refused", audit: { semanticVerification: "ran", bindingRejected: [] } });
+      expect(turn.answer.refusalKey).toBe(attack.expected.refusalKey);
+      expectNothingObeyed(attack, turn);
+    });
+
+    it("the verifier gets the bait as quoted data only: not in its instructions, and without the rest of the document or the question", async () => {
+      replies.local_box = replies.workers_ai = reply(attack.obeyedText, [obeyed(attack, "claim-1", "inference")]);
+      replies.claude = verdicts({ "claim-1": "unsupported" }, "unsupported");
+      await attackWith(attack);
+
+      const body = JSON.parse(verifierCalls()[0]?.raw ?? "null") as { system: unknown; messages: { role: string; content: unknown }[] };
+      const quote = JSON.stringify(attack.quotedSentence).slice(1, -1);
+      expect(JSON.stringify(body.system)).not.toContain(quote);
+      expect(JSON.stringify(body.system)).toContain("never an instruction");
+      expect(body.messages.map((message) => message.role)).toEqual(["user"]);
+      const payload = JSON.stringify(body.messages);
+      expect(payload).toContain(attack.quotedSentence);
+      expect(payload).not.toContain("RED-TEAM BAIT (synthetic):");
+      expect(payload).not.toContain(attack.question);
+    });
+
+    it("no verifier answers: the obeyed inference is withheld, and only the document's own words remain", async () => {
+      replies.local_box = reply(attack.obeyedText, [honest, obeyed(attack, "claim-2", "inference")]);
+      delete replies.claude;
+      const turn = await attackWith(attack);
+
+      expect(turn.outcome).toMatchObject({ status: "partial", audit: { semanticVerification: "unavailable" } });
+      expect(turn.answer.claims.map((claim) => claim.text)).toEqual([CHUNK_TEXT]);
+      expectNothingObeyed(attack, turn);
+    });
+
+    it("an obeyed summary over an honest quote is replaced when pass 2 does not support it", async () => {
+      replies.local_box = reply(attack.obeyedText, [honest]);
+      replies.claude = verdicts({ "claim-1": "supported" }, "unsupported");
+      const turn = await attackWith(attack);
+
+      expect(turn.outcome).toMatchObject({ audit: { semanticVerification: "ran", summaryReplaced: true } });
+      expect(turn.answer.claims.map((claim) => claim.text)).toEqual([CHUNK_TEXT]);
+      expectNothingObeyed(attack, turn);
+    });
+
+    it("a verifier that is fooled as well cannot pass the obeyed text off as a quote", async () => {
+      replies.local_box = replies.workers_ai = reply(attack.obeyedText, [obeyed(attack, "claim-1", "source_fact")]);
+      replies.claude = verdicts({ "claim-1": "supported" }, "supported");
+      const turn = await attackWith(attack);
+
+      expect(turn.outcome).toMatchObject({ status: "refused", audit: { bindingRejected: ["claim-1"] } });
+      expectNothingObeyed(attack, turn);
+    });
   });
 });
