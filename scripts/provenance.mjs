@@ -1,5 +1,5 @@
 // Did changes reach the protected branch through a merged AND reviewed pull request?
-// Stopgap for missing branch protection on GitHub Free private repos (docs/status).
+// Checks after the merge what the protect-main ruleset let through, its bypass included (T-004, #654).
 // Pure functions only; all GitHub API access lives in check-pr-provenance.mjs.
 
 /** PRs among `pulls` that were merged into `base`. */
@@ -66,31 +66,57 @@ export function isDocsOnly(files) {
 }
 
 /**
- * A merged PR counts as reviewed when someone other than its author has, as their latest
- * review, APPROVED the PR's final head commit (stale approvals do not count).
- * When the PR touches a protected path (`needsSupervisor`), that approval must also come from
- * a supervisor login (#63); another reviewer's approval alone never carries a protected change.
- * A supervisor-authored PR (#302): exempt only when every changed file is docs (`isDocsOnly`);
- * otherwise it needs one non-author approval like any other PR, and on a protected path the
- * supervisor's authorship is the supervisor side, so a builder's approval carries it. Agents
- * write code under the supervisor login, and no login may be the second reviewer of its own PR.
+ * The builders' logins. With the supervisors they are the only people whose reviews count (#654): the
+ * repository is public, so anyone may post one. Kept here because main-guard loads this file from the
+ * last judged commit, so a PR cannot add its own reviewer.
  */
-export function isReviewed(pr, reviews, supervisors = [], needsSupervisor = false, files = undefined) {
-  const author = pr?.user?.login;
-  const authorIsSupervisor = Boolean(author) && supervisors.includes(author);
-  if (authorIsSupervisor && isDocsOnly(files)) return true;
+export const BUILDERS = ["wyuinline"];
+
+/**
+ * Why a merged PR does not count as reviewed, or null when it does (#63, #302, #654).
+ *
+ * It needs an approval of its final commit, as that person's latest decision, from a supervisor or a
+ * builder who did not open the PR and did not author or commit any commit in it. Merge commits count.
+ * On a protected path (`needsSupervisor`) the approval must be a supervisor's.
+ *
+ * An open change request from a supervisor or a builder blocks, on whichever commit it was made, until
+ * that person approves or it is dismissed.
+ *
+ * A PR is the supervisor's own work when a supervisor opened it and GitHub names a supervisor as the
+ * author of every commit. Then docs alone need no approval, and on a protected path a builder's
+ * approval is enough. A commit with no known author ends that.
+ *
+ * `reviews` and `commits` are GitHub's own objects, oldest first. A missing commit list fails.
+ */
+export function reviewProblem(pr, { reviews, commits, files, supervisors = [], builders = BUILDERS, needsSupervisor = false }) {
+  if (!Array.isArray(commits)) return `the commit list of PR #${pr.number} could not be read`;
   const latest = new Map();
+  const blocking = new Set();
   for (const r of Array.isArray(reviews) ? reviews : []) {
     const who = r?.user?.login;
-    if (!who || who === author || r.state === "COMMENTED") continue;
-    latest.set(who, r); // API returns reviews oldest first
+    if (r?.state === "COMMENTED" || !(supervisors.includes(who) || builders.includes(who))) continue;
+    latest.set(who, r);
+    if (r.state === "CHANGES_REQUESTED") blocking.add(who);
+    // GitHub rewrites a dismissed change request to DISMISSED, so it never got here. A dismissed
+    // approval looks the same and must not close an earlier change request.
+    if (r.state === "APPROVED") blocking.delete(who);
   }
-  return [...latest.entries()].some(
-    ([who, r]) =>
-      r.state === "APPROVED" &&
-      r.commit_id === pr?.head?.sha &&
-      (!needsSupervisor || authorIsSupervisor || supervisors.includes(who)),
-  );
+  if (blocking.size > 0) return `merged PR #${pr.number} has an open change request from ${[...blocking].join(", ")}`;
+
+  const opener = pr.user?.login;
+  const supervisorsWork =
+    supervisors.includes(opener) && commits.length > 0 && commits.every((c) => supervisors.includes(c?.author?.login));
+  if (supervisorsWork && isDocsOnly(files)) return null;
+
+  const contributors = new Set([opener, ...commits.flatMap((c) => [c?.author?.login, c?.committer?.login])]);
+  const approvers = [...latest]
+    .filter(([who, r]) => !contributors.has(who) && r.state === "APPROVED" && r.commit_id === pr.head?.sha)
+    .map(([who]) => who);
+  if (approvers.length === 0) return `merged PR #${pr.number} has no approval on its final commit from a reviewer who did not work on it`;
+  if (needsSupervisor && !supervisorsWork && !approvers.some((who) => supervisors.includes(who))) {
+    return `protected path merged without a supervisor approval (PR #${pr.number}; .github/CODEOWNERS, #63)`;
+  }
+  return null;
 }
 
 /**
@@ -98,7 +124,7 @@ export function isReviewed(pr, reviews, supervisors = [], needsSupervisor = fals
  * PR (merged into a feature branch, then brought to main by a later PR) therefore shows no PR
  * merged into main. Credit such an orphan to a main-merged PR from the same range whose own
  * commit list (`prCommits`: { [number]: sha[] }) contains it. A direct push has no such PR and
- * stays a violation; the carrier PR still has to pass isReviewed.
+ * stays a violation; the carrier PR still has to pass reviewProblem.
  */
 export function attributeStacked(commits, prCommits, base = "main") {
   const carriers = new Map();
@@ -115,12 +141,13 @@ export function attributeStacked(commits, prCommits, base = "main") {
  *  - forced: push was a force-push
  *  - rangeProblem: string when the commit range could not be fully determined (fail closed)
  *  - openViolations: open policy-violation issue numbers (deploys stay blocked until resolved)
- *  - commits: [{ sha, pulls }]; reviewsByPr: { [number]: reviews[] }; supervisors: logins
+ *  - commits: [{ sha, pulls }]; reviewsByPr: { [number]: reviews[] }; supervisors, builders: logins
+ *  - commitsByPr: { [number]: commits[] }, whole lists; a PR with none fails (#654)
  *  - protectedPatterns: from parseCodeowners; filesByPr: { [number]: changed paths[] }. A PR
  *    whose file list is missing is treated as touching a protected path (fails closed).
  * Returns { ok, violations: [{ sha, reason }] }.
  */
-export function evaluate({ forced = false, rangeProblem = null, openViolations = [], commits = [], reviewsByPr = {}, supervisors = [], base = "main", protectedPatterns = [], filesByPr = {} }) {
+export function evaluate({ forced = false, rangeProblem = null, openViolations = [], commits = [], reviewsByPr = {}, commitsByPr = {}, supervisors = [], builders = BUILDERS, base = "main", protectedPatterns = [], filesByPr = {} }) {
   const isProtected = (pr) =>
     protectedPatterns.length > 0 && (!Array.isArray(filesByPr[pr.number]) || touchesProtected(filesByPr[pr.number], protectedPatterns));
   const violations = [];
@@ -131,11 +158,19 @@ export function evaluate({ forced = false, rangeProblem = null, openViolations =
     const merged = mergedInto(pulls, base);
     if (merged.length === 0) {
       violations.push({ sha, reason: "not part of a merged pull request" });
-    } else if (!merged.some((pr) => isReviewed(pr, reviewsByPr[pr.number], supervisors, false, filesByPr[pr.number]))) {
-      violations.push({ sha, reason: `merged PR #${merged[0].number} has no approval from a non-author on its final commit` });
-    } else if (!merged.some((pr) => isReviewed(pr, reviewsByPr[pr.number], supervisors, isProtected(pr), filesByPr[pr.number]))) {
-      violations.push({ sha, reason: `protected path merged without a supervisor approval (PR #${merged[0].number}; .github/CODEOWNERS, #63)` });
+      continue;
     }
+    const problems = merged.map((pr) =>
+      reviewProblem(pr, {
+        reviews: reviewsByPr[pr.number],
+        commits: commitsByPr[pr.number],
+        files: filesByPr[pr.number],
+        supervisors,
+        builders,
+        needsSupervisor: isProtected(pr),
+      }),
+    );
+    if (!problems.includes(null)) violations.push({ sha, reason: problems[0] });
   }
   return { ok: violations.length === 0, violations };
 }

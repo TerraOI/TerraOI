@@ -36,6 +36,14 @@ const INVITATION_ROWS = z.array(
   }),
 );
 
+const PROJECT_ROWS = z.array(
+  z.object({ id: UUID, key: z.string().min(1), name: z.string().min(1), visibility: PROJECT_VISIBILITY }),
+);
+const PERSON_ROW = z.object({ user_id: UUID, display_name: z.string().nullable(), email: z.string().nullable() });
+const PROJECT_MEMBER_ROWS = z.array(
+  PERSON_ROW.extend({ membership_status: z.enum(["invited", "active", "suspended", "removed"]) }),
+);
+
 /**
  * `23514` is a plain check_violation. Only the revoke RPC raises it to mean "this would remove the
  * last admin" (#202 / FAQ-0014); for every other RPC it is an ordinary refused value.
@@ -95,6 +103,20 @@ export interface PendingInvitation {
   createdAt: string;
 }
 export type ListInvitationsOutcome = { ok: true; invitations: PendingInvitation[] } | AdminRpcFailure;
+
+/** An active project, as an admin sees it: also one they are not in (#559). */
+export type AdminProject = z.infer<typeof PROJECT_ROWS>[number];
+/** Name and email, for a holder of `projects.admin` only (#559). */
+export interface AdminPerson {
+  userId: string;
+  displayName: string | null;
+  email: string | null;
+}
+/** `status` is of their membership of the organisation. Only an active one can use the project. */
+export type ProjectMember = AdminPerson & { status: "invited" | "active" | "suspended" | "removed" };
+export type ListProjectsOutcome = { ok: true; projects: AdminProject[] } | AdminRpcFailure;
+export type ListProjectMembersOutcome = { ok: true; members: ProjectMember[] } | AdminRpcFailure;
+export type ListActiveMembersOutcome = { ok: true; people: AdminPerson[] } | AdminRpcFailure;
 
 /** Fixed employee-safe messages: no SQLSTATE, table, host or tenant name. */
 export const SAFE_ADMIN_RPC_MESSAGE: Record<AdminRpcFailureKind, string> = {
@@ -165,6 +187,10 @@ function mapTenantRpcFailure(rpc: string, failure: TenantRpcFailure): AdminRpcFa
   }
 }
 
+function personOf(row: z.infer<typeof PERSON_ROW>): AdminPerson {
+  return { userId: row.user_id, displayName: row.display_name, email: row.email };
+}
+
 function parseUuidReturn(data: unknown): AdminCreateOutcome {
   const parsed = UUID.safeParse(data);
   if (!parsed.success) {
@@ -228,7 +254,7 @@ export interface InviteMemberInput {
   tokenHash: string;
 }
 
-export interface ListInvitationsInput {
+export interface AdminReadInput {
   context: TenantContext;
   accessToken: string;
 }
@@ -237,7 +263,10 @@ export interface AdminRpcClient {
   grantMembershipRole(input: MemberRoleInput): Promise<AdminVoidOutcome>;
   revokeMembershipRole(input: MemberRoleInput): Promise<AdminVoidOutcome>;
   inviteMember(input: InviteMemberInput): Promise<AdminVoidOutcome>;
-  listInvitations(input: ListInvitationsInput): Promise<ListInvitationsOutcome>;
+  listInvitations(input: AdminReadInput): Promise<ListInvitationsOutcome>;
+  listProjects(input: AdminReadInput): Promise<ListProjectsOutcome>;
+  listProjectMembers(input: AdminReadInput & { projectId: string }): Promise<ListProjectMembersOutcome>;
+  listActiveMembers(input: AdminReadInput): Promise<ListActiveMembersOutcome>;
   createProject(input: CreateProjectInput): Promise<AdminCreateOutcome>;
   addProjectMember(input: ProjectMemberInput): Promise<AdminVoidOutcome>;
   removeProjectMember(input: ProjectMemberInput): Promise<AdminVoidOutcome>;
@@ -261,6 +290,21 @@ export function createAdminRpcClient(deps: AdminRpcDeps): AdminRpcClient {
     const outcome = await withTenantRpc(context, name, args, accessToken, config);
     if (!outcome.ok) return mapTenantRpcFailure(name, outcome);
     return { ok: true };
+  }
+
+  /** An unexpected body is a failure, never an empty list: "none" and "unknown" differ. */
+  async function readRows<T>(
+    input: AdminReadInput,
+    name: string,
+    args: Record<string, unknown>,
+    schema: z.ZodType<T>,
+  ): Promise<{ ok: true; rows: T } | AdminRpcFailure> {
+    const outcome = await withTenantRpc(input.context, name, args, input.accessToken, config);
+    if (!outcome.ok) return mapTenantRpcFailure(name, outcome);
+    const rows = schema.safeParse(outcome.data);
+    return rows.success
+      ? { ok: true, rows: rows.data }
+      : { ok: false, kind: "backend_failure", message: SAFE_ADMIN_RPC_MESSAGE.backend_failure };
   }
 
   return {
@@ -302,22 +346,11 @@ export function createAdminRpcClient(deps: AdminRpcDeps): AdminRpcClient {
     },
 
     async listInvitations(input) {
-      const outcome = await withTenantRpc(
-        input.context,
-        "list_invitations_v1",
-        {},
-        input.accessToken,
-        config,
-      );
-      if (!outcome.ok) return mapTenantRpcFailure("list_invitations_v1", outcome);
-      // An unexpected body is a failure, never an empty list: "none" and "unknown" differ.
-      const rows = INVITATION_ROWS.safeParse(outcome.data);
-      if (!rows.success) {
-        return { ok: false, kind: "backend_failure", message: SAFE_ADMIN_RPC_MESSAGE.backend_failure };
-      }
+      const read = await readRows(input, "list_invitations_v1", {}, INVITATION_ROWS);
+      if (!read.ok) return read;
       return {
         ok: true,
-        invitations: rows.data.map((row) => ({
+        invitations: read.rows.map((row) => ({
           id: row.id,
           email: row.email,
           roleId: row.role_id,
@@ -325,6 +358,26 @@ export function createAdminRpcClient(deps: AdminRpcDeps): AdminRpcClient {
           createdAt: new Date(row.created_at).toISOString(),
         })),
       };
+    },
+
+    async listProjects(input) {
+      const read = await readRows(input, "list_admin_projects_v1", {}, PROJECT_ROWS);
+      return read.ok ? { ok: true, projects: read.rows } : read;
+    },
+
+    async listProjectMembers(input) {
+      if (!UUID.safeParse(input.projectId).success) {
+        return { ok: false, kind: "validation", message: SAFE_ADMIN_RPC_MESSAGE.validation };
+      }
+      const args = { p_project_id: input.projectId };
+      const read = await readRows(input, "list_project_members_v1", args, PROJECT_MEMBER_ROWS);
+      if (!read.ok) return read;
+      return { ok: true, members: read.rows.map((row) => ({ ...personOf(row), status: row.membership_status })) };
+    },
+
+    async listActiveMembers(input) {
+      const read = await readRows(input, "list_active_members_v1", {}, z.array(PERSON_ROW));
+      return read.ok ? { ok: true, people: read.rows.map(personOf) } : read;
     },
 
     async createProject(input) {
