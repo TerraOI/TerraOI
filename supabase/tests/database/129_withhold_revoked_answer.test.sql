@@ -175,7 +175,7 @@ create function pg_temp.complete_audited(p_run uuid, p_answer jsonb) returns tex
 language plpgsql security invoker as $fn$
 begin
   perform pg_temp.commit_answer(p_run, p_answer);
-  return public.chat_complete_run_v1('11111111-1111-4111-8111-111111111111', p_run, p_answer) ->> 'status';
+  return public.chat_complete_run_v2('11111111-1111-4111-8111-111111111111', p_run, p_answer, null, null, null) ->> 'status';
 end;
 $fn$;
 
@@ -190,8 +190,8 @@ set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a4';
 select pg_temp.try_clear_scope();
 
 insert into t_setup values ('conversation', pg_temp.try_sql($q$
-  select public.chat_ensure_conversation_v1('11111111-1111-4111-8111-111111111111',
-    '129a0000-0000-4000-8000-000000000001', 'uav-doc-expert', null)::text $q$));
+  select public.chat_ensure_conversation_v2('11111111-1111-4111-8111-111111111111',
+    '129a0000-0000-4000-8000-000000000001', 'uav-doc-expert', null) ->> 'id' $q$));
 insert into t_setup values ('q1', pg_temp.try_sql($q$
   select public.chat_append_user_message_v1('11111111-1111-4111-8111-111111111111',
     '129a0000-0000-4000-8000-000000000001', 'c129-q1', 'Synthetic Site A question.', 'internal')::text $q$));
@@ -227,8 +227,8 @@ select is((select string_agg(case when result like 'error:%' then step || '=' ||
 -- that kind (#629), and the read rule must still hide such a row.
 create temp table t_mixed (step text primary key, result text);
 insert into t_mixed values ('conversation', pg_temp.try_sql($q$
-  select public.chat_ensure_conversation_v1('11111111-1111-4111-8111-111111111111',
-    '129a0000-0000-4000-8000-000000000002', 'uav-doc-expert', null)::text $q$));
+  select public.chat_ensure_conversation_v2('11111111-1111-4111-8111-111111111111',
+    '129a0000-0000-4000-8000-000000000002', 'uav-doc-expert', null) ->> 'id' $q$));
 insert into t_mixed values ('q3', pg_temp.try_sql($q$
   select public.chat_append_user_message_v1('11111111-1111-4111-8111-111111111111',
     '129a0000-0000-4000-8000-000000000002', 'c129-q3', 'Synthetic mixed question.', 'internal')::text $q$));

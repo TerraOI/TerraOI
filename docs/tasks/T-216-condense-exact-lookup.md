@@ -29,7 +29,7 @@ Plan refs: §8.1 steps 4–5, §8.2, §12.4 (per-task chains), §16 (retrieval r
     - No role can read the columns and no function returns them. A reader added later needs the access check of the earlier answers. It must also work out the class again, because a class raise does not reach this text.
     - Erasing the conversation removes it. Erasing a document empties it in every conversation with an answer that cited the document, and such a conversation stores none afterwards.
     - The run log still holds only how it was made (`searchRewrite`), never the words (#909).
-  - **Owed after the deploy:** revoke `chat_complete_run_v1` from signed-in users, once no Worker calls it.
+  - Signed-in users can no longer call `chat_complete_run_v1` (`20261228150000_drop_old_chat_functions.sql`, pgTAP `035` 120).
 
 ## Supervisor rulings to apply (2026-11-09)
 These supersede anything below that disagrees.

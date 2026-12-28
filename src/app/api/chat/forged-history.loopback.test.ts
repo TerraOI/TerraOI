@@ -491,7 +491,7 @@ describe("chatRequest with the production run deps, over two sockets", () => {
   });
 
   it("a foreign conversation refused with 42501 is a 403 before any stream opens, with no diagnosis", { timeout: 5_000 }, async () => {
-    // chat_ensure_conversation_v1 raises 42501 for an id another user or tenant holds (#459 ruling).
+    // chat_ensure_conversation_v2 raises 42501 for an id another user or tenant holds (#459 ruling).
     ensureOverride = {
       status: 403,
       body: JSON.stringify({

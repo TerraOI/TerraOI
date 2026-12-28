@@ -166,7 +166,7 @@ language sql as $$
       v_question uuid;
     begin
       perform set_config('request.jwt.claim.sub', '00000000-0000-4000-8000-0000000000a4', true);
-      perform public.chat_ensure_conversation_v1(v_org, v_conversation, 'uav-doc-expert', null);
+      perform public.chat_ensure_conversation_v2(v_org, v_conversation, 'uav-doc-expert', null);
       v_question := public.chat_append_user_message_v1(v_org, v_conversation, 'c166-%1$s', 'Synthetic question.', 'public');
       perform public.chat_start_run_v1(v_org, v_run, v_conversation, 'idem-166-%1$s', 'uav-doc-expert', v_question, 'public');
       perform run_audit.append_attempt_v1(v_org, v_run, v_run::text || ':1:compose', 'local_box', 1, 'small', 'answered',
@@ -181,7 +181,7 @@ $$;
 create function pg_temp.complete_sql(p_n integer) returns text
 language sql as $$
   select format($q$
-    select public.chat_complete_run_v1('11111111-1111-4111-8111-111111111111', %L, %L::jsonb) ->> 'dataClass'
+    select public.chat_complete_run_v2('11111111-1111-4111-8111-111111111111', %L, %L::jsonb, null, null, null) ->> 'dataClass'
   $q$, 'c9380000-0000-4000-8000-00000000000' || p_n, pg_temp.answer(p_n))
 $$;
 

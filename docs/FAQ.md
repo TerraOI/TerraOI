@@ -121,7 +121,7 @@ Source: PR #1 · Date: 2026-11-05 · Applies to: Lane 1
 Source: #42 · Date: 2026-12-28 · Applies to: Lane 1, T-102, T-201
 
 ### FAQ-0035: What does a stored chat answer prove?
-**Answer:** That the server committed exactly that answer to the run audit before it was stored. `run_audit.commit_run_v1` stores the SHA-256 of the final answer, and `chat_complete_run_v1` refuses (`42501`) an answer whose SHA-256 differs. A member can call `chat_complete_run_v1`, but not the commit. Three limits:
+**Answer:** That the server committed exactly that answer to the run audit before it was stored. `run_audit.commit_run_v1` stores the SHA-256 of the final answer, and `chat_complete_run_v1` refuses (`42501`) an answer whose SHA-256 differs. A member can reach it through `chat_complete_run_v2`, but cannot make the commit. Three limits:
 - **It does not prove that the answer is right.** That is the verifier's job.
 - **An `unavailable` answer with no commit proves nothing.** It is accepted when it has no claims, because chat stores one when no audit store is bound. Its text may be the member's own.
 - **Answers stored before migration `20261224100000` were not checked.** Their commit, if there is one, holds an old `fp:` fingerprint.

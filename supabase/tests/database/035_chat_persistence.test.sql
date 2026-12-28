@@ -104,8 +104,8 @@ create function pg_temp.ensure_conversation(p_organisation_id uuid, p_conversati
 returns text language plpgsql security invoker as $fn$
 begin
   begin
-    return public.chat_ensure_conversation_v1(p_organisation_id, p_conversation_id,
-                                              p_expert_key, p_project_id)::text;
+    return public.chat_ensure_conversation_v2(p_organisation_id, p_conversation_id,
+                                              p_expert_key, p_project_id) ->> 'id';
   exception when others then
     return 'error:' || sqlstate;
   end;
@@ -144,7 +144,7 @@ create function pg_temp.complete_run(p_organisation_id uuid, p_run_id uuid, p_an
 returns text language plpgsql security invoker as $fn$
 begin
   begin
-    return public.chat_complete_run_v1(p_organisation_id, p_run_id, p_answer)::text;
+    return public.chat_complete_run_v2(p_organisation_id, p_run_id, p_answer, null, null, null)::text;
   exception when others then
     return 'error:' || sqlstate;
   end;
@@ -366,7 +366,7 @@ $fn$;
 --   T-203         91-97 add no row: they list the conversations above as a2, a4 and a1
 --   #628, #629    conversation 4a000000-…-020 (a2), runs 4b000000-…-021 to …026
 --   #680          conversations 4a000000-…-030 (a4, Site A), …031 (a4, no project), …032 (a2, refused)
-select plan(118);
+select plan(120);
 
 -- ================================================================ 1-8 the shape of the surface
 -- 1-4 a red run here says "the migration did not land", which is a different diagnosis from "the
@@ -484,8 +484,8 @@ select is_empty($$
 -- functions are named with the same regprocedure literals 001 rule 32 lists, resolved to oids, and the
 -- assertion counts matches rather than comparing printed text.
 -- `n/m` is the whole assertion: m counts every chat function authenticated can execute, n counts how
--- many of those are one of the ten named here (the same regprocedure literals 001 rule 32 lists). A
--- guard or trigger function gaining EXECUTE makes it 10/11; a lost grant makes it 9/10. Counting by oid
+-- many of those are one of the eight named here (the same regprocedure literals 001 rule 32 lists). A
+-- guard or trigger function gaining EXECUTE makes it 8/9; a lost grant makes it 7/8. Counting by oid
 -- rather than by the rendered signature text keeps it independent of how a version chooses to print
 -- argument names.
 select is(
@@ -500,9 +500,7 @@ select is(
       where n.nspname = 'public' and p.prokind = 'f'
         and p.oid = any (array[
                 'public.chat_append_user_message_v1(uuid, uuid, text, text, text)',
-                'public.chat_complete_run_v1(uuid, uuid, jsonb)',
                 'public.chat_complete_run_v2(uuid, uuid, jsonb, text, text, text)',
-                'public.chat_ensure_conversation_v1(uuid, uuid, text, uuid)',
                 'public.chat_ensure_conversation_v2(uuid, uuid, text, uuid)',
                 'public.chat_get_run_v1(uuid, uuid)',
                 'public.chat_list_conversations_v1(uuid, integer)',
@@ -517,8 +515,8 @@ select is(
        join pg_namespace n on n.oid = p.pronamespace
       where n.nspname = 'public' and p.proname like 'chat_%' and p.prokind = 'f'
         and has_function_privilege('anon', p.oid, 'EXECUTE')),
-  '10/10 anon:0',
-  '13 exactly the nine scoped RPCs and the withhold helper are executable by authenticated and no guard or trigger function '
+  '8/8 anon:0',
+  '13 exactly the seven scoped RPCs and the withhold helper are executable by authenticated and no guard or trigger function '
   || 'is, and anon holds none of them. Those signatures are the rows added to '
   || '001_function_privileges.test.sql rule 32 in the same PR (#60, FAQ-0010)');
 
@@ -1032,7 +1030,7 @@ select is(pg_temp.ensure_conversation('11111111-1111-4111-8111-111111111111',
 
 -- The actor changes here: a1 is the company1 user the seed gives the `admin` role key (seed.sql:85-87),
 -- and that role (31000000-0000-4000-8000-000000000002, seed.sql:66 and 74-76) holds no chat.ask row,
--- while a2's `member` role (31000000-...-001, seed.sql:71) does. Probing chat_ensure_conversation_v1 rather than append_message keeps the assertion honest:
+-- while a2's `member` role (31000000-...-001, seed.sql:71) does. Probing chat_ensure_conversation_v2 rather than append_message keeps the assertion honest:
 -- that RPC has no owner check at all, so a 42501 can only come from public.chat_actor_may_ask. An
 -- append into a2's conversation would pass on the owner check even with the permission gate deleted.
 reset role;
@@ -1181,7 +1179,7 @@ select is(pg_temp.ensure_conversation('11111111-1111-4111-8111-111111111111',
           pg_temp.ensure_conversation('11111111-1111-4111-8111-111111111111',
                                       '4a000000-0000-4000-8000-000000000005', 'uav-doc-expert', null),
   'error:42501|error:42501',
-  '79 chat_ensure_conversation_v1 with another user''s conversation id, or another tenant''s id under '
+  '79 chat_ensure_conversation_v2 with another user''s conversation id, or another tenant''s id under '
   || 'the caller''s own scope, is 42501: neither adopted nor re-pointed (#459)');
 
 -- ================================================================ 80-81 #679: each run names its question
@@ -1436,7 +1434,7 @@ select is(pg_temp.list_conversation_ids('11111111-1111-4111-8111-111111111111', 
   || 'colleagues'': there is no admin view in this read');
 
 -- ================================================================ 98-108 #628, #629: what may be stored
--- 20261224100000_answer_commit_proof.sql. A member can call chat_complete_run_v1 directly, so an answer
+-- 20261224100000_answer_commit_proof.sql. A member can call chat_complete_run_v2 directly, so an answer
 -- is stored only when it is the one the server committed to the run audit. a2 asks; the version
 -- 71…001 is readable to a2, so no refusal here comes from the citation check.
 reset role;
@@ -1634,7 +1632,7 @@ select is(
   '41000000-0000-4000-8000-000000000001 permitted=false',
   '113 after the caller leaves the project, the stored project is unchanged and never becomes none');
 select is(pg_temp.stored_project('4a000000-0000-4000-8000-000000000030', '41000000-0000-4000-8000-000000000001'),
-  'error:42501', '114 and naming that project is refused by v1''s own check');
+  'error:42501', '114 and naming that project is refused, as for a new conversation');
 
 set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a2';
 select pg_temp.try_clear_scope();
@@ -1678,6 +1676,14 @@ select ok((select n > 2 and ids = (
              from t_newest_first),
   '118 the list is the caller''s own conversations, newest first');
 reset role;
+
+-- ================================================================ 119-120 the older functions (T-104, T-216)
+select ok(to_regprocedure('public.chat_ensure_conversation_v1(uuid, uuid, text, uuid)') is null,
+  '119 chat_ensure_conversation_v1 is gone: no Worker calls it');
+select is((select string_agg(r.rolname, ',' order by r.rolname) from pg_roles r
+            where r.rolname in ('anon', 'authenticated', 'service_role')
+              and has_function_privilege(r.rolname, 'public.chat_complete_run_v1(uuid, uuid, jsonb)', 'execute')), null,
+  '120 no request role completes a run through chat_complete_run_v1, which takes no search text');
 
 select * from finish();
 rollback;
