@@ -1,9 +1,9 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
 
 import { ROUTED_HOST_HEADER } from "@/platform/tenancy/page-host";
 
-import proxy, { routedHostHeaders } from "./proxy";
+import proxy, { contentSecurityPolicy, routedHostHeaders } from "./proxy";
 
 // ADR-0006, rule 1: `src/proxy.ts` reads the host off `new URL(request.url).host`, **deletes any
 // inbound `x-toi-routed-host`**, and sets it fresh. A client can never supply the value, because
@@ -106,5 +106,60 @@ describe("proxy(request) (ADR-0006 rule 1, Next half)", () => {
     });
     const res = proxy(request);
     expect(res.headers.get(`x-middleware-request-${ROUTED_HOST_HEADER}`)).toBe("company2.terraoi.app");
+  });
+});
+
+describe("the script policy (#900)", () => {
+  const CONTEXT = Symbol.for("__cloudflare-context__");
+  const answer = (path: string, headers: Record<string, string> = {}) =>
+    proxy(new NextRequest(`https://company1.terraoi.app${path}`, { headers }));
+  const policyOf = (path: string, headers?: Record<string, string>) =>
+    answer(path, headers).headers.get("content-security-policy") ?? "";
+  const nonceOf = (policy: string) => /'nonce-([^']+)'/.exec(policy)?.[1];
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    Reflect.deleteProperty(globalThis, CONTEXT);
+  });
+
+  it("allows no inline script and no eval, and gives each response a new nonce of 16 random bytes", () => {
+    const [first, second] = [policyOf("/login"), policyOf("/login")];
+    const scripts = first.split("; ").find((directive) => directive.startsWith("script-src"));
+    expect(scripts).toBe(`script-src 'nonce-${nonceOf(first)}' 'strict-dynamic'`);
+    expect(atob(nonceOf(first) ?? "")).toHaveLength(16);
+    expect(nonceOf(second)).not.toBe(nonceOf(first));
+  });
+
+  it("gives the page the same policy as the browser, and drops one that the client sent", () => {
+    const response = answer("/login", { "content-security-policy": "script-src 'nonce-forged'" });
+    const sent = response.headers.get("content-security-policy");
+    expect(response.headers.get("x-middleware-request-content-security-policy")).toBe(sent);
+    expect(sent).not.toContain("forged");
+  });
+
+  it("lets a page connect to the configured Storage origin and no other", () => {
+    const connect = () => policyOf("/knowledge/upload").split("; ").find((directive) => directive.startsWith("connect-src"));
+    expect(connect()).toBe("connect-src 'self'");
+    Reflect.set(globalThis, CONTEXT, { env: { SUPABASE_URL: "https://synthetic.supabase.co/" }, ctx: {}, cf: {} });
+    expect(connect()).toBe("connect-src 'self' https://synthetic.supabase.co");
+    Reflect.set(globalThis, CONTEXT, { env: { SUPABASE_URL: "not a url; script-src *" }, ctx: {}, cf: {} });
+    expect(connect()).toBe("connect-src 'self'");
+  });
+
+  it("allows eval in development only", () => {
+    vi.stubEnv("NODE_ENV", "development");
+    expect(contentSecurityPolicy({ nonce: "n", storage: null })).toContain("'unsafe-eval'");
+    vi.stubEnv("NODE_ENV", "production");
+    expect(contentSecurityPolicy({ nonce: "n", storage: null })).not.toContain("'unsafe-eval'");
+  });
+
+  it.each(["/brand-assets/1/logo.svg", "/api/evidence/x", "/api/knowledge/review/file/x"])(
+    "sets none on %s, which has its own in next.config.ts", (path) => {
+      expect(policyOf(path)).toBe("");
+      expect(answer(path).headers.get(`x-middleware-request-${ROUTED_HOST_HEADER}`)).toBe("company1.terraoi.app");
+    });
+
+  it.each(["/", "/brand-assets", "/api/evidence", "/api/knowledge/review/text"])("sets one on %s", (path) => {
+    expect(nonceOf(policyOf(path))).toBeDefined();
   });
 });

@@ -212,6 +212,21 @@ describe("EvidencePicker, choosing a quote", () => {
     expect(box.value).toBe(TEXT);
   });
 
+  it("refuses an edit from the moment a passage is in the page", async () => {
+    const refused: boolean[] = [];
+    const watcher = new MutationObserver(() => {
+      const box = document.querySelector("textarea");
+      if (box === null || refused.length > 0) return;
+      const edit = new InputEvent("beforeinput", { inputType: "insertText", bubbles: true, cancelable: true });
+      box.dispatchEvent(edit);
+      refused.push(edit.defaultPrevented);
+    });
+    watcher.observe(document.body, { childList: true, subtree: true });
+    await openFirst();
+    watcher.disconnect();
+    expect(refused).toEqual([true]);
+  });
+
   it("takes the selected text exactly, with its place, and can remove it", async () => {
     await openFirst();
     select(0, 19, 61);
