@@ -182,9 +182,9 @@ Security claims use the loopback harness: 127.0.0.1, `listen(0)`, one listener p
 **PR-3a/3b/3c (catalog and definitions)**
 - [x] positive: a granted, `published` expert resolves through `resolveAuthorizedExpert`, with the definition, compose policy and instruction from the D-3 source, not `PROVISIONAL_EXPERTS`
       — `expert-catalog.loopback.test.ts:376`, `:393` (the release's template and version, not in-code ones); `experts.test.ts:213` (definition, policy, instruction)
-- [ ] negative (expert not granted): a key absent from `list_authorized_experts_v1` gets 403 `expert_not_permitted` before the stream opens. The same happens inside `runChat` if the grant disappears between the two reads. In both cases the injected CONFIG_DB `openSql` is called zero times.
-      — not ticked: the refusals are proven, `expert-catalog.loopback.test.ts:402` (zero opens) and `:410` (gone between the two reads),
-      but in the second case CONFIG_DB is opened once, by the first read, while the grant still stood. "Zero times" holds only after the grant is gone
+- [x] negative (expert not granted): a key absent from `list_authorized_experts_v1` gets 403 `expert_not_permitted` before the stream opens. The same happens inside `runChat` if the grant disappears between the two reads. The injected CONFIG_DB `openSql` is called zero times once the grant is gone (wording: supervisor, [#1090](https://github.com/TerraOI/TerraOI/pull/1090)).
+      — `expert-catalog.loopback.test.ts:402` (zero opens) and `:410` (gone between the two reads: only the first read, made while the grant
+      still stood, opened it)
 - [x] negative (other tenant): company1's enabled expert is refused for a company2 session on the company2 host, and the loader's org argument equals `context.organisationId` even when the body or headers carry another org
       — `expert-catalog.loopback.test.ts:418`, `:426` (the loader's org under foreign headers), `:434` (a body naming an org is a 400)
 - [x] negative (deactivated member): `set_tenant_scope` raises 28000, and the catalog yields zero grants (a refusal, not an error)
@@ -214,10 +214,9 @@ Security claims use the loopback harness: 127.0.0.1, `listen(0)`, one listener p
       — 046: 91 (`:476`), 97-99 (`:548`-`:559`)
 
 **PR-5a/5b (gateway bundle)**
-- [ ] positive: with every binding faked, the bundle passes the existing gateway tests unchanged
-      — not ticked: the gateway tests build their own deps and were never run over the bundle. Proven instead: a real gateway
-      call over the bundle `src/platform/gateway/production-bundle.test.ts:199`, and whole chat turns over it
-      `src/app/api/chat/production-gateway.loopback.test.ts:218`-`:275`
+- [x] positive: with every binding faked, a real gateway call and whole chat turns run over the bundle (wording: supervisor, [#1090](https://github.com/TerraOI/TerraOI/pull/1090))
+      — the gateway call `src/platform/gateway/production-bundle.test.ts:199`; the chat turns
+      `src/app/api/chat/production-gateway.loopback.test.ts`, describe "over the production gateway bundle"
 - [x] negative (binding missing): with any one provider secret removed, that adapter is absent (`adapters.has(k) === false`). A `client_confidential` request then leaves zero requests on the DeepSeek, OpenRouter and Workers AI listeners. A `restricted` request with the local box absent is `unavailable` with zero cloud requests, never routed to a lower-clearance or different provider.
       — `src/platform/gateway/production-bundle.test.ts:376` (each secret), `:405` (client-confidential), `:398` (restricted, nothing sent)
 - [x] negative (switch): a provider switched off via `provider_switch_state_v1` gets zero requests on its listener
@@ -235,20 +234,20 @@ Security claims use the loopback harness: 127.0.0.1, `listen(0)`, one listener p
 
 **PR-6a/6b (chat swap, end to end through `handleChatPost`)**
 - [x] positive: a granted expert with evidence produces progress frames, then one answer frame with `persisted: true` whose claims cite only retrieved chunk ids, and `audit.semanticVerification === 'ran'`
-      — `src/app/api/chat/production-gateway.loopback.test.ts:218`
+      — `src/app/api/chat/production-gateway.loopback.test.ts:264`
 - [x] negative (unverified text): before the persisted answer frame, the stream contains only typed progress frames, and no compose or verify output text appears in any frame. A pass-1-rejected claim never reaches the stream.
-      — `src/app/api/chat/production-gateway.loopback.test.ts:218` (no composed text in a progress frame), `:229` (pass 2 rejects), `:236` (pass 1 rejects)
+      — `src/app/api/chat/production-gateway.loopback.test.ts:264` (no composed text in a progress frame), `:275` (pass 2 rejects), `:282` (pass 1 rejects)
 - [x] negative (data class propagation): a pack containing one `client_confidential` chunk makes every gateway call's `dataClass` `client_confidential`, and the persisted answer's `data_class` is the maximum of its inputs (`maxDataClass`, applied at `compose.ts`:292-295)
-      — `src/app/api/chat/production-gateway.loopback.test.ts:243` (only cleared providers dialled, the verify route and the stored answer at the raised class)
+      — `src/app/api/chat/production-gateway.loopback.test.ts:289` (only cleared providers dialled, the verify route and the stored answer at the raised class)
 - [x] negative: every model call goes through `callModelGateway` (a loopback listener receives nothing the gateway did not reserve for), and no provider or model name appears in any frame
-      — `src/app/api/chat/production-gateway.loopback.test.ts:218` (each dial follows its reservation); every turn in the file asserts no provider or model name in any frame, `:207`
+      — `src/app/api/chat/production-gateway.loopback.test.ts:264` (each dial follows its reservation); every turn in the file asserts no provider or model name in any frame, `:251`
 - [x] negative (deactivated member, end to end): a suspended membership gets 403 `membership_not_active` before the stream opens (`http.ts`:68, 197-201), with zero search, store or model requests. A suspension between session and search ends with no answer claims, and no row is written through a bypass.
       — `http.test.ts:399` (the 403, with no gateway built); `src/app/api/chat/duplicate-submit-and-revocation.loopback.test.ts:650`
       (suspended before the search: every later call is refused, no model, no write), `:671` (suspended before the first write)
 - [x] failure (provider down): when every listener on the chain returns 503 or times out, the chain advances and ends `unavailable`. Each reservation reconciles `released`, or `ambiguous` if possibly billed (`call.ts`:650-667).
-      — `src/app/api/chat/production-gateway.loopback.test.ts:265` (503s, each `ambiguous` because a 503 may be billed); a timeout `src/app/api/chat/provider-timeout.loopback.test.ts:464`
+      — `src/app/api/chat/production-gateway.loopback.test.ts:311` (503s, each `ambiguous` because a 503 may be billed); a timeout `src/app/api/chat/provider-timeout.loopback.test.ts:464`
 - [x] failure (binding missing): a `null` bundle with evidence gives the `unavailable` template with nothing dialled (`run-chat.ts`:248-262)
-      — `src/app/api/chat/production-gateway.loopback.test.ts:275`; `http.test.ts:411` (no bundle, a build that fails, a build that hangs)
+      — `src/app/api/chat/production-gateway.loopback.test.ts:321`; `http.test.ts:411` (no bundle, a build that fails, a build that hangs)
 - [x] failure (observability): a `budget_authority_unavailable` turn emits exactly one log record with the reason and no secrets or answer content
       — `run-log.test.ts:108`; the record's whole shape `:88`; one word for a failed search or a missing gateway `:134`; every test there checks that no content, identity or credential is in it
 

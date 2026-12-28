@@ -54,7 +54,7 @@ Nothing new in `src/contracts/`. The contract here is procedural, and it is §17
 
 ## Acceptance tests (write first)
 
-Rechecked 2026-12-23 against `main` at `9ca4bfad`. No box is proven in full yet; each note says what is missing.
+Rechecked 2026-12-23 against `main` at `9ca4bfad`. The first box was ticked on 2026-12-28 ([#1080](https://github.com/TerraOI/TerraOI/issues/1080)). No other box is proven in full yet; each note says what is missing.
 
 - [x] positive: `scripts/release-preflight.test.mjs` — given a config with a production project ref or a production route pattern under `env.staging` (and the mirror case), the check reports it; given the real `wrangler.jsonc` it passes for staging, and refuses production until the owner's lines are filled in ([#465](https://github.com/TerraOI/TerraOI/issues/465); supervisor ruling, [#1080](https://github.com/TerraOI/TerraOI/issues/1080)). Wired into `pnpm verify` or into the release job, named in the PR.
   - the real file: staging passes and production is refused on the owner's seven unfilled lines; the project ref and the route pattern, each in both directions; the wiring is `pnpm test` and `deploy-staging.yml` ([#476](https://github.com/TerraOI/TerraOI/pull/476)).

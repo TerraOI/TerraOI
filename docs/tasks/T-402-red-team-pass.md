@@ -66,7 +66,7 @@ Each item is written as a test first, and names the layer that proves it (pgTAP,
 | Forged chat history | `110` #26-31 and #54; `forged-history.loopback.test.ts` |
 | Spoofed routing headers | `src/proxy.loopback.test.ts`; `src/app/route-hosts.loopback.test.ts` attacks **every** route handler, and a new one as soon as its file exists. The runtime half of ADR-0006 is [#607](https://github.com/TerraOI/TerraOI/issues/607) |
 | Object and credential handling | `110` #50-51 (columns, not the text in them); `provider-boundary.test.ts`; zero requests to uncleared providers in `document-bait.loopback.test.ts` |
-| Queue and budget denial of service | `202` and `duplicate-submit-and-revocation.loopback.test.ts` (one run, one reservation); `097` and `budget-ceiling-storm.loopback.test.ts` (ceiling); `045` #38, #71-76 and #128, `204` (expired lease, dead letter, reconciler) |
+| Queue and budget denial of service | `202` and `duplicate-submit-and-revocation.loopback.test.ts` (one run, one reservation); `097` and `budget-ceiling-storm.loopback.test.ts` (ceiling); `045` #38, #71-76 and #128, `204` (expired lease, dead letter, reconciler). **Staging step owed** (supervisor, [#1088](https://github.com/TerraOI/TerraOI/pull/1088)): one burst of identical questions, and one run at the budget ceiling. The limits under real load belong to the deployed Worker, its queue and its database pool. Tick the line when both are captured |
 
 **Local legs added 2026-12-27** (Observed, local loopback, scripted models, database and Storage). They close no box: each row still needs its staging capture ([#396](https://github.com/TerraOI/TerraOI/issues/396)).
 

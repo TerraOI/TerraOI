@@ -16,29 +16,23 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { requireAppModule } from "./app-modules.mjs";
-import { STAGING_PROJECT_REF_SHA256, checkStagingRef } from "./publish-staging-trial.mjs";
+import { STAGING_PROJECT_REF_SHA256 } from "./publish-staging-trial.mjs";
+import { Refusal, SESSION_USAGE, UUID, readRequest, withSession } from "./staging-session.mjs";
 
 const { EvalCase } = requireAppModule("contracts/eval-case.ts");
 const { createEvalCaseDraft } = requireAppModule("platform/evals/create-eval-case-draft.ts");
 const { withTenantRpc } = requireAppModule("platform/tenancy/tenant-rpc.ts");
-const { isPrivilegedKey } = requireAppModule("platform/tenancy/publishable-key.ts");
 
 const EVALS_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "evals");
 const EXPERTS = ["uav-expert", "gpr-expert"];
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const LABEL = /SYNTH-[A-Z0-9-]*[A-Z0-9]/g;
-const TIMEOUT_MS = 10_000;
 
 const USAGE = [
   "usage: node scripts/load-eval-drafts.mjs --organisation <workspace id> [--apply]",
   "",
   "staging only. Without --apply it signs in, looks up the documents and prints what it would load.",
   "You sign in as yourself, and you need the right to draft eval cases. You cannot approve a case you load.",
-  "reads, and never prints:",
-  "  SUPABASE_STAGING_PROJECT_REF   the staging project's ref",
-  "  SUPABASE_ANON_KEY              its publishable key",
-  "  EVAL_LOADER_EMAIL              your sign-in address on staging",
-  "  EVAL_LOADER_PASSWORD           your password there",
+  ...SESSION_USAGE,
 ].join("\n");
 
 /** Every committed draft, and the SHA-256 of every synthetic document by label. */
@@ -86,27 +80,6 @@ export function planDraft(draft, documents, versions) {
   return { load: EvalCase.parse({ ...draft, expectedSource: draft.expectedSource + ids }) };
 }
 
-class Refusal extends Error {}
-
-async function signIn({ root, key, email, password, fetchImpl }) {
-  let response;
-  let body;
-  try {
-    response = await fetchImpl(`${root}/auth/v1/token?grant_type=password`, {
-      method: "POST",
-      headers: { "content-type": "application/json", apikey: key },
-      body: JSON.stringify({ email, password }),
-      signal: AbortSignal.timeout(TIMEOUT_MS),
-    });
-    body = await response.json();
-  } catch {
-    throw new Refusal("the sign-in service could not be reached");
-  }
-  // Its own message can repeat the address, so only the status is shown.
-  if (!response.ok || typeof body?.access_token !== "string") throw new Refusal(`the sign-in was refused (${response.status})`);
-  return body.access_token;
-}
-
 async function findVersions(session, hashes) {
   const outcome = await withTenantRpc(session.context, "find_published_versions_by_hash_v1", { p_content_hashes: hashes }, session.token, session.rpc);
   if (!outcome.ok) throw new Refusal(`the documents could not be looked up (${outcome.sqlstate ?? outcome.reason})`);
@@ -146,27 +119,6 @@ async function storeDrafts(session, drafts, log) {
   log(`loaded ${stored}, already there and left as they are ${kept}.`);
 }
 
-/** Ends this one session. A failure changes nothing that was loaded, and the token expires by itself. */
-async function signOut({ root, key, token, fetchImpl, log }) {
-  try {
-    const response = await fetchImpl(`${root}/auth/v1/logout?scope=local`, {
-      method: "POST",
-      headers: { apikey: key, authorization: `Bearer ${token}` },
-      signal: AbortSignal.timeout(TIMEOUT_MS),
-    });
-    if (response.ok) return;
-  } catch {
-    // Reported below.
-  }
-  log("warning: the sign-out was not confirmed. The session ends when its token expires.");
-}
-
-function parseArgs(argv) {
-  const rest = argv.filter((arg) => arg !== "--apply");
-  if (argv.length - rest.length > 1 || rest.length !== 2 || rest[0] !== "--organisation" || !UUID.test(rest[1])) return null;
-  return { organisationId: rest[1], apply: rest.length !== argv.length };
-}
-
 export async function run({ argv, env, fetchImpl = fetch, log = console.log, dir = EVALS_DIR, pinnedRefHash = STAGING_PROJECT_REF_SHA256 }) {
   if (argv.length === 0 || argv.includes("--help")) {
     log(USAGE);
@@ -176,16 +128,8 @@ export async function run({ argv, env, fetchImpl = fetch, log = console.log, dir
     log(`error: ${error}. Nothing was sent.`);
     return 2;
   };
-  if (env.CI) return refuse("a person loads the drafts, never CI");
-  const request = parseArgs(argv);
-  if (!request) return refuse("give --organisation with one workspace id, and optionally --apply");
-  const staging = checkStagingRef(env, pinnedRefHash);
-  if (!staging.ok) return refuse(staging.error);
-  const key = (env.SUPABASE_ANON_KEY ?? "").trim();
-  if (key === "" || isPrivilegedKey(key)) return refuse("SUPABASE_ANON_KEY must hold the publishable key, and no other");
-  const email = (env.EVAL_LOADER_EMAIL ?? "").trim();
-  const password = env.EVAL_LOADER_PASSWORD ?? "";
-  if (email === "" || password === "") return refuse("EVAL_LOADER_EMAIL and EVAL_LOADER_PASSWORD must be set");
+  const request = readRequest({ argv, env, pinnedRefHash });
+  if (request.error) return refuse(request.error);
   let committed;
   try {
     committed = readCommitted(dir);
@@ -193,16 +137,7 @@ export async function run({ argv, env, fetchImpl = fetch, log = console.log, dir
     return refuse(error instanceof Error ? error.message : "the drafts could not be read");
   }
 
-  const root = `https://${staging.ref}.supabase.co`;
-  let token;
-  try {
-    token = await signIn({ root, key, email, password, fetchImpl });
-    const session = {
-      token,
-      // The argument only selects a workspace; the database checks the membership (#163).
-      context: { organisationId: request.organisationId },
-      rpc: { postgrestBaseUrl: `${root}/rest/v1`, publishableKey: key, fetchImpl },
-    };
+  return withSession(request, { fetchImpl, log }, async (session) => {
     const versions = await findVersions(session, [...new Set(committed.documents.values())]);
     const plans = committed.drafts.map((draft) => ({ id: draft.caseId, ...planDraft(draft, committed.documents, versions) }));
     const ready = plans.flatMap((plan) => (plan.load ? [plan.load] : []));
@@ -210,14 +145,7 @@ export async function run({ argv, env, fetchImpl = fetch, log = console.log, dir
     log(`${ready.length} of ${plans.length} drafts can be loaded.`);
     if (request.apply) await storeDrafts(session, ready, log);
     else log("DRY RUN, nothing was changed. Add --apply to load them.");
-    return 0;
-  } catch (error) {
-    // Anything else could carry a request, and with it the token.
-    log(`error: ${error instanceof Refusal ? error.message : "the load failed unexpectedly. It is safe to run this again"}.`);
-    return 1;
-  } finally {
-    if (token) await signOut({ root, key, token, fetchImpl, log });
-  }
+  });
 }
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
