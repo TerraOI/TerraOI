@@ -108,8 +108,8 @@ Derived-output invalidation reads the `data_class` and source-version dependency
       requirement/authority SOP path stays for a later authority-taxonomy slice)
 - [x] negative: with `review_independent` on, the uploader's own `review_decision_v1` is refused, and so
       is a company2 actor, a `knowledge.write`-only contributor, or a reviewer outside the project (**PR-1**)
-- [ ] negative: requirement/authority sources default to independent review (authority-taxonomy
-      slice; needs a source-kind marker that does not exist yet)
+- [x] negative: requirement/authority sources default to independent review
+      ([T-217](./T-217-source-authority.md) PR-1, #708: `193_source_authority.test.sql`)
 - [x] negative: after `revoke_source_v1` the published+active predicate returns zero for that version;
       in-flight jobs are failed closed (**PR-1**)
 - [ ] negative: each affected derived row (T-104's messages/answers and their dependency ids) is marked

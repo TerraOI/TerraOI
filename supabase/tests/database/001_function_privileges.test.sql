@@ -369,6 +369,8 @@ select is_empty($$
            ('public.submission_data_class(text, uuid, uuid[])'::regprocedure),
            -- T-213 PR-3 (`20261126130000_review_reclass.sql`): atomic data-class raise (#21).
            ('public.review_reclass_v1(uuid, uuid, text)'::regprocedure),
+           -- T-217 PR-1 (`20261227050000_source_authority.sql`, #708): a reviewer says how authoritative a source is.
+           ('public.set_source_authority_v1(uuid, uuid, text)'::regprocedure),
            -- T-312 PR-5 (`20261126140000_eval_run_writers.sql`): append-only F35 run writer.
            ('public.record_eval_run_v1(uuid, jsonb, jsonb)'::regprocedure),
            -- T-312, #548 (`20261226100000_eval_release_read.sql`): checks evals.review and returns a one-time

@@ -1215,6 +1215,38 @@ isOneToOne: false
       referencedColumns: ["id","organisation_id"]
     }
                   ]
+                },"source_authority_changes": {
+                  Row: {
+                    "changed_at": string,"changed_by": string,"id": string,"new_authority": string,"old_authority": string,"organisation_id": string,"source_version_id": string
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "changed_at"?: string,"changed_by": string,"id"?: string,"new_authority": string,"old_authority": string,"organisation_id": string,"source_version_id": string
+                  }
+                  Update: {
+                    "changed_at"?: string,"changed_by"?: string,"id"?: string,"new_authority"?: string,"old_authority"?: string,"organisation_id"?: string,"source_version_id"?: string
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "source_authority_changes_changed_by_fkey"
+      columns: ["changed_by"]
+isOneToOne: false
+      referencedRelation: "profiles"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "source_authority_changes_organisation_fk"
+      columns: ["organisation_id"]
+isOneToOne: false
+      referencedRelation: "organisations"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "source_authority_changes_version_fk"
+      columns: ["source_version_id","organisation_id"]
+isOneToOne: false
+      referencedRelation: "source_versions"
+      referencedColumns: ["id","organisation_id"]
+    }
+                  ]
                 },"source_opens": {
                   Row: {
                     "chunk_id": string | null,"id": number,"kind": string,"opened_at": string,"organisation_id": string,"reader_user_id": string,"source_version_id": string
@@ -1237,14 +1269,14 @@ isOneToOne: false
                   ]
                 },"source_versions": {
                   Row: {
-                    "body_text": string | null,"collection_id": string,"content_hash": string,"created_at": string,"data_class": string,"failure_note": string | null,"id": string,"object_ref": string,"organisation_id": string,"parser_generation": string,"payload": Json | null,"published_at": string | null,"revoked_at": string | null,"source_id": string,"state": string,"updated_at": string,"uploaded_by": string,"version_number": number
+                    "authority": string,"body_text": string | null,"collection_id": string,"content_hash": string,"created_at": string,"data_class": string,"failure_note": string | null,"id": string,"object_ref": string,"organisation_id": string,"parser_generation": string,"payload": Json | null,"published_at": string | null,"revoked_at": string | null,"source_id": string,"state": string,"updated_at": string,"uploaded_by": string,"version_number": number
                   }
                   ComputedFields: never
                   Insert: {
-                    "body_text"?: string | null,"collection_id": string,"content_hash": string,"created_at"?: string,"data_class": string,"failure_note"?: string | null,"id"?: string,"object_ref": string,"organisation_id": string,"parser_generation"?: string,"payload"?: Json | null,"published_at"?: string | null,"revoked_at"?: string | null,"source_id": string,"state"?: string,"updated_at"?: string,"uploaded_by": string,"version_number": number
+                    "authority"?: string,"body_text"?: string | null,"collection_id": string,"content_hash": string,"created_at"?: string,"data_class": string,"failure_note"?: string | null,"id"?: string,"object_ref": string,"organisation_id": string,"parser_generation"?: string,"payload"?: Json | null,"published_at"?: string | null,"revoked_at"?: string | null,"source_id": string,"state"?: string,"updated_at"?: string,"uploaded_by": string,"version_number": number
                   }
                   Update: {
-                    "body_text"?: string | null,"collection_id"?: string,"content_hash"?: string,"created_at"?: string,"data_class"?: string,"failure_note"?: string | null,"id"?: string,"object_ref"?: string,"organisation_id"?: string,"parser_generation"?: string,"payload"?: Json | null,"published_at"?: string | null,"revoked_at"?: string | null,"source_id"?: string,"state"?: string,"updated_at"?: string,"uploaded_by"?: string,"version_number"?: number
+                    "authority"?: string,"body_text"?: string | null,"collection_id"?: string,"content_hash"?: string,"created_at"?: string,"data_class"?: string,"failure_note"?: string | null,"id"?: string,"object_ref"?: string,"organisation_id"?: string,"parser_generation"?: string,"payload"?: Json | null,"published_at"?: string | null,"revoked_at"?: string | null,"source_id"?: string,"state"?: string,"updated_at"?: string,"uploaded_by"?: string,"version_number"?: number
                   }
                   Relationships: [
                     {
@@ -1941,6 +1973,9 @@ isOneToOne: false
 "set_own_display_name_v1":
 { Args: { "p_display_name": string,"p_organisation_id": string }; Returns: string
                            },
+"set_source_authority_v1":
+{ Args: { "p_authority": string,"p_organisation_id": string,"p_source_version_id": string }; Returns: boolean
+                           },
 "set_tenant_scope":
 { Args: { "p_organisation_id": string }; Returns: string
                            },
@@ -1948,6 +1983,9 @@ isOneToOne: false
 { Args: { "p_organisation_id": string,"p_source_id": string }; Returns: boolean
                            } |
 { Args: { "p_source_id": string }; Returns: boolean
+                           },
+"source_authority_needs_other_reviewer":
+{ Args: { "p_authority": string }; Returns: boolean
                            },
 "source_is_readable":
 { Args: { "p_source_id": string }; Returns: boolean
