@@ -379,14 +379,14 @@ isOneToOne: false
                   ]
                 },"eval_results": {
                   Row: {
-                    "answered_capability_tier": string | null,"answered_chain_position": number | null,"case_id": string,"cited_expected": boolean | null,"created_at": string,"evidence": NonNullable<Json>,"expected_ranks": (number)[] | null,"failure_class": string | null,"id": string,"organisation_id": string,"run_id": string,"score": number | null
+                    "answered_capability_tier": string | null,"answered_chain_position": number | null,"case_id": string,"cited_expected": boolean | null,"created_at": string,"data_class": string,"evidence": NonNullable<Json>,"expected_ranks": (number)[] | null,"failure_class": string | null,"id": string,"organisation_id": string,"run_id": string,"score": number | null
                   }
                   ComputedFields: never
                   Insert: {
-                    "answered_capability_tier"?: string | null,"answered_chain_position"?: number | null,"case_id": string,"cited_expected"?: boolean | null,"created_at"?: string,"evidence"?: NonNullable<Json>,"expected_ranks"?: (number)[] | null,"failure_class"?: string | null,"id"?: string,"organisation_id": string,"run_id": string,"score"?: number | null
+                    "answered_capability_tier"?: string | null,"answered_chain_position"?: number | null,"case_id": string,"cited_expected"?: boolean | null,"created_at"?: string,"data_class": string,"evidence"?: NonNullable<Json>,"expected_ranks"?: (number)[] | null,"failure_class"?: string | null,"id"?: string,"organisation_id": string,"run_id": string,"score"?: number | null
                   }
                   Update: {
-                    "answered_capability_tier"?: string | null,"answered_chain_position"?: number | null,"case_id"?: string,"cited_expected"?: boolean | null,"created_at"?: string,"evidence"?: NonNullable<Json>,"expected_ranks"?: (number)[] | null,"failure_class"?: string | null,"id"?: string,"organisation_id"?: string,"run_id"?: string,"score"?: number | null
+                    "answered_capability_tier"?: string | null,"answered_chain_position"?: number | null,"case_id"?: string,"cited_expected"?: boolean | null,"created_at"?: string,"data_class"?: string,"evidence"?: NonNullable<Json>,"expected_ranks"?: (number)[] | null,"failure_class"?: string | null,"id"?: string,"organisation_id"?: string,"run_id"?: string,"score"?: number | null
                   }
                   Relationships: [
                     {
