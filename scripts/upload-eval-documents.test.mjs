@@ -176,6 +176,9 @@ describe("what stops it before anything is uploaded", () => {
     expect(uploads(staging)).toEqual([]);
     for (const d of documents) expect(printed).toContain(`${d.id} -> ${d.collection}`);
     expect(printed).toContain("DRY RUN");
+    // The collection list does not return the service, so the person who runs it has to look.
+    expect(printed).toContain("cannot check three things");
+    for (const d of documents) expect(printed).toContain(`"${d.collection}" must have the service ${d.service}`);
     expect(printed).toContain("registered as synthetic");
     expect(printed).toContain("visible only to their members");
   });

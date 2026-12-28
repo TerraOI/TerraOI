@@ -149,8 +149,10 @@ export async function run({ argv, env, fetchImpl = fetch, log = console.log, dir
     for (const problem of problems) log(`collection ${problem}`);
     if (problems.length > 0) throw new Refusal("fix the collections above first. No document was uploaded");
 
-    log("This script cannot check two things (evals/LOADING.md section 3a). Every hash must be registered as synthetic.");
+    log("This script cannot check three things (evals/LOADING.md section 3a). Every hash must be registered as synthetic.");
     log("The synth-site projects must be visible only to their members, or everyone in the workspace can read the site documents.");
+    log("Each collection must have the right service, or the expert does not find its documents:");
+    for (const [name, service] of new Map(documents.map((d) => [d.collection, d.service]))) log(`"${name}" must have the service ${service}`);
     if (request.apply) await uploadAll(session, documents, ids, log);
     else {
       for (const { id, collection } of documents) log(`${id} -> ${collection}`);
