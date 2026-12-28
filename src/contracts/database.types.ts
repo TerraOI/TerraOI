@@ -1931,6 +1931,11 @@ isOneToOne: false
               "added_at": string,"display_name": string,"email": string,"membership_status": string,"user_id": string
             }[]
                            },
+"list_published_sources_v1":
+{ Args: { "p_before"?: string,"p_organisation_id": string }; Returns: {
+              "authority": string,"authority_choices": (string)[],"collection_name": string,"excerpt": string,"filename": string,"has_more": boolean,"kind": string,"project_name": string,"published_at": string,"source_version_id": string
+            }[]
+                           },
 "list_upload_collections_v1":
 { Args: { "p_organisation_id": string }; Returns: {
               "data_class": string,"id": string,"name": string,"project_name": string

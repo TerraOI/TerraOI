@@ -39,7 +39,7 @@ const OUTAGE = "This could not be confirmed because the service is unavailable. 
 const HANDLED = ["rejected", "constraint", "tenancy", "forbidden"];
 
 /** `null` when it was applied, else the failure's code. */
-async function post(step: "authority" | "decision" | "publish", body: Record<string, string>): Promise<string | null> {
+export async function post(step: "authority" | "decision" | "publish", body: Record<string, string>): Promise<string | null> {
   try {
     const response = await fetch(`/api/knowledge/review/${step}`, {
       method: "POST",
@@ -60,10 +60,10 @@ const KIND_LABEL: Record<ReviewQueueItem["kind"], string> = {
   form_submission: "Submitted form",
   connector: "Connected source",
 };
-const nameOf = (item: ReviewQueueItem) => item.filename ?? KIND_LABEL[item.kind];
+export const nameOf = (item: Pick<ReviewQueueItem, "filename" | "kind">) => item.filename ?? KIND_LABEL[item.kind];
 
 /** One date for every reader: the server and the browser must render the same text. */
-const DATE = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
+export const DATE = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
 
 export function DocumentReview({ items, hasMore }: { items: readonly ReviewQueueItem[]; hasMore: boolean }) {
   const router = useRouter();
