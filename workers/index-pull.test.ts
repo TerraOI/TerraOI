@@ -400,7 +400,7 @@ describe("workers/index-pull.ts — index-stage consumer (T-113)", () => {
     expect(jobApi.written[0]?.[0]?.embedding).toBeUndefined();
   });
 
-  it("writes a chunk's section and table locator next to its headings (F12)", async () => {
+  it("writes a chunk's section and table locator, and its hidden mark (#463), next to its headings (F12)", async () => {
     const jobApi = new FakeIndexJobApi();
     const docx: Chunk = { ...ONE_CHUNK, page: undefined, section: "Scope > Rebar" };
     const xlsx: Chunk = {
@@ -410,6 +410,7 @@ describe("workers/index-pull.ts — index-stage consumer (T-113)", () => {
       headings: [],
       page: undefined,
       table: "Sheet1!B3 under header Depth",
+      hidden: true,
     };
     const outcome = await runIndexWorkerIteration(
       createIndexWorkerDeps({
@@ -422,7 +423,7 @@ describe("workers/index-pull.ts — index-stage consumer (T-113)", () => {
     expect(outcome).toEqual({ action: "completed", chunkCount: 2, vectorCount: 0 });
     expect(jobApi.written[0]?.map((row) => row.locator)).toEqual([
       { section: "Scope > Rebar", headings: ["Synthetic heading"] },
-      { table: "Sheet1!B3 under header Depth" },
+      { table: "Sheet1!B3 under header Depth", hidden: true },
     ]);
   });
 

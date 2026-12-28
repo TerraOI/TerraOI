@@ -1,5 +1,7 @@
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { checkLanes, laneOf, parseChangedPaths } from "./lanes.mjs";
+import { checkLanes, laneOf, parseChangedPaths, SHARED_FOLDERS, unownedFolders } from "./lanes.mjs";
+import { parseCodeowners } from "./provenance.mjs";
 
 describe("laneOf", () => {
   it("maps owned paths to their lane and shared paths to null", () => {
@@ -49,4 +51,18 @@ describe("parseChangedPaths", () => {
     expect(changed).toContain("src/platform/gateway/chain.ts");
     expect(checkLanes(changed).ok).toBe(false);
   });
+});
+
+describe("every platform module and service has an owner (#655)", () => {
+  const patterns = parseCodeowners(readFileSync(".github/CODEOWNERS", "utf8"));
+  const folders = ["src/platform/", "src/modules/"].flatMap((root) =>
+    existsSync(root) ? readdirSync(root, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => `${root}${e.name}/`) : []);
+  it("each existing folder is in a lane, in CODEOWNERS or on the shared list", () => {
+    expect(folders).toContain("src/platform/site/");
+    expect(unownedFolders(folders, patterns)).toEqual([]);
+  });
+  it("names a new folder that is in none of them", () =>
+    expect(unownedFolders([...folders, "src/platform/connectors/", "src/modules/uav/"], patterns)).toEqual(["src/platform/connectors/", "src/modules/uav/"]));
+  it("accepts a folder on the shared list", () => expect(unownedFolders(["src/platform/connectors/"], [], ["src/platform/connectors/"])).toEqual([]));
+  it("the shared list holds only folders that exist", () => expect(SHARED_FOLDERS.filter((f) => !existsSync(f))).toEqual([]));
 });

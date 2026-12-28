@@ -2,6 +2,7 @@
 
 import { useState, type FormEvent } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 
 import styles from "./admin.module.css";
 import { LiveStatus } from "@/components/a11y/live-status";
@@ -21,6 +22,7 @@ type SubmitState =
  * never leaves the server (FAQ-0011).
  */
 export function CreateProjectForm({ csrfToken }: CreateProjectFormProps) {
+  const router = useRouter();
   const [key, setKey] = useState("");
   const [name, setName] = useState("");
   const [visibility, setVisibility] = useState<"organisation" | "project">("organisation");
@@ -51,6 +53,7 @@ export function CreateProjectForm({ csrfToken }: CreateProjectFormProps) {
       setKey("");
       setName("");
       setVisibility("organisation");
+      router.refresh(); // The project list under this form is server-rendered.
     } catch {
       setState({
         kind: "error",
@@ -136,7 +139,10 @@ export function CreateProjectForm({ csrfToken }: CreateProjectFormProps) {
         ) : null}
         <LiveStatus>
           {state.kind === "success" ? (
-            <p className={`${styles.status} ${styles.statusOk}`}>Project created.</p>
+            <p className={`${styles.status} ${styles.statusOk}`}>
+              Project created. You are not a member of it yet.{" "}
+              <Link href={`/admin/projects/${state.projectId}`}>Add members</Link>
+            </p>
           ) : null}
         </LiveStatus>
 

@@ -367,7 +367,7 @@ select throws_ok('update public.run_audit_outcomes set outcome = ''delivered''',
 select throws_ok('delete from public.run_audit_outcomes', '23514', null, '79 or deleted');
 select throws_ok('truncate public.run_audit_attempts', '23514', null, '80 truncate is refused too');
 select throws_ok(
-  'delete from public.agent_runs where id = ''96b00000-0000-4000-8000-000000000003''', '23503', null,
+  'delete from public.agent_runs where id = ''96b00000-0000-4000-8000-000000000003''', '23514', null,
   '81 an audited run cannot be deleted from under its audit');
 select is((select count(*)::integer from public.run_audit_attempts)
           + (select count(*)::integer from public.run_audit_commits)

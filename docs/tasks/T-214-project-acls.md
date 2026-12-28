@@ -6,6 +6,8 @@ Plan refs: §6.2 (read predicate, derived outputs), §8.2, §16 (tenant/source A
 ## Supervisor rulings to apply (2026-12-05)
 - **Citation open, SQL half** ([#296 ruling](https://github.com/TerraOI/TerraOI/issues/296), [FAQ-0031](../FAQ.md)): one migration, timestamped after every migration on `main` and in the open queue. (1) Give the audience check a form that takes the organisation as an explicit parameter, and use that **one** predicate for the Storage policy, `source_is_readable` and the new RPC (FAQ-0022); Storage RLS has no tenant scope setting. (2) A reader `select` policy on `storage.objects` for objects of a readable, published version. (3) A scoped `cite_source_object_v1(p_organisation_id, p_chunk_id)` returning that object or no row, with its `001` allow-list row (FAQ-0010). pgTAP in `042` or the free slot `038`: another tenant, another project, a member who left, a revoked source, a superseded version. ADR-0014 "Reader access to cited objects" lands in the same PR. Do **not** port #291's `20261125140000_citation_open.sql` as is: its `binding_ok OR collection_project_ok` is wider than `source_audience_allows`.
 
+- **Record of opened sources** ([#556](https://github.com/TerraOI/TerraOI/issues/556), owner decision 2026-12-24): `cite_source_object_v1` writes one row to `source_opens` before it returns the object key ([ADR-0014](../decisions/0014-reader-access-to-cited-objects.md) Decision 7; pgTAP `187`). T-203's route counts refused opens in the Worker log.
+
 ## Supervisor rulings to apply (2026-11-09)
 These supersede anything below that disagrees.
 - **`policy_revision`** ([#98](https://github.com/TerraOI/TerraOI/issues/98)): attach T-202's `bump_policy_revision()` to the project ACL tables; assert the move in `060`.
@@ -21,8 +23,9 @@ These supersede anything below that disagrees.
   itself. Nothing is deleted, and restoring gives the access back. pgTAP `185`. Whoever adds archiving also
   builds the tenant admin's list of archived projects: `projects_scoped_read` hides them from everyone.
 - **Binding writes:** no write path exists in PR-1 (insert, update and delete are revoked, and there is no RPC).
-  `bind_source_to_project_v1` lands in T-214 PR-2 with the admin UI. Until then, 060's owner-side
-  inserts are the only writers.
+  `bind_source_to_project_v1` is not in M1 ([#559](https://github.com/TerraOI/TerraOI/issues/559), owner decision
+  2026-12-24). Until it exists, a document for one project goes in that project's collection, and 060's
+  owner-side inserts are the only writers.
 - **`permittedProjectIds` parity, D-4** ([#297 ruling](https://github.com/TerraOI/TerraOI/issues/297#issuecomment-7384587735), 2026-12-03; FAQ-0022): in M1, `TenantContext.permittedProjectIds` means the caller's memberships in **active** projects, not every organisation-visible project. That matches `collection_is_readable` and `source_audience_allows`, so the context filter and retrieval give one answer (F08). Widening it later needs parity in this packet's SQL first. A `projects.status` or `projects.visibility` change bumps `policy_revision` since `20261203217000_projects_policy_revision.sql` (#339, owner ruling on #98).
 
 ## Goal
