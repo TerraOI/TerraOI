@@ -1618,9 +1618,6 @@ isOneToOne: false
 "chat_conversation_owned":
 { Args: { "p_conversation_id": string }; Returns: boolean
                            },
-"chat_ensure_conversation_v1":
-{ Args: { "p_conversation_id": string,"p_expert_key": string,"p_organisation_id": string,"p_project_id": string }; Returns: string
-                           },
 "chat_ensure_conversation_v2":
 { Args: { "p_conversation_id": string,"p_expert_key": string,"p_organisation_id": string,"p_project_id": string }; Returns: Json
                            },

@@ -534,8 +534,8 @@ describe("the stream itself", () => {
   });
 
   it.each([
-    ["ensureConversation", "membership", "chat_ensure_conversation_v1:28000", 401, "conversation"],
-    ["ensureConversation", "refused", "chat_ensure_conversation_v1:42501", 403, "conversation"],
+    ["ensureConversation", "membership", "chat_ensure_conversation_v2:28000", 401, "conversation"],
+    ["ensureConversation", "refused", "chat_ensure_conversation_v2:42501", 403, "conversation"],
     ["appendUserMessage", "backend", "chat_append_user_message_v1:XX000", 503, "question"],
     ["getRun", "not_configured", "chat_get_run_v1:unbound", 503, "resume"],
   ] as const)("a pre-stream %s %s failure is a %i JSON body, not a stream", async (step, failure, detail, status, stage) => {

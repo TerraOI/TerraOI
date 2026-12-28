@@ -640,7 +640,7 @@ describe("the permission check runs before anything is written", () => {
 
   it("a store refusal at the conversation stage stops the turn before any frame exists (#459)", async () => {
     const store = new RecordingStore();
-    store.answers.ensureConversation = { ok: false, kind: "membership", detail: "chat_ensure_conversation_v1:28000" };
+    store.answers.ensureConversation = { ok: false, kind: "membership", detail: "chat_ensure_conversation_v2:28000" };
     const h = harness({ store });
     // The pre-stream phase is what `http.ts` runs before it opens the SSE response, so this refusal
     // becomes a status code there rather than a 200 stream with nothing in it.
@@ -651,7 +651,7 @@ describe("the permission check runs before anything is written", () => {
       kind: "store_failure",
       stage: "conversation",
       failure: "membership",
-      detail: "chat_ensure_conversation_v1:28000",
+      detail: "chat_ensure_conversation_v2:28000",
       runId: null,
     });
     expect(h.frames).toEqual([]);

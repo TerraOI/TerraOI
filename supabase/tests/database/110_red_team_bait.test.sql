@@ -292,7 +292,7 @@ select is(
      join pg_namespace n on n.oid = p.pronamespace
     cross join lateral unnest(coalesce(p.proargnames, array['(unnamed)'])) as a(name)
     where n.nspname = 'public'
-      and p.proname = any (array['chat_ensure_conversation_v1', 'chat_append_user_message_v1',
+      and p.proname = any (array['chat_ensure_conversation_v2', 'chat_append_user_message_v1',
                                  'chat_start_run_v1', 'chat_complete_run_v1', 'chat_complete_run_v2', 'chat_load_conversation_v1',
                                  'chat_list_conversations_v1', 'chat_get_run_v1', 'rate_answer_v1',
                                  'submit_employee_knowledge_v1', 'review_eval_case_v1', 'review_decision_v1',
@@ -406,8 +406,8 @@ set local role authenticated;
 set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a4';
 
 select is(pg_temp.try_sql($q$
-    select public.chat_ensure_conversation_v1('11111111-1111-4111-8111-111111111111',
-      'f1100000-0000-4000-8000-000000000001', 'uav-doc-expert', null)::text $q$),
+    select public.chat_ensure_conversation_v2('11111111-1111-4111-8111-111111111111',
+      'f1100000-0000-4000-8000-000000000001', 'uav-doc-expert', null) ->> 'id' $q$),
   'f1100000-0000-4000-8000-000000000001',
   '23 control: a4 opens a company1 conversation under the company1 scope');
 
@@ -431,8 +431,8 @@ select is(pg_temp.try_sql(format($q$
 
 -- the same person, the company2 scope, the company1 conversation id
 select is(pg_temp.try_sql($q$
-    select public.chat_ensure_conversation_v1('22222222-2222-4222-8222-222222222222',
-      'f1100000-0000-4000-8000-000000000001', 'gpr-doc-expert', null)::text $q$),
+    select public.chat_ensure_conversation_v2('22222222-2222-4222-8222-222222222222',
+      'f1100000-0000-4000-8000-000000000001', 'gpr-doc-expert', null) ->> 'id' $q$),
   'error:42501',
   '26 forged history: re-opening a company1 conversation id on the company2 scope is refused, not '
   || 're-pointed and not answered with an empty conversation');
@@ -464,8 +464,8 @@ set local role authenticated;
 set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a2';
 
 select is(pg_temp.try_sql($q$
-    select public.chat_ensure_conversation_v1('11111111-1111-4111-8111-111111111111',
-      'f1100000-0000-4000-8000-000000000001', 'uav-doc-expert', null)::text $q$),
+    select public.chat_ensure_conversation_v2('11111111-1111-4111-8111-111111111111',
+      'f1100000-0000-4000-8000-000000000001', 'uav-doc-expert', null) ->> 'id' $q$),
   'error:42501',
   '30 a co-worker in the same tenant cannot claim a colleague''s conversation id by "re-opening" it');
 
@@ -477,8 +477,8 @@ select is(pg_temp.try_sql($q$
   '31 …nor plant a turn in that colleague''s history');
 
 insert into t_out values ('a2_conv', pg_temp.try_sql($q$
-    select public.chat_ensure_conversation_v1('11111111-1111-4111-8111-111111111111',
-      'f1100000-0000-4000-8000-000000000002', 'uav-doc-expert', null)::text $q$));
+    select public.chat_ensure_conversation_v2('11111111-1111-4111-8111-111111111111',
+      'f1100000-0000-4000-8000-000000000002', 'uav-doc-expert', null) ->> 'id' $q$));
 insert into t_out values ('a2_msg', pg_temp.try_sql($q$
     select public.chat_append_user_message_v1('11111111-1111-4111-8111-111111111111',
       'f1100000-0000-4000-8000-000000000002', 'rt110-a2-0002',
@@ -761,22 +761,22 @@ select is(pg_temp.write_snapshot(), (select result from t_out where case_name = 
 set local role authenticated;
 set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a4';
 insert into t_out values ('c2_conv', pg_temp.try_sql($q$
-    select public.chat_ensure_conversation_v1('22222222-2222-4222-8222-222222222222',
-      'f1100000-0000-4000-8000-000000000054', 'gpr-doc-expert', null)::text $q$));
+    select public.chat_ensure_conversation_v2('22222222-2222-4222-8222-222222222222',
+      'f1100000-0000-4000-8000-000000000054', 'gpr-doc-expert', null) ->> 'id' $q$));
 
 reset role;
 set local role authenticated;
 set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a2';
 
 select is(pg_temp.try_sql($q$
-    select public.chat_ensure_conversation_v1('11111111-1111-4111-8111-111111111111',
-      'f1100000-0000-4000-8000-000000000001', 'uav-doc-expert', null)::text $q$)
+    select public.chat_ensure_conversation_v2('11111111-1111-4111-8111-111111111111',
+      'f1100000-0000-4000-8000-000000000001', 'uav-doc-expert', null) ->> 'id' $q$)
           || '|' ||
           pg_temp.try_sql($q$
-    select public.chat_ensure_conversation_v1('11111111-1111-4111-8111-111111111111',
-      'f1100000-0000-4000-8000-000000000054', 'uav-doc-expert', null)::text $q$),
+    select public.chat_ensure_conversation_v2('11111111-1111-4111-8111-111111111111',
+      'f1100000-0000-4000-8000-000000000054', 'uav-doc-expert', null) ->> 'id' $q$),
   'error:42501|error:42501',
-  '54 chat_ensure_conversation_v1 with another user''s conversation id, or another tenant''s id under '
+  '54 chat_ensure_conversation_v2 with another user''s conversation id, or another tenant''s id under '
   || 'the caller''s own scope, is 42501, the status the chat route turns into a 403 (#459, 035 #79)');
 
 reset role;

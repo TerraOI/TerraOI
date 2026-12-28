@@ -35,7 +35,7 @@ collapsing them is how a tenancy bug reads as a quiet page.
 
 Chat calls it through `chat_complete_run_v2` ([#1075](https://github.com/TerraOI/TerraOI/issues/1075); 207), which first writes
 the search text of a follow-up question on the running run. Every check below is still v1's, and a refusal
-leaves nothing behind.
+leaves nothing behind. No request role may call v1 itself.
 
 One call writes the run's answer, its dependency rows and the assistant history row, in one
 transaction, or writes nothing at all. Before it writes, it:
