@@ -9,7 +9,7 @@ import { SESSION_COOKIE_BASE, issueSession } from "@/platform/identity/session";
 import { createTokenCipher, type SessionStore, type StoredSession } from "@/platform/identity/session-store";
 import type { FetchImpl } from "@/platform/tenancy/tenant-rpc";
 
-import { AUTHOR, CASE_ID, EARLIER_APPROVAL, NO_CITATION, ORG, REVIEWER, VERSION_ID, detailRow } from "./review-fixtures";
+import { AUTHOR, CASE_ID, EARLIER_APPROVAL, NEW_VERSION_ID, NO_CITATION, ORG, REFUSAL, REVIEWER, VERSION_ID, detailRow } from "./review-fixtures";
 import { POST } from "./decide/route";
 import { decisionHttpDeps, handleDecisionPost, MAX_DECISION_BODY_BYTES } from "./review-http";
 
@@ -369,6 +369,53 @@ describe("POST /evals/decide", () => {
     expect(h.decided()).toHaveLength(0);
     expect((await h.post({ ...APPROVE, decision: "reject", reason: "Source withdrawn" })).status).toBe(200);
     expect(h.decided()).toHaveLength(1);
+  });
+
+  const AGAIN = { ...APPROVE, sourceVersionIds: [NEW_VERSION_ID] };
+  const returned = (overrides: Record<string, unknown> = {}) => ({
+    body: [detailRow({ ...REFUSAL, ...EARLIER_APPROVAL, source_state: "superseded", ...overrides })],
+  });
+
+  it.each(["superseded", "evidence_outdated"])("approves a refusal case again for the versions read when its source state is %s (ADR-0018)", async (source_state) => {
+    const h = await setup({ read: returned({ source_state }) });
+    expect((await h.post(AGAIN)).status).toBe(200);
+    const sent = h.calls.filter((call) => call.rpc.startsWith("approve") || call.rpc.startsWith("review"));
+    expect(sent.map((call) => [call.rpc, call.body])).toEqual([
+      ["approve_eval_case_again_v1", { p_organisation_id: ORG, p_case_id: CASE_ID, p_revision: 3, p_source_version_ids: [NEW_VERSION_ID] }],
+    ]);
+  });
+
+  it.each<[string, Record<string, unknown>, Record<string, unknown>, number, string]>([
+    ["an approval that names no version", {}, { sourceVersionIds: undefined }, 422, "source_not_current"],
+    ["an empty list of versions", {}, { sourceVersionIds: [] }, 422, "invalid"],
+    ["versions together with evidence", {}, { evidence: [{ sourceVersionId: VERSION_ID, chunkId: CHUNK, quotedText: "Grid" }] }, 422, "invalid"],
+    ["a case that takes evidence", { case_type: "answerable", payload: detailRow().payload }, {}, 422, "source_not_current"],
+    ["a case that takes evidence but holds none", { case_type: "answerable", ...NO_CITATION }, {}, 422, "source_not_current"],
+    ["a refusal that needs a citation", { payload: { ...REFUSAL.payload, citationRequired: true } }, {}, 422, "source_not_current"],
+    ["a refusal that holds evidence", { payload: { ...REFUSAL.payload, expectedEvidence: detailRow().payload.expectedEvidence } }, {}, 422, "source_not_current"],
+    ["a case whose source was revoked", { source_state: "revoked" }, {}, 422, "source_not_current"],
+    ["a case whose source did not change", { source_state: "current" }, {}, 422, "not_approved_again"],
+    ["the author's own case", { created_by: REVIEWER }, {}, 403, "own_draft"],
+    ["an older revision", {}, { revision: 2 }, 409, "stale_case"],
+  ])("refuses to approve again: %s", async (_label, row, posted, status, code) => {
+    const h = await setup({ read: returned(row) });
+    const refused = await h.post({ ...AGAIN, ...posted });
+    expect([refused.status, refused.body.error]).toEqual([status, code]);
+    expect(h.calls.some((call) => call.rpc === "approve_eval_case_again_v1")).toBe(false);
+  });
+
+  it.each([
+    ["other versions are published by now", { status: 400, body: { code: "22023", message: "x", details: "stale_case" } }, 409, "stale_case", /case or its source changed.*nothing was saved/i],
+    ["the source has no current version", { status: 400, body: { code: "23514", message: "x" } }, 422, "source_not_current", /nothing was saved/i],
+    ["SQL does not accept it", { status: 400, body: { code: "22023", message: "x" } }, 422, "not_accepted", /nothing was saved/i],
+    ["the permission is gone", { status: 403, body: { code: "42501", message: "x" } }, 403, "not_permitted", /nothing was saved/i],
+    ["the reply is not the empty one expected", { body: "synthetic" }, 503, "unavailable", /reload this page to see whether/i],
+    ["the database fails", { status: 500, body: {} }, 503, "unavailable", /reload this page to see whether/i],
+  ])("says what happened when %s", async (_label, decide, status, code, message) => {
+    const h = await setup({ read: returned(), decide });
+    const refused = await h.post(AGAIN);
+    expect([refused.status, refused.body.error]).toEqual([status, code]);
+    expect(refused.body.message).toMatch(message);
   });
 
   it("keeps a rejection final whatever the source state, and an approval closed while it counts (#674)", async () => {

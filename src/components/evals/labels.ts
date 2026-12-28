@@ -12,5 +12,5 @@ export const SOURCE_STATE_LABEL: Record<EvalCaseSourceState, string> = {
   current: "Source is current",
   superseded: "Source replaced by a newer version",
   revoked: "Source revoked",
-  evidence_outdated: "Attached evidence does not hold now",
+  evidence_outdated: "Data class or evidence does not fit now",
 };
