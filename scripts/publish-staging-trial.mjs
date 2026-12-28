@@ -91,15 +91,24 @@ function readRef(env) {
 
 const sha256 = (text) => createHash("sha256").update(text, "utf8").digest("hex");
 
-/** Accepts the DSN only if it addresses exactly the pinned project, which the ref variable must name. */
-export function identifyStaging(env, pinnedRefHash) {
+/** The staging project's ref, only if it is the one pinned here. Before any connection. */
+export function checkStagingRef(env, pinnedRefHash) {
   const refuse = (error) => ({ ok: false, error });
   if (!/^[0-9a-f]{64}$/.test(pinnedRefHash ?? "")) {
-    return refuse("STAGING_PROJECT_REF_SHA256 is not set to a valid hash in this script, so staging cannot be identified. The owner checks the staging project's ref in the Supabase dashboard, runs this script with --print-ref-hash, and commits the hash by PR (scripts/README.md)");
+    return refuse("STAGING_PROJECT_REF_SHA256 is not set to a valid hash in scripts/publish-staging-trial.mjs, so staging cannot be identified. The owner checks the staging project's ref in the Supabase dashboard, runs that script with --print-ref-hash, and commits the hash by PR (scripts/README.md)");
   }
   const ref = readRef(env);
   if (!ref) return refuse(REF_PROBLEM);
-  if (sha256(ref) !== pinnedRefHash) return refuse("SUPABASE_STAGING_PROJECT_REF is not the staging project pinned in this script (STAGING_PROJECT_REF_SHA256)");
+  if (sha256(ref) !== pinnedRefHash) return refuse("SUPABASE_STAGING_PROJECT_REF is not the staging project pinned in scripts/publish-staging-trial.mjs (STAGING_PROJECT_REF_SHA256)");
+  return { ok: true, ref };
+}
+
+/** Accepts the DSN only if it addresses exactly the pinned project, which the ref variable must name. */
+export function identifyStaging(env, pinnedRefHash) {
+  const refuse = (error) => ({ ok: false, error });
+  const staging = checkStagingRef(env, pinnedRefHash);
+  if (!staging.ok) return staging;
+  const { ref } = staging;
   const raw = (env.OWNER_DB_URL ?? "").trim();
   if (raw === "") return refuse("OWNER_DB_URL is not set. It must hold the staging project's owner DSN");
 

@@ -136,6 +136,25 @@ F34 (`draftEvalCases`, T-312) may mint further `agent_drafted` rows from what ac
 builders do not commit client-derived text. Pilot-feedback drafts (`origin: pilot`) stay in the
 database only (#102) and never land under `evals/`.
 
+### 5a. Load the drafts into the review list
+
+Do this after the synthetic documents (§3a) are published: a case is loaded only when every document it names is.
+A person runs it on staging and signs in as themselves. The database records them as the author, so
+**whoever loads the cases cannot approve them.**
+
+1. The owner pins the staging project once ([`scripts/README.md`](../scripts/README.md)). Until then the script refuses.
+2. Set `SUPABASE_STAGING_PROJECT_REF`, `SUPABASE_ANON_KEY`, `EVAL_LOADER_EMAIL` and `EVAL_LOADER_PASSWORD` in your
+   own shell. You need the right to draft eval cases, and access to every project the documents belong to.
+3. Run `node scripts/load-eval-drafts.mjs --organisation <workspace id>`. It changes nothing and lists what it would skip.
+4. Run it again with `--apply`.
+
+- **It adds version ids.** Each document's published version is found by the SHA-256 in its manifest, and its id goes into
+  `expectedSource`. Without one, a confidential case is withheld from everyone ([ADR-0016](../docs/decisions/0016-eval-case-source-readability.md)).
+- **It is safe to run again.** A case that is already there is left as it is, and one that waited for a document is added.
+- **With every document published, 107 of the 114 load.** UAV-E013, UAV-E022 and GPR-E012 must be written again first
+  ([ADR-0018](../docs/decisions/0018-eval-case-evidence-binding.md), section 6). UAV-E045, GPR-E044, GPR-E045 and GPR-E046 are
+  confidential and name only documents that were never written, so nobody could review them.
+
 ## 6. Isolation check (company2)
 
 After load, as a company2 member on the company2 host, the same hybrid query that returns Site A /

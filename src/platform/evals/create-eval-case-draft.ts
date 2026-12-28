@@ -40,7 +40,8 @@ export interface CreateEvalCaseDraftPayload {
 
 export type CreateEvalCaseDraftOutcome =
   | { ok: true; caseId: string }
-  | { ok: false; reason: TenantRpcFailure["kind"]; employeeMessage: string };
+  /** `key_taken`: a case with this key exists, whether or not the caller may see it (#834). Nothing was stored. */
+  | { ok: false; reason: TenantRpcFailure["kind"] | "key_taken"; employeeMessage: string };
 
 /**
  * Scoped draft insert via `create_eval_case_draft_v1`. Tenant comes only from `TenantContext`
@@ -67,7 +68,7 @@ export async function createEvalCaseDraft(
   if (!outcome.ok) {
     return {
       ok: false,
-      reason: outcome.kind,
+      reason: outcome.kind === "backend_failure" && outcome.sqlstate === "23505" ? "key_taken" : outcome.kind,
       employeeMessage: SAFE_TENANT_RPC_MESSAGE[outcome.kind],
     };
   }
