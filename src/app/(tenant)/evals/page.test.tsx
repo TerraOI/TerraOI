@@ -106,11 +106,15 @@ describe("/evals", () => {
     expect(marked[0]).toContain("UAV-E013");
   });
 
-  it("does not claim the queue is empty when the member may simply lack the permission", async () => {
+  // The menu links here for every member (#1089). Without evals.review the read returns no row (pgTAP 090: 28).
+  it("tells a member without the permission so, and shows them no case", async () => {
     fetchMock.mockResolvedValue(reply([]));
     render(await EvalCasesPage());
-    expect(document.body.textContent).toMatch(/no cases/i);
-    expect(document.body.textContent).toMatch(/permission/i);
+    expect(screen.getByRole("status").textContent).toBe(
+      "No cases to show. Either none are waiting, or you do not have permission to review them.",
+    );
+    expect(screen.queryByRole("list")).toBeNull();
+    expect(screen.queryByRole("button")).toBeNull();
   });
 
   it("shows an outage as an outage, a blocked member the safe message, and sends a visitor to sign in", async () => {
