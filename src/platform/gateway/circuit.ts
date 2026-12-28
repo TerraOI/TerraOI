@@ -17,10 +17,18 @@ import type { HealthReader } from "./route";
 
 export type CircuitState = "closed" | "open";
 
+/** What a call's outcome did to the circuit; nothing, for almost every call. */
+export type CircuitChange = "opened" | "closed" | undefined;
+
 interface ProviderWindow {
   state: CircuitState;
   consecutiveFailures: number;
   openedAtMs: number | null;
+  /**
+   * An opening was reported and no success has followed. The half-open trial after a cooldown changes
+   * `state` but not this, so an outage of any length is one opening and one closing (#1036).
+   */
+  openReported: boolean;
   lastCheckedAtMs: number | null;
   /** Out of quota until this time (§12.4 (c), #533); `null` when not marked. */
   quotaExhaustedUntilMs: number | null;
@@ -112,32 +120,37 @@ export class CircuitBook implements HealthReader, HealthWriter {
     return until !== null && nowMs < until;
   }
 
-  recordSuccess(providerKey: ProviderKey, nowMs: number): void {
+  recordSuccess(providerKey: ProviderKey, nowMs: number): CircuitChange {
     const current = this.window(providerKey);
+    const change = current.openReported ? "closed" : undefined;
+    current.openReported = false;
     current.state = "closed";
     current.consecutiveFailures = 0;
     current.openedAtMs = null;
     current.quotaExhaustedUntilMs = null;
     current.lastCheckedAtMs = nowMs;
     current.lastObservedBy = "passive";
+    return change;
   }
 
-  recordFailure(providerKey: ProviderKey, nowMs: number, kind: ProviderFailureKind): void {
+  recordFailure(providerKey: ProviderKey, nowMs: number, kind: ProviderFailureKind): CircuitChange {
     // Not a success either: the window is left exactly as it was.
-    if (!COUNTS_AGAINST_PROVIDER[kind]) return;
+    if (!COUNTS_AGAINST_PROVIDER[kind]) return undefined;
     const current = this.window(providerKey);
     current.lastCheckedAtMs = nowMs;
     current.lastObservedBy = "passive";
     if (current.state === "open") {
       // A failed cooldown probe restarts the window rather than counting down again.
       current.openedAtMs = nowMs;
-      return;
+      return undefined;
     }
     current.consecutiveFailures += 1;
-    if (current.consecutiveFailures >= this.policy.openAfterFailures) {
-      current.state = "open";
-      current.openedAtMs = nowMs;
-    }
+    if (current.consecutiveFailures < this.policy.openAfterFailures) return undefined;
+    current.state = "open";
+    current.openedAtMs = nowMs;
+    if (current.openReported) return undefined;
+    current.openReported = true;
+    return "opened";
   }
 
   noteQuotaExhausted(providerKey: ProviderKey, nowMs: number, holdMs?: number): void {
@@ -208,10 +221,6 @@ export class CircuitBook implements HealthReader, HealthWriter {
     current.lastObservedBy = "scheduled";
   }
 
-  notePassiveObservation(providerKey: ProviderKey): void {
-    this.window(providerKey).lastObservedBy = "passive";
-  }
-
   probeStatus(
     providerKey: ProviderKey,
   ): "healthy" | "degraded" | "down" | "unknown" | "unreachable" {
@@ -240,6 +249,7 @@ export class CircuitBook implements HealthReader, HealthWriter {
       state: "closed",
       consecutiveFailures: 0,
       openedAtMs: null,
+      openReported: false,
       lastCheckedAtMs: null,
       quotaExhaustedUntilMs: null,
       lastProbeHealthy: null,
