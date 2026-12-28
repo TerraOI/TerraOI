@@ -123,6 +123,7 @@ export function createEvalPipelineAsker(config: EvalPipelineAskerConfig): EvalCa
       providerKeysUsed,
       retrieved,
       citations: citationsOf(answer),
+      answer,
       indexGenerations,
       ...(composedBy === undefined
         ? {}

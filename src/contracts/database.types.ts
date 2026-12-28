@@ -255,6 +255,26 @@ isOneToOne: false
       referencedColumns: ["id"]
     }
                   ]
+                },"eval_answers": {
+                  Row: {
+                    "answer": NonNullable<Json>,"created_at": string,"data_class": string,"input_version_ids": (string)[],"organisation_id": string,"result_id": string
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "answer": NonNullable<Json>,"created_at"?: string,"data_class": string,"input_version_ids": (string)[],"organisation_id": string,"result_id": string
+                  }
+                  Update: {
+                    "answer"?: NonNullable<Json>,"created_at"?: string,"data_class"?: string,"input_version_ids"?: (string)[],"organisation_id"?: string,"result_id"?: string
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "eval_answers_result_fk"
+      columns: ["result_id","organisation_id"]
+isOneToOne: false
+      referencedRelation: "eval_results"
+      referencedColumns: ["id","organisation_id"]
+    }
+                  ]
                 },"eval_audit_attempts": {
                   Row: {
                     "attempt_id": string,"capability_tier": string,"case_id": string,"chain_position": number,"created_at": string,"data_class": string,"id": number,"matrix_revision": string,"organisation_id": string,"outcome": string,"reconciled": string | null,"recorded_at": string,"reserved_input_units": number,"reserved_output_units": number,"run_id": string
@@ -1684,6 +1704,12 @@ isOneToOne: false
 "entra_sign_in_available_v1":
 { Args: { "p_host": string }; Returns: boolean
                            },
+"erase_eval_answers":
+{ Args: { "p_case_ids": (string)[],"p_organisation_id": string,"p_version_ids": (string)[] }; Returns: undefined
+                           },
+"eval_answer_is_kept":
+{ Args: { "p_created_at": string }; Returns: boolean
+                           },
 "eval_case_approval_counts":
 { Args: { "p_case_id": string }; Returns: boolean
                            },
@@ -1704,6 +1730,11 @@ isOneToOne: false
                            },
 "eval_case_text_list_ok":
 { Args: { "p_list": Json,"p_min": number }; Returns: boolean
+                           },
+"eval_marking_cases":
+{ Args: { "p_run_id": string }; Returns: {
+              "case_id": string,"case_key": string,"case_type": string,"marked_at": string,"marked_by_caller": boolean,"marked_correct": boolean,"question": string,"unsupported_claims": number
+            }[]
                            },
 "exact_lookup_v1":
 { Args: { "p_collection_ids": (string)[],"p_identifier": string,"p_limit": number,"p_organisation_id": string,"p_project_id": string,"p_service_keys": (string)[] }; Returns: {
@@ -1746,6 +1777,11 @@ isOneToOne: false
                            },
 "form_values_reject_reason":
 { Args: { "p_json_schema": Json,"p_values": Json }; Returns: string
+                           },
+"get_eval_answer_v1":
+{ Args: { "p_case_id": string,"p_organisation_id": string,"p_run_id": string }; Returns: {
+              "answer": Json,"data_class": string
+            }[]
                            },
 "get_eval_case_review_v1":
 { Args: { "p_case_id": string,"p_organisation_id": string }; Returns: {
@@ -1820,6 +1856,16 @@ isOneToOne: false
 "list_eval_cases_v1":
 { Args: { "p_organisation_id": string,"p_status": string }; Returns: {
               "approved_at": string,"approved_by": string,"case_key": string,"case_type": string,"created_by": string,"data_class": string,"expert_key": string,"id": string,"origin": string,"question": string,"source_state": string,"status": string
+            }[]
+                           },
+"list_eval_marking_cases_v1":
+{ Args: { "p_organisation_id": string,"p_run_id": string }; Returns: {
+              "case_id": string,"case_key": string,"case_type": string,"marked_at": string,"marked_by_caller": boolean,"marked_correct": boolean,"question": string,"unsupported_claims": number
+            }[]
+                           },
+"list_eval_marking_runs_v1":
+{ Args: { "p_organisation_id": string }; Returns: {
+              "case_count": number,"expert_key": string,"expert_version": string,"finished_at": string,"run_id": string,"unmarked_count": number
             }[]
                            },
 "list_form_drafts_v1":
@@ -1936,6 +1982,9 @@ isOneToOne: false
 "readable_content_version_ids":
 { Args: Record<PropertyKey, never>; Returns: string[]
                            },
+"readable_eval_answer":
+{ Args: { "p_case_id": string,"p_run_id": string }; Returns: string
+                           },
 "record_eval_mark_v1":
 { Args: { "p_case_id": string,"p_correct": boolean,"p_organisation_id": string,"p_run_id": string,"p_unsupported_claims": number }; Returns: undefined
                            },
@@ -2039,6 +2088,9 @@ isOneToOne: false
                            },
 "source_version_status_is_readable":
 { Args: { "p_source_version_id": string }; Returns: boolean
+                           },
+"store_eval_answer":
+{ Args: { "p_answer": Json,"p_input_version_ids": Json,"p_result_id": string }; Returns: undefined
                            },
 "submission_author_name":
 { Args: { "p_submission_id": string }; Returns: string

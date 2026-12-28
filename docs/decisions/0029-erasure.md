@@ -36,6 +36,7 @@ The version rows stay, so uploads and past answers still point at something. Cop
 
 - **An answer that cites the document is emptied**, with its message. It was written from the document, and its readers have not seen it since the document was revoked (#555). The question stays. So do the run, and the quotes of its other sources.
 - A test case or eval result that names the document is blanked. The case is a draft again, and scores stay.
+- A stored eval answer ([ADR-0027](0027-eval-answer-storage.md)) is deleted when it was composed from the document, cited or not, or when its case is blanked. Erasing a conversation deletes the answers of the cases copied from it.
 
 **Not deleted:** what people wrote themselves, such as a note that cites the document. The record counts these notes.
 

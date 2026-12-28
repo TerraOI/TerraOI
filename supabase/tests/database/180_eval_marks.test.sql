@@ -6,7 +6,7 @@ begin;
 create extension if not exists pgtap with schema extensions;
 create extension if not exists dblink with schema extensions;
 
-select plan(47);
+select plan(49);
 
 -- RACE BEGIN
 -- ---------------------------------------------------------------- 1-6 a mark and a publication at the same moment
@@ -161,6 +161,29 @@ insert into t_obs select 'result', pg_temp.link_exec('ctl', $q$
   insert into public.eval_results (organisation_id, run_id, case_id, score) values
     ('11111111-1111-4111-8111-111111111111', 'd1800000-0000-4000-8000-0000000000f1', 'c1800000-0000-4000-8000-0000000000f1', 1)
 $q$);
+-- 20261227080000 (#1009): a mark needs an answer that the lead can read. Runs f2 and f3 are for 5a and 5b.
+insert into t_obs select 'answers', pg_temp.link_exec('ctl', $q$
+  do $d$
+  begin
+    insert into public.expert_definitions
+      select (jsonb_populate_record(d, '{"version": "1.0.1"}')).* from public.expert_definitions d where d.expert_key = 'race180-expert';
+    insert into public.eval_runs (id, organisation_id, expert_key, expert_version, corpus_generation, status, finished_at, asker)
+    select v.id::uuid, r.organisation_id, r.expert_key, v.version, r.corpus_generation, r.status, r.finished_at, r.asker
+      from public.eval_runs r
+     cross join (values ('d1800000-0000-4000-8000-0000000000f2', '1.0.0'),
+                        ('d1800000-0000-4000-8000-0000000000f3', '1.0.1')) as v(id, version)
+     where r.expert_key = 'race180-expert';
+    insert into public.eval_results (organisation_id, run_id, case_id, score)
+    select r.organisation_id, r.id, 'c1800000-0000-4000-8000-0000000000f1', 1
+      from public.eval_runs r
+     where r.id in ('d1800000-0000-4000-8000-0000000000f2', 'd1800000-0000-4000-8000-0000000000f3');
+    insert into public.eval_answers (result_id, organisation_id, answer, data_class, input_version_ids)
+    select res.id, res.organisation_id, '{"summary": "Synthetic answer."}', 'public', '{}'
+      from public.eval_results res join public.eval_runs r on r.id = res.run_id
+     where r.expert_key = 'race180-expert';
+  end
+  $d$
+$q$);
 insert into t_obs
   select 'lead-' || c, pg_temp.link_text(c,
            $q$select set_config('request.jwt.claim.sub', '00000000-0000-4000-8000-0000000000a1', false)$q$)
@@ -207,6 +230,30 @@ select is(pg_temp.obs('commit-2') || ' ' || pg_temp.obs('result-2') || ' '
           || (select count(*)::text from public.eval_marks where run_id = 'd1800000-0000-4000-8000-0000000000f1'),
   'COMMIT error 23514 a release was published with this eval run 1',
   '5 and is then refused: the run keeps the marks it was published with');
+
+-- #1009: publishing a release with another run, or withdrawing it, ends no answer, so it stops no mark either.
+create function pg_temp.mark_after_wait(p_run text, p_version text, p_status text) returns text language plpgsql as $$
+declare
+  v_mark text := format($q$
+    select 'marked' || public.record_eval_mark_v1('11111111-1111-4111-8111-111111111111',
+      %L, 'c1800000-0000-4000-8000-0000000000f1', null, 0)::text $q$, 'd1800000-0000-4000-8000-0000000000' || p_run);
+  v text;
+begin
+  -- A mark sent earlier leaves the end of its result on the link, and it must be read before the next query.
+  perform pg_temp.link_result('w1');
+  v := pg_temp.link_text('w1', v_mark) || ' ' || pg_temp.link_exec('ctl', 'begin') || ' '
+    || pg_temp.link_exec('ctl', format($q$ update public.expert_definitions set status = %L
+         where expert_key = 'race180-expert' and version = %L $q$, p_status, p_version));
+  v := v || ' ' || pg_temp.link_send('w1', v_mark) || ' ' || pg_temp.wait_blocked();
+  return v || ' ' || pg_temp.link_exec('ctl', 'commit') || ' ' || pg_temp.link_result('w1');
+end;
+$$;
+select is(pg_temp.mark_after_wait('f2', '1.0.0', 'published'),
+  'marked BEGIN UPDATE 1 sent waiting COMMIT marked',
+  '5a a mark that waits for a publication with another run is recorded once that commits');
+select is(pg_temp.mark_after_wait('f3', '1.0.1', 'withdrawn'),
+  'marked BEGIN UPDATE 1 sent waiting COMMIT marked',
+  '5b and so is one that waits for a withdrawal');
 
 insert into t_obs select 'clean', pg_temp.clean();
 insert into t_obs
@@ -368,6 +415,12 @@ insert into public.eval_results (organisation_id, run_id, case_id, score) values
   ('11111111-1111-4111-8111-111111111111', pg_temp.run(8), pg_temp.k(41), 1),
   ('22222222-2222-4222-8222-222222222222', pg_temp.run(9), pg_temp.k(51), 1);
 
+-- 20261227080000 (#1009): a mark needs an answer that the lead can read. These were composed from no source.
+insert into public.eval_answers (result_id, organisation_id, answer, data_class, input_version_ids)
+select res.id, res.organisation_id, '{"summary": "Synthetic answer."}', 'public', '{}'
+  from public.eval_results res join public.eval_runs r on r.id = res.run_id
+ where r.asker = 'pipeline' and r.id in (select pg_temp.run(n) from generate_series(1, 9) as n);
+
 -- ---------------------------------------------------------------- 7-18 who may mark what
 select pg_temp.as_user('00000000-0000-4000-8000-0000000000a2');
 select is(
@@ -385,8 +438,8 @@ select is(
   array[pg_temp.mark(2, 1, true, 0), pg_temp.mark(3, 1, true, 0), pg_temp.mark(4, 1, true, 0), pg_temp.mark(5, 1, true, 0)],
   array_fill('23514: only a completed run of the real pipeline can be marked'::text, array[4]),
   '10 a smoke-test, discarded, failed or unfinished run takes no mark');
-select is(pg_temp.mark(6, 1, true, 0), '23514: the expert release of this eval run is not registered',
-  '11 nor does a run of a release that is not registered: there is nothing to publish with it');
+select is(pg_temp.mark(6, 1, true, 0), '42501: not permitted to record eval marks',
+  '11 nor does a run of a release that is not registered, and the refusal does not say that no such version exists (#1009)');
 select is(
   array[pg_temp.mark(8, 41, true, 0), pg_temp.mark(99, 1, true, 0), pg_temp.mark(1, 99, true, 0),
         pg_temp.mark(1, 41, true, 0), pg_temp.mark(9, 51, true, 0)],
