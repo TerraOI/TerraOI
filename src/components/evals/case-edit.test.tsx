@@ -163,6 +163,17 @@ describe("CaseEdit (#674)", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  it("a claim type unticked and ticked again is no edit, and must not cost the case its approval", () => {
+    show({ claimTypes: ["source_fact", "inference"] });
+    const [first] = screen.getAllByRole<HTMLInputElement>("checkbox", { checked: true });
+    fireEvent.click(first!);
+    fireEvent.click(first!);
+    expect(first!.checked).toBe(true);
+    save();
+    expect(screen.getByText(/Change something first/)).toBeTruthy();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   it("needs an answer point", () => {
     show({ answerPoints: ["Two passes."] });
     click("Remove answer point 1");

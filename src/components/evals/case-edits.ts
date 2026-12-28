@@ -55,11 +55,13 @@ export function editsOf(item: CaseEditItem, draft: CaseDraft): Record<string, un
   const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
   // A pilot case may leave a list out. Any other case must have it, if only as an empty one.
   const stored = <T>(list: ReadonlyArray<T> | null) => list ?? (item.pilot ? [] : null);
+  // Claim types are a set: a box unticked and ticked again changes nothing, and must not cost the case its approval.
+  const inOrder = (types: ReadonlyArray<string> | null) => types && [...types].sort();
   const fields: [string, unknown, unknown][] = [
     ["question", item.question, draft.question],
     ["expectedAnswerPoints", stored(item.answerPoints), draft.answerPoints],
     ["forbiddenClaims", stored(item.forbiddenClaims), draft.forbiddenClaims],
-    ["expectedClaimTypes", stored(item.claimTypes), draft.claimTypes],
+    ["expectedClaimTypes", inOrder(stored(item.claimTypes)), inOrder(draft.claimTypes)],
     ["caseType", item.caseType, draft.caseType],
     ["expectedAnswerStatus", item.expectedStatus, draft.expectedStatus],
     ["expectedRefusalKey", item.refusalKey, refusalOf(draft)],
