@@ -66,13 +66,14 @@ A box left open is not yet proven in full.
 - [x] positive: `src/platform/gateway/adapters-external.test.ts` — `deepseek` and `openrouter` answer a
       `public` payload at their chain positions, each attempt reserved (F19 seam) and audited with the tier
       that answered (**PR-1**)
-- [ ] positive: `src/platform/gateway/health.test.ts` — a box that stops answering is offline within one check
+- [x] positive: `src/platform/gateway/health.test.ts` — a box that stops answering is offline within one check
       interval and its chain entries are skipped without waiting for a user-visible timeout; a circuit opens
-      after repeated failures and closes only after the cooldown **and** a successful health check (§16)
-      — not ticked: the wording needs a supervisor correction. The first half holds (`G/health.test.ts`, "a box that
-      stops answering is skipped within one check interval"). The circuit closes on a different rule, tested in
-      `G/circuit.test.ts`: a successful health check closes it at once, also during the cooldown. After the cooldown one
-      call is let through without a health check, and its success closes the circuit too
+      after repeated failures. A successful health check closes it at once, also during the
+      cooldown. After the cooldown one call is let through, and its result closes the circuit or opens it again
+      (supervisor ruling, [#1080](https://github.com/TerraOI/TerraOI/issues/1080); it replaces the wording "closes after a cooldown and
+      successful health check" of plan §12.4, so the code is not to be changed back to it)
+      — `G/health.test.ts` ("a box that stops answering is skipped within one check interval") and
+      `G/circuit.test.ts` (opening, the cooldown, and each way a circuit closes)
 - [x] negative: a `client_confidential` or `restricted` payload produces **zero** DeepSeek and OpenRouter
       calls in the mock, whatever ids or tenant policy the caller passes (§16, §18.2) (**PR-1**)
 - [x] negative: an OpenRouter request never reaches an upstream model outside the pinned allow-list, and a
