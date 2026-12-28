@@ -68,9 +68,11 @@ A box left open is not yet proven in full.
       body hash, an owner and a status —
       075 `18` `:227`, `19` `:236` (hash, owner, status), `22` `:261` (verify starts at Claude), `24` `:280`
       (subsequence); the two rows parse against the contract `A/registry.test.ts:113`
-- [ ] positive: `src/platform/agents/route-expert.test.ts` — a UAV-worded question suggests `uav-compliance`
+- [x] positive: `src/platform/agents/route-expert.test.ts` — a UAV-worded question suggests `uav-compliance`
       and a GPR field-setup question suggests `gpr`, each with a confidence; below the threshold the result is
-      "ask the employee" and no retrieval ran
+      "ask the employee" and no retrieval ran —
+      `A/route-expert.test.ts:12` (UAV), `:32` (GPR), `:51` (below the threshold); routing loads no retrieval module
+      `A/route-boundary.test.ts:112`. No chat run calls `routeExpert` yet; whoever wires it proves that the run asks
 - [x] positive: routing uses the `route` chain (no Claude in that order) and records which provider answered,
       or that keyword rules routed —
       `A/route-classify.test.ts:69` (task `route`, provider recorded), `:158` (`via: route_model` with the
