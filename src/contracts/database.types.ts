@@ -1744,6 +1744,9 @@ isOneToOne: false
               "case_id": string,"case_key": string,"case_type": string,"marked_at": string,"marked_by_caller": boolean,"marked_correct": boolean,"question": string,"unsupported_claims": number
             }[]
                            },
+"eval_result_passage_class":
+{ Args: { "p_ref": Json }; Returns: string
+                           },
 "exact_lookup_v1":
 { Args: { "p_collection_ids": (string)[],"p_identifier": string,"p_limit": number,"p_organisation_id": string,"p_project_id": string,"p_service_keys": (string)[] }; Returns: {
               "o_authority": string,"o_body_text": string,"o_chunk_id": string,"o_chunk_index": number,"o_collection_id": string,"o_content_hash": string,"o_data_class": string,"o_locator": Json,"o_match_kind": string,"o_organisation_id": string,"o_project_id": string,"o_published_at": string,"o_rank": number,"o_service_key": string,"o_source_id": string,"o_source_version_id": string
