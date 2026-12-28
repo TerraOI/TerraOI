@@ -2071,9 +2071,6 @@ isOneToOne: false
 "review_decision_v1":
 { Args: { "p_decision": string,"p_organisation_id": string,"p_reason"?: string,"p_source_version_id": string }; Returns: string
                            },
-"review_eval_case_v1":
-{ Args: { "p_case_id": string,"p_decision": string,"p_edits": Json,"p_organisation_id": string }; Returns: undefined
-                           },
 "review_eval_case_v2":
 { Args: { "p_case_id": string,"p_decision": string,"p_edits": Json,"p_organisation_id": string,"p_revision": number }; Returns: undefined
                            },
