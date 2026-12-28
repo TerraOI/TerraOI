@@ -11,3 +11,4 @@ Accepted: [ADR-0023](0023-synthetic-source-marker.md) (synthetic sources and the
 - [ADR-0021](0021-submission-names-read.md): names for the knowledge submission list (#824).
 - [ADR-0026](0026-extraction-memory-limits.md): what document extraction may hold in memory (#614).
 - [ADR-0027](0027-eval-answer-storage.md): eval answers stored for the lead who marks them, for 90 days.
+- [ADR-0028](0028-reviewer-opens-the-uploaded-file.md): a reviewer opens the uploaded file of a waiting document (#848).

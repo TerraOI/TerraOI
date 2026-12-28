@@ -78,7 +78,11 @@ replayed or stale message cannot process another tenant's object or resurrect a 
   `last_error = 'embedding_route_unavailable'`. It is held for five minutes through its lease pair and
   does not use up an attempt, so an outage never fails or cancels it (#552). An outage is: the provider
   switched off or its switch unreadable, a connection failure, 429, 5xx, 401/403/404, an index row that
-  does not match, or the budget: refused for this organization, or a ledger that cannot be reached (#703).
+  does not match, or a budget ledger that cannot be reached (#703).
+  **A budget that refuses this organization is not an outage** (#819): the job goes back with
+  `last_error = 'embedding_budget_refused'`, uses no attempt and is held for one hour. It never fails by
+  itself. `budget_refused_since` keeps the time of the first refusal, and
+  `ops_metrics.embedding_budget_wait` shows the operator how many wait and how long.
   Any other embedding failure may be the document's own: the job is held the same way
   with `last_error = 'embedding_failed'`, uses up the attempt, and ends as `retries_exhausted`.
   **An outage gives the attempt back only when the try left nothing booked in the budget** (#703 E2,
@@ -103,9 +107,9 @@ replayed or stale message cannot process another tenant's object or resurrect a 
   not-found answer. So does a file refused at upload (quarantined or failed before capture), because it
   never became a version: only the `complete` response carries that reason, so an upload page must keep
   it and must not read this 404 as "still processing".
-- A reviewer reads what waits through `list_knowledge_review_queue_v3`, which also says when an identical file
+- A reviewer reads what waits through `list_knowledge_review_queue_v4`, which also says when an identical file
   was rejected or revoked before, in a collection they can read (#643), and when text or other content of the
-  file is or may be missing (#971), and an uploader reads where they
+  file is or may be missing (#971), and when its text includes hidden spreadsheet cells (#463), and an uploader reads where they
   may upload through `list_upload_collections_v1` ([ADR-0019](../decisions/0019-document-page-reads.md)).
   Approve and publish are two calls: an approved version stays in the queue until it is published.
 - A version never replaces an equal or newer one, on the worker path or the reviewer path. The reviewer path

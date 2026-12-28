@@ -14,7 +14,7 @@ import { GET as authCallback } from "@/app/auth/callback/route";
 import { GET as health } from "@/app/api/health/route";
 import { POST as createUpload } from "@/app/api/knowledge/uploads/route";
 import { BRAND_ASSET_SVG_CSP, serveBrandAsset } from "@/platform/branding/serve-brand-asset";
-import { citedSourceHeaders } from "@/platform/chat/cited-source";
+import { storedFileHeaders } from "@/platform/knowledge/stored-file";
 import proxy from "@/proxy";
 
 import nextConfig from "../next.config";
@@ -51,9 +51,10 @@ async function handle(request) {
     const readAsset = async () => (name === "logo.svg" ? { contentType: "image/svg+xml", bytes: SVG } : undefined);
     return serveBrandAsset(request, { configVersion, name }, { readAsset });
   }
-  // T-203's route is not on main yet. These are the headers it will send.
-  if (pathname === "/api/evidence/pdf") return new Response("%PDF-", { headers: citedSourceHeaders("application/pdf") });
-  if (pathname === "/api/evidence/docx") return new Response("PK", { headers: citedSourceHeaders("application/x-unknown") });
+  // The two routes that send a stored file.
+  if (pathname === "/api/evidence/pdf") return new Response("%PDF-", { headers: storedFileHeaders("application/pdf") });
+  if (pathname === "/api/evidence/docx") return new Response("PK", { headers: storedFileHeaders("application/x-unknown") });
+  if (pathname === "/api/knowledge/review/file/pdf") return new Response("%PDF-", { headers: storedFileHeaders("application/pdf") });
   return new Response(null, { status: 404 });
 }
 
@@ -117,8 +118,8 @@ describe("security headers on every app response (#539)", () => {
 });
 
 describe("a route's own stricter policy survives, and also refuses framing (#539)", () => {
-  it.each(["/api/evidence/pdf", "/api/evidence/docx"])("cited file %s is sandboxed", async (url) => {
-    const own = citedSourceHeaders("application/pdf")["content-security-policy"];
+  it.each(["/api/evidence/pdf", "/api/evidence/docx", "/api/knowledge/review/file/pdf"])("stored file %s is sandboxed", async (url) => {
+    const own = storedFileHeaders("application/pdf")["content-security-policy"];
     expect(own).toBe("sandbox");
     const csp = `${own}; frame-ancestors 'none'`;
     expect(await wire(url)).toMatchObject({ status: 200, headers: single({ "content-security-policy": csp }) });

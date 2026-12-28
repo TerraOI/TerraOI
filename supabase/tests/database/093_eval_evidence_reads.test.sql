@@ -1,5 +1,6 @@
 -- T-312 (#674, ADR-0018 slice 2): reading a source to pick a quote from, and an approved case whose
--- evidence no longer holds. Migration: 20261223230000_eval_evidence_reads.sql.
+-- evidence no longer holds. Migrations: 20261223230000_eval_evidence_reads.sql, and
+-- 20261227020000_eval_source_page_size.sql for the size of one page (38-42).
 -- Seed: as in 092. a1 is in Site A with evals.review admin; a2 is a reviewer outside Site A; a3 is
 -- suspended; a4 is in Site A and in company2, without evals.review; b1 is company2's reviewer.
 -- Added here: source 931 (public, tenant-wide), version 1 superseded (930) and version 2 published (931,
@@ -7,7 +8,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 
-select plan(37);
+select plan(42);
 
 -- ---------------------------------------------------------------- helpers
 create function pg_temp.as_user(p_sub uuid) returns void language plpgsql as $$
@@ -328,6 +329,47 @@ select is(pg_temp.states(),
   '01:drafted:revoked,02:drafted:superseded,03:drafted:none,04:drafted:evidence_outdated,'
   || '05:drafted:superseded,06:drafted:superseded,07:drafted:evidence_outdated',
   '37 a revoked or superseded source is still named as the reason');
+
+-- ---------------------------------------------------------------- 38-42 the size of one page
+-- Source 933. An empty locator counts 2 characters: 0-2 make exactly 12,000, 5 is over that alone, and
+-- there is no index 4. Internal, because test 34 raised the collection's class. Chunk 6 is over it by its locator only.
+reset role;
+insert into public.knowledge_sources (id, organisation_id, collection_id, kind, external_id, owner_user_id) values
+  ('61000000-0000-4000-8000-000000000933', '11111111-1111-4111-8111-111111111111',
+   '51000000-0000-4000-8000-000000000001', 'upload', 'synthetic-093-933', '00000000-0000-4000-8000-0000000000a1');
+insert into public.source_versions (id, organisation_id, source_id, collection_id, version_number, uploaded_by,
+                                    data_class, content_hash, object_ref, state, parser_generation, published_at) values
+  ('71000000-0000-4000-8000-000000000933', '11111111-1111-4111-8111-111111111111',
+   '61000000-0000-4000-8000-000000000933', '51000000-0000-4000-8000-000000000001', 1,
+   '00000000-0000-4000-8000-0000000000a1', 'internal', repeat('9330', 16), 'knowledge/synthetic-093/933',
+   'published', 'v1', now());
+insert into public.knowledge_chunks (id, organisation_id, source_version_id, chunk_index, locator, body_text, data_class)
+select pg_temp.c('93300' || v.i), '11111111-1111-4111-8111-111111111111', '71000000-0000-4000-8000-000000000933',
+       v.i, v.locator, repeat('é', v.chars), 'internal'
+  from (values (0, 4998, '{}'::jsonb), (1, 4998, '{}'), (2, 1998, '{}'), (3, 10, '{}'), (5, 20000, '{}'),
+               (6, 10, jsonb_build_object('table', repeat('H', 12000))), (7, 10, '{}')) as v(i, chars, locator);
+-- Each row as index>next index.
+create function pg_temp.steps(p_from integer, p_limit integer default null, p_chunk uuid default null) returns text
+language sql as $$
+  select coalesce(string_agg(x.o_chunk_index || '>' || coalesce(x.o_next_index::text, 'end'), ',' order by x.ordinality), 'none')
+    from public.read_eval_source_chunks_v1('11111111-1111-4111-8111-111111111111',
+           '71000000-0000-4000-8000-000000000933', null, p_from, p_chunk, p_limit) with ordinality as x;
+$$;
+select pg_temp.as_user('00000000-0000-4000-8000-0000000000a2');
+select is(pg_temp.steps(0), '0>1,1>2,2>3',
+  '38 a page stops at 12,000 characters, exactly that many included, and says where the next one starts');
+select is(pg_temp.steps(3) || ' ' || pg_temp.steps(null, p_chunk => pg_temp.c('933001')), '3>5 1>2,2>3,3>5',
+  '39 the next index is a chunk that exists, and the size counts from the chunk the page opens at');
+select is(pg_temp.steps(5) || ' ' || pg_temp.steps(6), '5>6 6>7',
+  '40 a chunk over the size by its text or by its locator comes alone and whole');
+select is(pg_temp.steps(0, 2) || ' ' || pg_temp.steps(7) || ' ' || pg_temp.steps(7, 1), '0>1,1>2 7>end 7>end',
+  '41 a smaller limit still holds, and only the last chunk of the document has no next index');
+select is(
+  (select string_agg(char_length(r.o_body_text)::text, ',')
+     from public.read_eval_source_chunks_v1('11111111-1111-4111-8111-111111111111',
+            '71000000-0000-4000-8000-000000000933', null, 5, null, null) as r),
+  '20000', '42 its text is not cut: a quote must be an exact piece of the whole chunk');
+reset role;
 
 select * from finish();
 rollback;

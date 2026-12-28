@@ -86,7 +86,7 @@ export function evaluateMode({ mode, rules = ALERT_RULES, facts = {}, thresholds
       lines: chosen.map((r) =>
         r.thresholdKind === "owner_set"
           ? `${r.id} (${r.className}) — ${r.definition} — threshold to set: ${r.thresholdKey}; destination: ${r.destination ?? "<owner-set>"}`
-          : `${r.id} (${r.className}) — ${r.definition} — threshold: ${r.thresholdKind}`,
+          : `${r.id} (${r.className}) — ${r.definition} — threshold: ${r.thresholdKind}${r.thresholdKind === "ruled" ? ` (${r.thresholdKey} = ${r.thresholdDefault})` : ""}`,
       ),
     };
   }

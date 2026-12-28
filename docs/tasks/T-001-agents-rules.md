@@ -14,4 +14,4 @@ Every builder's agent, whatever the tool, reads the same rules; protected paths 
 - [x] CODEOWNERS lists every protected path from §20.1
 - [x] PR template contains the §20.4 self-review checklist
 - [ ] Builders' GitHub handles added to CODEOWNERS (when known)
-- [ ] Branch protection on `main` enabled by the owner (see docs/status)
+- [x] Branch protection on `main` enabled by the owner (ruleset `protect-main`, [T-004](T-004-infrastructure.md))

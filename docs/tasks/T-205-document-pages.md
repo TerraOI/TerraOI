@@ -15,7 +15,8 @@ what is waiting, reads the start of the text, and approves, rejects or publishes
 - two links on `src/app/(tenant)/admin/page.tsx`
 
 ## Must not edit
-`src/platform/knowledge/`, `src/app/api/knowledge/`, `src/contracts/`, merged migrations, the submission
+`src/platform/knowledge/` and `src/app/api/knowledge/` (except the review file's route, `review-file.ts` and
+`stored-file.ts`, #848), `src/contracts/`, merged migrations, the submission
 components of T-302, the tenant shell's navigation (#658)
 
 ## Contract
@@ -34,7 +35,10 @@ file to the signed address it returns, `POST …/uploads/:id/complete`, `GET …
 - [x] file names and extracted text render as plain text
 - [x] positive: a reviewer reads all of a waiting document's extracted text, page by page, before deciding (#848)
 - [x] positive: the full-text reader names the pages that had low OCR confidence (#848)
-- [x] negative: the full-text reader does not offer the uploaded file; a refused read says so (#848)
+- [x] negative: a refused read of the full text says so (#848)
+- [x] positive: a reviewer opens the uploaded file of a waiting document in a new tab; other kinds of documents offer no
+      file (#848, [ADR-0028](../decisions/0028-reviewer-opens-the-uploaded-file.md))
+- [x] negative: everybody who may not open the file gets one answer, and the key is in no response or log line (#848)
 - [x] positive and negative: the full-text reader says that text is missing, or may be, and where; for an uncut
       document it says nothing (#876)
 
