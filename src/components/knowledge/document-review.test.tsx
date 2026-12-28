@@ -30,6 +30,7 @@ const item = (over: Partial<ReviewQueueItem> = {}): ReviewQueueItem => ({
   earlierCopy: null,
   textMissing: null,
   contentMayBeMissing: false,
+  includesHidden: false,
   ...over,
 });
 const show = (...items: ReviewQueueItem[]) => render(<DocumentReview items={items} hasMore={false} />);
@@ -61,7 +62,31 @@ describe("DocumentReview", () => {
     show(item({ lowOcrConfidence: true }));
     expect(text()).toContain("Low OCR confidence");
     expect(text()).toContain("Part of this document is a scan that was hard to read.");
-    expect(text()).toContain("compare the text before you approve it");
+    expect(text()).toContain("Open the file and compare the text before you approve it.");
+  });
+
+  it("opens the uploaded file in a new tab, from a button and not a link (#848)", () => {
+    const open = vi.fn();
+    vi.stubGlobal("open", open);
+    show(item({ textMissing: "certain" }));
+    expect(text()).toContain("Open the file and compare before you approve.");
+    press(/^Open the file in a new tab: synthetic\.pdf/);
+    expect(open.mock.calls).toEqual([[`/api/knowledge/review/file/${A}`, "_blank", "noopener"]]);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(screen.queryByRole("link")).toBeNull();
+  });
+
+  it("offers the file while it waits for publishing, and to the person who added it (#848)", () => {
+    show(item({ approved: true }), item({ sourceVersionId: B, mayDecide: false }));
+    expect(screen.getAllByRole("button", { name: /^Open the file/ })).toHaveLength(2);
+  });
+
+  it.each(["note", "form_submission", "connector"] as const)("offers no file for a %s (#848)", (kind) => {
+    show(item({ kind, textMissing: "certain", lowOcrConfidence: true }));
+    expect(screen.queryByRole("button", { name: /^Open the file/ })).toBeNull();
+    expect(text()).toContain("Ask for the original and compare before you approve.");
+    expect(text()).toContain("Ask for the original and compare the text before you approve it.");
+    expect(text()).not.toContain("Open the file");
   });
 
   it("says that the same file was rejected or revoked before, when, and where (#643)", () => {
@@ -100,6 +125,17 @@ describe("DocumentReview", () => {
   it("says nothing about missing content when none is reported (#971)", () => {
     show(item());
     expect(text()).not.toContain("missing");
+  });
+
+  it("says beside the text, before the approve button, that it includes hidden cells (#463)", () => {
+    show(item({ includesHidden: true }));
+    const said = screen.getByText(/^Includes hidden cells\./);
+    const approve = screen.getByRole("button", { name: /Approve and publish/ });
+    expect(said.compareDocumentPosition(approve) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(approve.getAttribute("aria-disabled")).toBe("false");
+    cleanup();
+    show(item());
+    expect(text()).not.toContain("hidden");
   });
 
   it("renders a file name and extracted text as text", () => {
@@ -160,18 +196,18 @@ describe("DocumentReview", () => {
 
   it("offers only Publish for one that was approved earlier, even to its uploader", () => {
     show(item({ approved: true, mayDecide: false }));
-    expect(screen.getAllByRole("button").map((b) => b.textContent)).toEqual(["Read the full text", "Publish"]);
+    expect(screen.getAllByRole("button").map((b) => b.textContent)).toEqual(["Read the full text", "Open the file", "Publish"]);
   });
 
   it("offers the uploader of an independently reviewed document no decision (#8)", () => {
     show(item({ mayDecide: false }));
-    expect(screen.getAllByRole("button").map((b) => b.textContent)).toEqual(["Read the full text"]);
+    expect(screen.getAllByRole("button").map((b) => b.textContent)).toEqual(["Read the full text", "Open the file"]);
     expect(text()).toContain("another reviewer");
   });
 
   it("offers no approval for a document with no text, which could never be published", () => {
     show(item({ passageCount: 0, excerpt: null }));
-    expect(screen.getAllByRole("button").map((b) => b.textContent)).toEqual(["Read the full text", "Reject"]);
+    expect(screen.getAllByRole("button").map((b) => b.textContent)).toEqual(["Read the full text", "Open the file", "Reject"]);
     expect(text()).toContain("No text was extracted");
   });
 

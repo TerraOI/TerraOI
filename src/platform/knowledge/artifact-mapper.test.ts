@@ -326,3 +326,41 @@ describe("grouping above the artifact limit (#534)", () => {
     ]);
   });
 });
+
+describe("hidden cells (#463)", () => {
+  const cell = (row: number, column: string, hidden: boolean): XlsxCell => ({
+    sheet: "S",
+    row,
+    column,
+    header: null,
+    value: `${column}${row}`,
+    ...(hidden ? { hidden: true as const } : {}),
+  });
+
+  it("marks the artifact of a hidden cell, and no other", () => {
+    const artifacts = mapXlsxCellsToArtifacts([cell(2, "A", false), cell(2, "B", true)]);
+    expect(artifacts.map((a) => a.locator)).toEqual([{ table: "S!A2" }, { table: "S!B2", hidden: true }]);
+  });
+
+  it("marks a row range that mixes hidden and visible cells, wherever the hidden one stands", () => {
+    // Two cells a row, so the sheet passes the limit with one row in each artifact.
+    const visible = Array.from({ length: MAX_ARTIFACTS }, (_, i) => cell(10 + (i >> 1), i % 2 === 0 ? "A" : "B", false));
+    const mixed = [cell(2, "A", true), cell(2, "B", false), cell(3, "A", false), cell(3, "B", true), cell(4, "A", false)];
+    const artifacts = mapXlsxCellsToArtifacts([...mixed, ...visible]);
+    expect(artifacts.slice(0, 3).map((a) => a.locator)).toEqual([
+      { table: "S!A2:B2", hidden: true },
+      { table: "S!A3:B3", hidden: true },
+      { table: "S!A4:A4" },
+    ]);
+    expect(artifacts.filter((a) => a.locator.hidden)).toHaveLength(2);
+  });
+
+  it("marks a range of several rows when one of them is hidden", () => {
+    const cells = Array.from({ length: 3 * MAX_ARTIFACTS }, (_, i) => cell(i + 2, "A", i === 3001));
+    const marked = mapXlsxCellsToArtifacts(cells).filter((a) => a.locator.hidden);
+    expect(marked).toHaveLength(1);
+    expect(marked[0]?.body_text).toContain("| A3003 |");
+    // Not the first row of its group.
+    expect(marked[0]?.body_text.split("\n")[0]).not.toContain("A3003");
+  });
+});

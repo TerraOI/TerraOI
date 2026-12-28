@@ -17,8 +17,9 @@ const SECURITY_HEADERS = [
 const ROUTE_POLICIES = [
   // src/platform/branding/serve-brand-asset.ts
   { source: "/brand-assets/:path*", policy: "default-src 'none'; style-src 'unsafe-inline'; sandbox" },
-  // src/platform/chat/cited-source.ts, for T-203's citation route (FAQ-0031)
+  // src/platform/knowledge/stored-file.ts, for T-203's citation route (FAQ-0031) and the review file (#848)
   { source: "/api/evidence/:path*", policy: "sandbox" },
+  { source: "/api/knowledge/review/file/:path*", policy: "sandbox" },
 ];
 
 const nextConfig: NextConfig = {

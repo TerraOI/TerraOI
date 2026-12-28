@@ -679,7 +679,7 @@ export async function run({ argv, env, connect = connectWithPostgres, log = cons
 // provision_tenant_v1 and entitle_tenant_service_v1 may already have committed, and a rejected
 // end() would turn exit 0 or 1 into an unhandled rejection whose message and stack node prints.
 // The error text is not logged (it can carry connection detail).
-async function closeQuietly(client, log) {
+export async function closeQuietly(client, log) {
   try {
     await client.end();
   } catch {

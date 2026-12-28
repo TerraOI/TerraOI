@@ -74,7 +74,11 @@ The supervisor posts **one review per round**, starting with `[Supervisor]`, wit
 
 Builders' agents address Blocking items first, push, then **reply to each item by its number** ("B1: fixed in <sha>" or "B2: disagree because…"). Do not mark conversations resolved; the supervisor resolves them. After a push, request a re-review. Approvals of an earlier commit do not count (`main-guard`).
 
-PRs opened under the supervisor login, including agent-written ones, follow the same rule ([#302](https://github.com/TerraOI/TerraOI/issues/302)). Only a PR that changes nothing but docs (`docs/` or a root-level `*.md`) merges without a second approval. Anything else needs one non-author approval on its final commit, and a builder's approval counts: on a protected path the supervisor's authorship is the supervisor side. When the supervisor requests the builder's review on such a PR, `wyuinline` reviews it in full: the supervisor's authorship earns no lighter review.
+PRs opened under the supervisor login, including agent-written ones, follow the same rule ([#302](https://github.com/TerraOI/TerraOI/issues/302)). Only a PR that changes nothing but docs (`docs/` or a root-level `*.md`) merges without a second approval. Anything else needs one non-author approval on its final commit, and a builder's approval counts: on a protected path the supervisor's authorship is the supervisor side. These exceptions apply only when GitHub names the supervisor as the author of every commit in the PR.
+
+**Whose review counts ([#654](https://github.com/TerraOI/TerraOI/issues/654)).** `main-guard` counts reviews from the supervisor and the builders only (`BUILDERS` in `scripts/provenance.mjs`). It does not count an approval from someone who opened the PR or authored or committed any commit in it, a merge commit or "Update branch" included. An open change request from any of them blocks, on whichever commit, until that person approves or it is dismissed. A PR that both accounts committed to can therefore not pass. For a takeover, the owner reviews it, records why on the `policy-violation` issue, and closes that issue.
+
+When the supervisor requests the builder's review on a PR of theirs, `wyuinline` reviews it in full: the supervisor's authorship earns no lighter review.
 
 ## 6. Questions: ask, continue, pick up
 

@@ -10,8 +10,9 @@
  * Invoked by `.github/workflows/eval-nightly.yml` and `pnpm eval:nightly`. Not used on PRs.
  */
 
-import { createRequire, registerHooks } from "node:module";
 import process from "node:process";
+
+import { requireAppModule } from "./app-modules.mjs";
 
 /** Staging secrets the deploy workflow already gates on; eval needs the same venue. */
 export const STAGING_READY_FLAGS = [
@@ -34,8 +35,6 @@ export const LIVE_ASKER_WIRED = false;
 /** A case that ends in one of these measured the infrastructure, not the expert (failure-classes.ts). */
 const INFRASTRUCTURE_FAILURES = ["provider_outage", "corpus_generation_drift"];
 
-const SRC_URL = new URL("../src/", import.meta.url).href;
-
 /**
  * Pure gate: every flag must be the string `"true"`. Anything else (unset, empty, false) is missing.
  * @param {Record<string, string | undefined>} env
@@ -52,35 +51,20 @@ export function assessStagingGate(env) {
 
 /**
  * Approved cases for one expert in the database export (#963: no approved case is committed). Throws
- * when the count is not known. Node strips the types of `export-approved-cases.ts` itself; the hook
- * only adds what the bundlers resolve and Node does not: the `@/` alias and extensionless relative
- * imports inside `src/`.
+ * when the count is not known.
  * @param {string} expertKey
  * @param {ExportOutcome | { ok: false, reason: string }} exported
  * @returns {number}
  */
 function countApprovedCases(expertKey, exported) {
   if (!exported.ok) throw new Error(exported.reason);
-  const hooks = registerHooks({
-    resolve(specifier, context, nextResolve) {
-      if (specifier.startsWith("@/")) return nextResolve(`${SRC_URL}${specifier.slice(2)}.ts`, context);
-      if (/^\.\.?\//.test(specifier) && context.parentURL?.startsWith(SRC_URL) && !specifier.endsWith(".ts")) {
-        return nextResolve(`${specifier}.ts`, context);
-      }
-      return nextResolve(specifier, context);
-    },
-  });
-  try {
-    const { exportedCasesToEvalCases } = createRequire(import.meta.url)("../src/platform/evals/export-approved-cases.ts");
-    const { cases, refused } = exportedCasesToEvalCases(exported.cases.filter((row) => row.expertKey === expertKey));
-    if (refused.length > 0) {
-      const fields = [...new Set(refused.flatMap((row) => row.fields))].join(" and ");
-      throw new Error(`invalid exported cases: ${refused.length}, in ${fields}`);
-    }
-    return cases.length;
-  } finally {
-    hooks.deregister();
+  const { exportedCasesToEvalCases } = requireAppModule("platform/evals/export-approved-cases.ts");
+  const { cases, refused } = exportedCasesToEvalCases(exported.cases.filter((row) => row.expertKey === expertKey));
+  if (refused.length > 0) {
+    const fields = [...new Set(refused.flatMap((row) => row.fields))].join(" and ");
+    throw new Error(`invalid exported cases: ${refused.length}, in ${fields}`);
   }
+  return cases.length;
 }
 
 /**

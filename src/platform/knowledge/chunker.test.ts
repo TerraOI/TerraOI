@@ -418,3 +418,34 @@ describe("# headings are read only in text marked as markdown (#865 item 2)", ()
     for (const chunk of chunks.slice(1)) expect(chunk.text.startsWith("| line | depth |\n| --- | --- |\n")).toBe(true);
   });
 });
+
+describe("hidden cells (#463)", () => {
+  const base = { sourceVersionId: VERSION, parserGeneration: "v1", dataClass: "public" as const };
+  const visible = { table: "S!A2", text: "seen" };
+  const hidden = { table: "S!A3", text: "unseen", hidden: true as const };
+
+  it.each([
+    ["first", [hidden, visible, visible]],
+    ["in the middle", [visible, hidden, visible]],
+    ["last", [visible, visible, hidden]],
+  ])("marks a chunk whose hidden cell comes %s, though it carries no cell address", async (_where, pages) => {
+    const chunks = await chunkExtractedText({ ...base, pages });
+    expect(chunks).toHaveLength(1);
+    expect(chunks[0]).toMatchObject({ hidden: true });
+    expect(chunks[0]).not.toHaveProperty("table");
+  });
+
+  it("does not mark the chunk before or after the one with the hidden cell", async () => {
+    const long = (text: string) => ({ table: `S!${text}`, text: text.repeat(300) });
+    const chunks = await chunkExtractedText({ ...base, pages: [long("AAA"), { ...long("BBB"), hidden: true }, long("CCC")] });
+    expect(chunks.map((c) => [c.table, c.hidden])).toEqual([["S!AAA", undefined], ["S!BBB", true], ["S!CCC", undefined]]);
+    expect(chunks[0]).not.toHaveProperty("hidden");
+  });
+
+  it("marks every piece of a hidden cell that is split", async () => {
+    const text = Array.from({ length: 20 }, (_, i) => `Line ${i} of a long cell.`).join("\n");
+    const chunks = await chunkExtractedText({ ...base, maxChars: 120, pages: [{ table: "S!A3", text, hidden: true }] });
+    expect(chunks.length).toBeGreaterThan(1);
+    expect(chunks.every((c) => c.hidden === true)).toBe(true);
+  });
+});
