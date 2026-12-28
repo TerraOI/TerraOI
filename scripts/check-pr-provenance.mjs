@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// CI: verify commits on main arrived through merged, reviewed PRs (stopgap for branch protection).
+// CI: verify commits on main arrived through merged, reviewed PRs (beside the protect-main ruleset, T-004).
 // Fails closed: any API error or unverifiable range is a violation.
 // Env: GITHUB_TOKEN, GITHUB_REPOSITORY, BASE_BRANCH (default main), SUPERVISOR_LOGINS (comma list),
 //      BEFORE + AFTER (push range) or SHAS (space-separated), FORCED ("true"),
@@ -23,6 +23,24 @@ async function api(path) {
   return r.json();
 }
 const MAX_FILE_PAGES = 30; // the pulls/files API stops at 3000 files
+
+/** Every item of a paged list. */
+async function all(path) {
+  const items = [];
+  for (let page = 1; ; page++) {
+    const batch = await api(`${path}?per_page=100&page=${page}`);
+    items.push(...batch);
+    if (batch.length < 100) return items;
+  }
+}
+
+/** Every commit of a PR. The API stops at 250, so the PR's own count decides whether that is all (#654). */
+async function prCommits(number) {
+  const { commits: expected } = await api(`/pulls/${number}`);
+  const commits = await all(`/pulls/${number}/commits`);
+  if (commits.length !== expected) throw new Error(`PR #${number} has ${expected} commits; only ${commits.length} could be read`);
+  return commits;
+}
 
 /** Every changed path of a PR. Throws past the API's limit, so the guard fails closed. */
 async function prFiles(number) {
@@ -74,40 +92,25 @@ try {
   const protectedPatterns = protectedPatternsFrom(codeownersPaths.map((p) => readFileSync(p, "utf8")));
   const { shas, rangeProblem } = await resolveRange();
   const commits = [];
+  for (const sha of shas) commits.push({ sha, pulls: await pullsFor(sha) });
+  const commitsByPr = {};
   const reviewsByPr = {};
-  for (const sha of shas) {
-    const pulls = await pullsFor(sha);
-    commits.push({ sha, pulls });
-    for (const p of pulls) {
-      if (p.merged_at && !(p.number in reviewsByPr)) reviewsByPr[p.number] = await api(`/pulls/${p.number}/reviews?per_page=100`);
-    }
-  }
-  // Stacked PRs: credit orphans to a main-merged PR in this range that lists them. Only the
-  // first 100 commits of a PR are read; an orphan beyond that stays a violation (fails closed).
-  const prCommits = {};
-  if (commits.some((c) => mergedInto(c.pulls, base).length === 0)) {
-    for (const { pulls } of commits) {
-      for (const p of mergedInto(pulls, base)) {
-        if (p.number in prCommits) continue;
-        const list = await api(`/pulls/${p.number}/commits?per_page=100`);
-        prCommits[p.number] = list.map((c) => c.sha);
-      }
-    }
-  }
-  const attributed = attributeStacked(commits, prCommits, base);
   const filesByPr = {};
-  for (const { pulls } of attributed) {
-    for (const p of mergedInto(pulls, base)) {
-      if (!(p.number in filesByPr)) filesByPr[p.number] = await prFiles(p.number);
-      if (!(p.number in reviewsByPr)) reviewsByPr[p.number] = await api(`/pulls/${p.number}/reviews?per_page=100`);
-    }
+  for (const { number } of commits.flatMap((c) => mergedInto(c.pulls, base))) {
+    if (number in commitsByPr) continue;
+    commitsByPr[number] = await prCommits(number);
+    reviewsByPr[number] = await all(`/pulls/${number}/reviews`);
+    filesByPr[number] = await prFiles(number);
   }
+  // Stacked PRs: credit orphans to a main-merged PR in this range that lists them.
+  const shasByPr = Object.fromEntries(Object.entries(commitsByPr).map(([number, list]) => [number, list.map((c) => c.sha)]));
+  const attributed = attributeStacked(commits, shasByPr, base);
   let openViolations = [];
   if (env.CHECK_OPEN_VIOLATIONS === "true") {
     const issues = await api(`/issues?labels=policy-violation&state=open&per_page=100`);
     openViolations = issues.filter((i) => !i.pull_request).map((i) => i.number);
   }
-  result = evaluate({ forced: env.FORCED === "true", rangeProblem, openViolations, commits: attributed, reviewsByPr, supervisors, base, protectedPatterns, filesByPr });
+  result = evaluate({ forced: env.FORCED === "true", rangeProblem, openViolations, commits: attributed, reviewsByPr, commitsByPr, supervisors, base, protectedPatterns, filesByPr });
 } catch (e) {
   result = { ok: false, violations: [{ sha: "(check)", reason: `provenance check failed closed: ${e.message}` }] };
 }

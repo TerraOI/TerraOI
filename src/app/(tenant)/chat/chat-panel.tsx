@@ -335,9 +335,9 @@ export function ChatPanel({ experts, notice, initial, onAnswerDelivered, maxQues
 /**
  * One delivered answer and its evidence panel (T-203, plan §9.1, §12.1): the summary, status, data
  * class and freshness; each claim with the passage it rests on, its locator and its own limitations;
- * and the answer's unknowns, conflicts and truncation. There is deliberately no link to open a document
- * here: citation open must be re-authorized on click (F24, #296), so a locator without access would
- * be a leak. Only the platform-derived span is shown, never a chunk, record or run id.
+ * and the answer's unknowns, conflicts and truncation. Only the platform-derived span is shown, never a
+ * chunk, record or run id. "Open source" is a button, not a link, for the same reason: the address holds
+ * the chunk id. The server checks access again on every click (F24, #296).
  *
  * An `answered` or `partial` answer also carries T-302's rating controls (plan §7.4). They post the
  * run id to `/chat/feedback` and never touch the answer shown here. A `refused` answer offers only
@@ -381,6 +381,19 @@ function AnswerBlock({ answer, reducedSearch: reduced, saved }: { answer: Answer
                           {" "}
                           · characters {evidence.span.startChar}–{evidence.span.endChar}
                         </span>
+                      )}
+                      {evidence.kind === "chunk" && (
+                        <>
+                          {" "}
+                          <button
+                            type="button"
+                            className={styles.openSource}
+                            aria-label={`Open source ${claimIndex + 1}.${position + 1} in a new tab`}
+                            onClick={() => window.open(`/api/evidence/${encodeURIComponent(evidence.chunkId)}`, "_blank", "noopener")}
+                          >
+                            Open source
+                          </button>
+                        </>
                       )}
                     </li>
                   ))}

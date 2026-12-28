@@ -53,3 +53,7 @@ Owner decision (2026-12-25): the review card says that text is missing, or may b
 - **`content_may_be_missing`** is true when the current extract carries another note that can mean content was left out. The card then shows one general line and does not name the note. The notes are `text_outside_paragraph_dropped` and `alternate_content_text_differs` (DOCX), and `cdata_cap_reached`, `unclosed_element`, `unreadable_cell_ref`, `shared_string_missing`, `formula_error_cell`, `sheet_part_refused`, `sheet_part_missing`, `chartsheet_skipped`, `dialogsheet_skipped` and `non_worksheet_sheet_skipped` (XLSX).
 
 v2 stays, because v3 calls it and the deployed page refuses a column it does not know.
+
+## Amendment (2026-12-27, [#463](https://github.com/TerraOI/TerraOI/issues/463)): the queue says that a document includes hidden cells
+
+Owner decision (2026-12-24): hidden spreadsheet cells are extracted and marked, and the review page shows the mark beside the text. `list_knowledge_review_queue_v4` returns v3's rows with `includes_hidden`, true when any unit of the current text holds a hidden cell. It covers the whole document, not only the start of the text on the card, because a reviewer can approve without opening the full text. The full text shows which units ([ADR-0022](0022-review-full-text.md) decision 9). Approval is not blocked. v3 stays, because v4 calls it.
