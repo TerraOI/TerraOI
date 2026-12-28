@@ -57,6 +57,17 @@ exception when others then
   return sqlstate || ': ' || sqlerrm;
 end;
 $$;
+create function pg_temp.edit(p_case uuid) returns text language plpgsql as $$
+begin
+  perform public.review_eval_case_v2('11111111-1111-4111-8111-111111111111', p_case,
+    (select r.revision from public.get_eval_case_review_v2('11111111-1111-4111-8111-111111111111', p_case) r), 'edit',
+    '{"question": "Synthetic edited question?", "expectedAnswerPoints": ["point"], "forbiddenClaims": [],
+      "expectedClaimTypes": ["source_fact"], "expectedAnswerStatus": "answered", "citationRequired": true}');
+  return 'ok';
+exception when others then
+  return sqlstate || ': ' || sqlerrm;
+end;
+$$;
 create function pg_temp.details(p_case uuid) returns integer language sql as $$
   select count(*)::int
     from public.get_eval_case_review_v1('11111111-1111-4111-8111-111111111111', p_case);
@@ -179,7 +190,7 @@ select pg_temp.k(v.n), '11111111-1111-4111-8111-111111111111', 'T092-' || v.n, '
     ('21', 'agent_drafted', 'answerable', 'public', 'a4', '{"citationRequired": true}')
   ) as v(n, origin, case_type, data_class, author, payload);
 insert into public.eval_reviews (organisation_id, case_id, reviewer_id, decision)
-values ('11111111-1111-4111-8111-111111111111', pg_temp.k('08'), '00000000-0000-4000-8000-0000000000a2', 'edit');
+values ('11111111-1111-4111-8111-111111111111', pg_temp.k('08'), '00000000-0000-4000-8000-0000000000a2', 'reject');
 
 -- ---------------------------------------------------------------- 1-4 privileges and shape
 select ok(
@@ -230,7 +241,7 @@ select pg_temp.as_user('00000000-0000-4000-8000-0000000000a1');
 select is(pg_temp.bind(pg_temp.k('01'), pg_temp.ev('001', '002', 'a record of the check')),
   '22023: this case is not open for approval',
   '9 a second approval of a current case is refused: the first one stands');
-select is(pg_temp.review(pg_temp.k('01'), 'approve'), '22023: approve this case with evidence',
+select is(pg_temp.review(pg_temp.k('01'), 'approve'), '22023: this case is not open for this decision',
   '10 and the old path cannot approve it again');
 
 -- ---------------------------------------------------------------- 11-16 class, project and named sources
@@ -335,7 +346,7 @@ select is(
   '22023: this case does not take evidence | 22023: this case does not take evidence',
   '27 a pilot case and a case that expects a refusal take no evidence');
 select is(pg_temp.bind(pg_temp.k('08'), pg_temp.ev('001', '001', 'compass calibration is current')),
-  '22023: this case is not open for approval', '28 a case with an earlier decision is not open (#674)');
+  '22023: this case is not open for approval', '28 a rejected case is not open (#674)');
 select is(pg_temp.bind(pg_temp.k('06'), pg_temp.ev('001', '001', 'compass calibration is current')),
   '22023: the evidence must include a source of the case''s own data class',
   '29 a confidential case cannot rest on a public source alone');
@@ -434,24 +445,26 @@ select is(
                      'replacedSourceVersionIds', '["71000000-0000-4000-8000-000000000001"]'::jsonb,
                      'replacedDataClass', 'public', 'replacedProjectScope', null),
   '58 and its review says which version the draft named, though it held no evidence');
--- 10 is approved and stale. An edit from before its approval does not close it; one made after does.
+-- 10 is approved and stale. An edit from before its approval does not close it. One made after it returns the case
+-- to its reviewers, who approve it as a separate decision (#674).
 insert into public.eval_reviews (organisation_id, case_id, reviewer_id, decision, created_at)
 values ('11111111-1111-4111-8111-111111111111', pg_temp.k('10'), '00000000-0000-4000-8000-0000000000a1', 'edit',
         now() - interval '1 hour');
 select ok(public.eval_case_open_for_evidence(pg_temp.k('10')), '59 a stale case with an edit before its approval is open');
 select pg_temp.as_user('00000000-0000-4000-8000-0000000000a1');
 select is(
-  pg_temp.review(pg_temp.k('10'), 'edit') || ' | '
+  pg_temp.edit(pg_temp.k('10')) || ' | ' || (select r.status || ' ' || r.revision from public.get_eval_case_review_v2(
+     '11111111-1111-4111-8111-111111111111', pg_temp.k('10')) r) || ' | '
   || pg_temp.bind(pg_temp.k('10'), pg_temp.ev('923', '923', 'compass calibration is current')
                                    || pg_temp.ev('002', '004', 'surveyed twice')),
-  'ok | 22023: this case is not open for approval',
-  '46 a stale case with a later edit decision is not open until #674 is ruled');
+  'ok | drafted 4 | ok', '46 a stale case is edited, and then approved on its current sources');
 reset role;
 select ok(
-  (select max(r.created_at) filter (where r.decision = 'edit') > max(r.created_at) filter (where r.decision = 'approve')
-          and max(r.created_at) filter (where r.decision = 'approve') > now()
+  (select max(r.created_at) filter (where r.decision = 'edit') > min(r.created_at) filter (where r.decision = 'approve')
+          and max(r.created_at) filter (where r.decision = 'edit') < max(r.created_at) filter (where r.decision = 'approve')
+          and min(r.created_at) filter (where r.decision = 'approve') > now()
      from public.eval_reviews r where r.case_id = pg_temp.k('10')),
-  '60 both decisions are timed when they were made, not when their transaction began, so one that waited for the '
+  '60 all three decisions are timed when they were made, not when their transaction began, so one that waited for the '
   || 'case lock still sorts after the one it waited for');
 
 -- ---------------------------------------------------------------- 47-49 a class raised after approval

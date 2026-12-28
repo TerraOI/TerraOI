@@ -195,6 +195,21 @@ export const METRICS = [
     owningPacket:
       "T-211 (the reconciler view, 20261120212000_ocr_job_leases.sql §13; granted to nobody, so it is read only through T-405's server-only path); T-405's dashboards read it, and replay under a new parser generation is T-405's own per #99 / ADR-0005 §10b, deferred past M1",
   }),
+  m({
+    id: "embedding_budget_wait",
+    label: "Documents that wait to be indexed because the budget refuses them, and for how long",
+    unit: "seconds",
+    kind: "age",
+    latencyClass: "ingestion_queue",
+    source: {
+      table: "public.ingestion_jobs",
+      query:
+        "count(*) and max(extract(epoch from now() - budget_refused_since)) where status in ('queued','leased','running') and last_error = 'embedding_budget_refused', per organisation",
+    },
+    sourceColumns: ["organisation_id", "status", "last_error", "budget_refused_since"],
+    columns: ["organisation_id", "waiting_count", "oldest_wait_seconds"],
+    owningPacket: "T-113 (the index job) over T-313's ledger (#819)",
+  }),
   // ---- extraction and index ----------------------------------------------------------
   m({
     id: "extract_stage_age_local_box",
@@ -604,12 +619,13 @@ export const METRICS = [
 ];
 
 /**
- * §17.1's five alert classes, §17.1 v1.3's three model-chain alarms, and the misconfigured-call alert
- * the owner ruled on #636. The `predicate` sees
+ * §17.1's five alert classes, §17.1 v1.3's three model-chain alarms, and two alerts the owner ruled: the
+ * misconfigured call (#636) and the document the budget keeps waiting (#819). The `predicate` sees
  * the metric values and the thresholds; `thresholdKind` separates a definitional threshold
  * ("any audit write failure is reportable", which is §17.1's wording, not an invented number)
  * from an owner-set one. Owner-set numbers are **never** filled in here: §18.3 makes them the
- * owner's, so a rule with no number says `threshold_unset`.
+ * owner's, so a rule with no number says `threshold_unset`. A `ruled` threshold is a number the owner has
+ * given (`thresholdDefault`); a threshold passed in replaces it.
  */
 export const ALERT_RULES = [
   {
@@ -753,6 +769,22 @@ export const ALERT_RULES = [
       thresholds: {},
     },
   },
+  {
+    id: "document_waiting_for_budget",
+    className: "budget",
+    metricIds: ["embedding_budget_wait"],
+    thresholdKind: "ruled",
+    thresholdKey: "embedding_budget_wait_max_seconds",
+    thresholdDefault: 86400,
+    definition:
+      "the budget has kept a document from being indexed for more than 24 hours, so the daily budget has reset at least once (#819)",
+    predicate: ({ values, thresholds }) => values.embedding_budget_wait > thresholds.embedding_budget_wait_max_seconds,
+    dryRun: {
+      condition: "one document refused by the budget for 25 hours",
+      values: { embedding_budget_wait: 25 * 3600 },
+      thresholds: {},
+    },
+  },
 ];
 
 export const ruleIds = () => ALERT_RULES.map((r) => r.id);
@@ -834,7 +866,11 @@ export function metricValue(metric, facts = {}) {
   return { metricId: metric.id, status: "ok", value };
 }
 
-function evaluateRule(rule, { facts, thresholds }) {
+function evaluateRule(rule, { facts, thresholds: given }) {
+  const thresholds =
+    rule.thresholdKind === "ruled"
+      ? { ...given, [rule.thresholdKey]: given[rule.thresholdKey] ?? rule.thresholdDefault }
+      : given;
   if (rule.thresholdKind === "owner_set" && (thresholds[rule.thresholdKey] === null || thresholds[rule.thresholdKey] === undefined)) {
     return {
       ruleId: rule.id,

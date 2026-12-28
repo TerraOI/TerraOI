@@ -26,7 +26,7 @@ import type {
 import { QUESTION_DATA_CLASS } from "./deps";
 import type { LoadExpertRelease } from "@/platform/agents/expert-release-db";
 import { OUT_OF_SCOPE, composePolicy, findExpert, resolveExpertAccess, type ExpertAccess } from "./experts";
-import { CHAT_RPCS, type ChatStore, type StoreFailure, type StoredRun } from "./store";
+import type { ChatStore, StoreFailure, StoredRun } from "./store";
 
 /**
  * One chat turn, end to end: **authorize → persist → retrieve → compose → verify → persist →
@@ -599,6 +599,3 @@ export async function streamChat(input: ChatInput, prepared: PreparedChat, deps:
   deps.emit({ kind: "answer", answer: delivered, persisted: true });
   return { kind: "delivered", runId: run, status: delivered.status, persisted: true, audit, notComposed };
 }
-
-/** The RPC names this function may dial — exported so the test can assert the set, not a guess. */
-export const CHAT_RUN_RPCS: readonly string[] = Object.values(CHAT_RPCS);
