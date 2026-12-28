@@ -388,6 +388,56 @@ describe("runScheduledTick (#99 outbox + #170 pull + T-113 index/publish)", () =
   });
 });
 
+describe("runScheduledTick checks the providers last (#1036)", () => {
+  const ENV = { JOB_DB: { connectionString: "postgres://x" }, TOI_WORKER_TOKEN: "tok" };
+  const unused = async () => {
+    throw new Error("not expected in this test");
+  };
+
+  it("a check that never ends holds up no pull", async () => {
+    const done: string[] = [];
+    const leasing = (stage: string) => vi.fn(async () => (done.push(stage), null));
+    vi.mocked(createJobApi).mockReturnValueOnce({
+      lease: leasing("extract"), renew: unused, objectRefForLease: unused, complete: unused, abort: unused, retarget: unused,
+    });
+    const publishJobApi: PublishJobApiPort = { lease: leasing("publish"), renew: unused, abort: unused, publishVersion: unused };
+
+    await new Promise<void>((checkStarted) => {
+      void runScheduledTick(ENV, {
+        extractor: idleExtractor,
+        indexEmbed: null,
+        publishJobApi,
+        dispatchOutbox: async () => (done.push("outbox"), { processed: 0, enqueued: 0, skipped: 0 }),
+        checkProviders: () => {
+          checkStarted();
+          return new Promise(() => undefined);
+        },
+      });
+    });
+
+    expect(done).toEqual(["outbox", "extract", "publish"]);
+  });
+
+  it("hands the check this Worker's bindings, returns its result and logs its events under their own stage", async () => {
+    const log = vi.fn();
+    const env = { ...ENV, CONFIG_DB: { connectionString: "postgres://config" } };
+    const result = await runScheduledTick(env, {
+      extractor: null,
+      indexEmbed: null,
+      publishJobApi: null,
+      log,
+      checkProviders: async (given, deps) => {
+        expect(given).toBe(env);
+        deps?.log?.({ kind: "providers_not_configured", providers: ["claude"] });
+        return { checked: 4, notConfigured: ["claude"] };
+      },
+      dispatchOutbox: async () => ({ processed: 0, enqueued: 0, skipped: 0 }),
+    });
+    expect(result.health).toEqual({ checked: 4, notConfigured: ["claude"] });
+    expect(log).toHaveBeenCalledWith({ stage: "health", kind: "providers_not_configured", providers: ["claude"] });
+  });
+});
+
 // One pull throwing (a database error from the lease, a port that crashes) must not take the later
 // pulls down with it: each stage has its own queue, and the tick is the only thing that drains them.
 describe("runScheduledTick isolates each pull", () => {
@@ -610,6 +660,7 @@ describe("the pulls report through the tick's log", () => {
       { stage: "extract", kind: "aborted", jobId: JOB_ID, reason: "object_missing" },
       { stage: "index", kind: "scheduled_skip", reason: "index_embed_unwired" },
       { stage: "publish", kind: "scheduled_skip", reason: "publish_unwired" },
+      { stage: "health", kind: "scheduled_skip", reason: "config_db_unbound" },
     ]);
   });
 
@@ -663,6 +714,7 @@ describe("the pulls report through the tick's log", () => {
       indexEmbed: idleEmbed,
       publishJobApi: publishApi,
       dispatchOutbox: async () => ({ processed: 0, enqueued: 0, skipped: 0 }),
+      checkProviders: async () => ({ checked: 5, notConfigured: [] }),
       log,
     });
 

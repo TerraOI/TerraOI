@@ -63,6 +63,7 @@ const bound = (row: Passage) => [{ kind: "chunk" as const, ...ref(row), span: { 
 let corpus: Passage[];
 let dialled: string[];
 let searchStatus: number;
+let recordStatus: number;
 /** The unpublished version the database lets this user open. */
 let unpublished: string | null;
 /** The index generation each search names, in order; null once they run out, as in a word-only search. */
@@ -73,6 +74,7 @@ beforeEach(() => {
   corpus = [FIRST, SECOND];
   dialled = [];
   searchStatus = 200;
+  recordStatus = 200;
   unpublished = null;
   generations = [];
   recorded = [];
@@ -97,6 +99,8 @@ async function dataApi(url: string, init?: RequestInit): Promise<Response> {
   }
   if (rpc === "record_eval_run_v1") {
     recorded.push(JSON.parse(String(init?.body)));
+    // PostgREST's own error shape, with the failing row in it as Postgres would put it there.
+    if (recordStatus !== 200) return Response.json({ code: "22023", message: init?.body, details: init?.body }, { status: recordStatus });
     return Response.json("5e000000-0000-4000-8000-0000000000ff");
   }
   if (rpc !== "search_corpus_v1") return Response.json([]);
@@ -279,12 +283,15 @@ describe("an eval case through chat's pipeline (#548)", () => {
       providerKeysUsed: ["local_box", "claude"],
       retrieved: [ref(FIRST), ref(SECOND)],
       citations: [ref(SECOND)],
+      answer: expect.objectContaining({ status: "answered", claims: [expect.objectContaining({ text: SECOND.text })] }),
       answeredChainPosition: 1,
       answeredCapabilityTier: "medium",
       indexGenerations: [],
     });
-    // A result row is readable by other reviewers of the case, so the passages do not travel with it.
-    expect(JSON.stringify(scoreEvalCase(evalCase(), observation))).not.toContain(SECOND.chunkId);
+    // A result row is readable by other reviewers of the case, so only the stored answer names a passage.
+    const { storedAnswer, ...score } = scoreEvalCase(evalCase(), observation);
+    expect(storedAnswer).toBeDefined();
+    expect(JSON.stringify(score)).not.toContain(SECOND.chunkId);
   });
 
   it("writes nothing through the data API: no conversation, message or chat run", async () => {
@@ -363,7 +370,7 @@ describe("a pipeline run, scored and recorded (#548 part 2)", () => {
     expectedRefusalKey: "no_evidence",
   });
 
-  it("records the asker, the generation and the ranks, writes no conversation, and names no passage", async () => {
+  it("records the asker, the generation and the ranks, writes no conversation, and names no passage outside the answer", async () => {
     generations = [3, 3];
     const { persist } = await setup().runAndPersist([
       evalCase({ expectedEvidence: bound(SECOND) }),
@@ -380,11 +387,37 @@ describe("a pipeline run, scored and recorded (#548 part 2)", () => {
         { score: 0, failure_class: "wrong_citation", evidence: [], expected_ranks: [1], cited_expected: false },
       ],
     });
-    const body = JSON.stringify(recorded);
+    const body = JSON.stringify(recorded, (key, value) => (key.startsWith("answer") ? undefined : value));
     for (const row of [FIRST, SECOND]) {
       expect(body).not.toContain(row.chunkId);
       expect(body).not.toContain(row.sourceVersionId);
     }
+  });
+
+  it("sends the verified answer with every source it was composed from, and no passage that nothing cites (#1009)", async () => {
+    await setup().runAndPersist([evalCase({ expectedEvidence: bound(SECOND) })]);
+    const [row] = recorded[0]!.p_results;
+    expect(row).toMatchObject({
+      answer: { status: "answered", summary: "Synthetic summary.", claims: [{ evidence: [ref(SECOND)] }] },
+      // The model read both passages, so text of the first could be in the summary.
+      answer_input_version_ids: [FIRST.sourceVersionId, SECOND.sourceVersionId],
+    });
+    expect(JSON.stringify(recorded)).not.toContain(FIRST.chunkId);
+    expect(JSON.stringify(recorded)).not.toContain(FIRST.text);
+  });
+
+  it("sends no answer for a case that ended in an outage", async () => {
+    await setup({ claude: fakeAdapter("claude", [failed("server_error")]) }).runAndPersist([evalCase()]);
+    expect(recorded[0]!.p_results).toEqual([expect.not.objectContaining({ answer: expect.anything() })]);
+    expect(recorded[0]!.p_results[0]).toMatchObject({ score: null });
+  });
+
+  it("logs no answer text, also when the run cannot be recorded", async () => {
+    const logs = (["log", "info", "warn", "error", "debug"] as const).map((level) => vi.spyOn(console, level));
+    recordStatus = 400;
+    const { persist } = await setup().runAndPersist([evalCase()]);
+    expect(persist).toMatchObject({ ok: false });
+    expect(JSON.stringify([persist, ...logs.flatMap((spy) => spy.mock.calls)])).not.toContain("ynthetic");
   });
 
   it("measures a release that is not published yet, and records the run under that version", async () => {

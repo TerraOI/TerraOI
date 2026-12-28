@@ -115,6 +115,9 @@ function scoreRowToRpc(row: EvalCaseScore, caseUuid: string): Record<string, unk
     ...(row.expectedPassages === undefined
       ? {}
       : { expected_ranks: row.expectedPassages.ranks, cited_expected: row.expectedPassages.cited }),
+    ...(row.storedAnswer === undefined
+      ? {}
+      : { answer: row.storedAnswer.answer, answer_input_version_ids: row.storedAnswer.inputVersionIds }),
   };
 }
 

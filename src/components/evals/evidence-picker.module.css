@@ -1,0 +1,12 @@
+.results { display: grid; gap: 14px; padding: 0; margin: 14px 0 0; list-style: none; }
+.excerpt { margin: 8px 0; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.5; }
+.section { margin-top: 32px; }
+.passage { margin-top: 18px; }
+.passageText { composes: textarea from "../forms/forms.module.css"; min-height: 9rem; margin-top: 6px; line-height: 1.5; }
+.quote { margin: 0 0 6px; padding-left: 12px; border-left: 3px solid var(--border, #dce3e6); white-space: pre-wrap; overflow-wrap: anywhere; }
+.pageField { display: flex; flex-wrap: wrap; align-items: end; gap: 12px; margin-top: 12px; }
+.pageField input { width: 7rem; }
+.messages { position: sticky; bottom: 0; margin-top: 18px; }
+.messages p { margin-bottom: 8px; }
+/* A focused button is scrolled clear of the messages. */
+.passage button { scroll-margin-bottom: 7rem; }

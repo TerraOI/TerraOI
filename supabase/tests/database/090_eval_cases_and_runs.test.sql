@@ -979,6 +979,13 @@ select '11111111-1111-4111-8111-111111111111', r.id, c.id,
  cross join public.eval_cases c
  where r.corpus_generation = 'synth-corpus-090-publish'
    and c.expert_key = 'pub090-expert';
+-- The lead's marks (#548): nothing unsupported, and every answer correct. 180 tests the marks themselves.
+insert into public.eval_marks (organisation_id, run_id, case_id, correct, unsupported_claims, marked_by)
+select res.organisation_id, res.run_id, res.case_id, case when c.case_type = 'answerable' then true end, 0,
+       '00000000-0000-4000-8000-0000000000a2'
+  from public.eval_results res
+  join public.eval_cases c on c.id = res.case_id
+ where c.expert_key = 'pub090-expert';
 
 -- The function's in-body gate reads session_user, which is postgres here (rolled back).
 grant toi_control_plane to postgres;
@@ -1075,20 +1082,21 @@ select is(pg_temp.try_as('service_role', $$ select 1 from toi_control.publish_ex
 select is(pg_temp.try_as('toi_control_plane', $$ select 1 from toi_control.publish_expert_release_v1('11111111-1111-4111-8111-111111111111', 'pub090-expert', '2.0.0', 'd0900000-0000-4000-8000-000000000001', 'x', 'y') $$),
   '42501', '79 toi_control_plane cannot execute publish_expert_release_v1');
 
--- Nothing stores the unsupported-claim count, and these cases bind no expected passage, so no Recall@10
--- can be measured on them (#548). Even a perfect stored run is refused, and the refusal names those two.
+-- These cases bind no expected passage, so no Recall@10 can be measured on them (#548). Even a perfect,
+-- fully marked run is refused, and the refusal names that.
 select is(pg_temp.publish_after(null),
-  '23514: expert release not published, unmet: unsupported_normative_claims, recall_at_10',
-  '80 with no recorded recall or unsupported-claim count, an otherwise passing run is refused');
+  '23514: expert release not published, unmet: recall_at_10',
+  '80 with no recorded recall, an otherwise passing run is refused');
 select is(
   (select string_agg(check_id, ',' order by ordinal) from toi_control.expert_publish_gate_v1(
      '11111111-1111-4111-8111-111111111111', 'pub090-expert', '2.0.0', 'd0900000-0000-4000-8000-000000000001')
     where actual is null),
-  'unsupported_normative_claims,recall_at_10',
-  '81 the gate reports the two unmeasured facts as null, not as zero or as a pass');
+  'recall_at_10',
+  '81 the gate reports the unmeasured fact as null, not as zero or as a pass');
 
 -- STAND-INS, rolled back with this file: from here the two readers return test settings. They prove the
--- rest of the gate and its limits, not a real measurement. 178 tests the real recall reader on stored rows.
+-- rest of the gate and its limits, not a real measurement. 178 tests the real recall reader on stored rows, and 180 the
+-- real claim count.
 create or replace function toi_control.eval_run_recall_at_10_v1(p_organisation_id uuid, p_run_id uuid)
 returns numeric language sql stable as $$ select nullif(current_setting('t090.recall', true), '')::numeric $$;
 create or replace function toi_control.eval_run_unsupported_claims_v1(p_organisation_id uuid, p_run_id uuid)

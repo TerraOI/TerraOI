@@ -14,11 +14,12 @@ import {
   type FetchImpl,
   type ProviderAdapter,
 } from "./adapters";
-import type { GatewayEnv } from "./bundle";
+import { createProductionHealthObservationSink, type GatewayEnv } from "./bundle";
 import type { GatewayDeps } from "./call";
 import { CircuitBook } from "./circuit";
 import { effectiveClearance, type CircuitPolicy, type GatewayConfiguration, type ProviderEndpoint } from "./config";
 import { createGatewayConfigurationRepository } from "./config-repository";
+import { storingCircuitChanges } from "./health";
 import type { ConfigDbBinding, ConfigSql } from "./health-config-db";
 import { createProviderSwitchReader } from "./provider-switch";
 
@@ -72,6 +73,8 @@ export interface ProductionGatewayBundleOptions {
   /** Injected in tests; production opens a short-lived client from the given binding. */
   openSql?: (binding: ConfigDbBinding) => ConfigSql;
   fetchImpl?: FetchImpl;
+  /** Cloudflare's `ctx.waitUntil`: keeps the Worker alive for a health row written after the answer. */
+  waitUntil?: ((task: Promise<unknown>) => void) | undefined;
 }
 
 function isSet(value: string | null | undefined): value is string {
@@ -189,13 +192,18 @@ export async function createProductionGatewayBundle(
   const loaded = await createGatewayConfigurationRepository(configDeps).load(context);
   if (loaded === null) return null;
 
+  const book = sharedCircuitBook(loaded.config.circuit);
+  const healthRows = createProductionHealthObservationSink({ CONFIG_DB: configDb }, opening(configDb), ({ providerKey }) =>
+    console.error("provider health write failed", { providerKey }),
+  );
+
   const tenantPolicy = completePolicy(loaded.tenantPolicy);
   return {
     // Already narrowed (#825 N1): a call that leaves out `tenantPolicy` still cannot widen access.
     config: { ...loaded.config, clearance: effectiveClearance(loaded.config, tenantPolicy) },
     tenantPolicy,
     adapters: adaptersFor(loaded.config, env, options.fetchImpl ?? ((url, init) => fetch(url, init))),
-    health: sharedCircuitBook(loaded.config.circuit),
+    health: healthRows === null ? book : storingCircuitChanges(book, healthRows, options.waitUntil),
     meter,
     providerSwitches: createProviderSwitchReader(configDeps),
     runAudit,

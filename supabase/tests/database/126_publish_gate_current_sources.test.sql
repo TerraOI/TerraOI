@@ -111,6 +111,12 @@ select '11111111-1111-4111-8111-111111111111', 'd1260000-0000-4000-8000-00000000
        case when c.case_type = 'answerable' then '{1}'::integer[] end, case when c.case_type = 'answerable' then true end
   from public.eval_cases c
  where c.expert_key = 'pub126-expert';
+-- The lead's marks (#548): nothing unsupported, and every answer correct.
+insert into public.eval_marks (organisation_id, run_id, case_id, correct, unsupported_claims, marked_by)
+select c.organisation_id, 'd1260000-0000-4000-8000-000000000001', c.id, case when c.case_type = 'answerable' then true end, 0,
+       '00000000-0000-4000-8000-0000000000a2'
+  from public.eval_cases c
+ where c.expert_key = 'pub126-expert';
 
 -- ---------------------------------------------------------------- 1-2 the gate and its unchanged inputs
 select is(pg_temp.gate_after('select 1'), '40/0',
@@ -119,8 +125,8 @@ select is(
   (select string_agg(check_id, ',' order by ordinal) from toi_control.expert_publish_gate_v1(
      '11111111-1111-4111-8111-111111111111', 'pub126-expert', '1.0.0', 'd1260000-0000-4000-8000-000000000001')
     where actual is null),
-  'unsupported_normative_claims,recall_at_10',
-  '2 the claim count nobody recorded and the recall stay null: cases 6-10 bind no passage (#548)');
+  'recall_at_10',
+  '2 the recall stays null: cases 6-10 bind no passage (#548)');
 
 -- ---------------------------------------------------------------- 3-12 stale sources
 select is(pg_temp.gate_after($$ update public.source_versions set state = 'revoked', revoked_at = now()
@@ -169,8 +175,8 @@ select is(
   (select string_agg(check_id, ',' order by ordinal) from toi_control.expert_publish_gate_v1(
      '11111111-1111-4111-8111-111111111111', 'pub126-expert', '1.0.0', 'd1260000-0000-4000-8000-000000000001')
     where not passed),
-  'unsupported_normative_claims,recall_at_10',
-  '13 with every source current, only those two unmeasured facts refuse');
+  'recall_at_10',
+  '13 with every source current, only that unmeasured fact refuses');
 select is_empty(
   $$ select p.proname || ':' || a.grantee::text
        from pg_proc p
@@ -191,8 +197,6 @@ select ok(
 grant toi_control_plane to postgres;
 create or replace function toi_control.eval_run_recall_at_10_v1(p_organisation_id uuid, p_run_id uuid)
 returns numeric language sql stable as $$ select 0.9::numeric $$;
-create or replace function toi_control.eval_run_unsupported_claims_v1(p_organisation_id uuid, p_run_id uuid)
-returns bigint language sql stable as $$ select 0::bigint $$;
 
 create function pg_temp.publish_after(p_change text) returns text language plpgsql as $$
 declare
@@ -218,7 +222,7 @@ begin
 end;
 $$;
 
-select is(pg_temp.publish_after(null), 'ok', '16 control: the stand-in readers let a current run publish');
+select is(pg_temp.publish_after(null), 'ok', '16 control: with a stand-in for the recall only, a current, marked run publishes');
 select is(pg_temp.publish_after($$ update public.source_versions set state = 'revoked', revoked_at = now()
     where id = '71260000-0000-4000-8000-000000000001' $$),
   '23514: expert release not published, unmet: approved_count, evidence_complete',
