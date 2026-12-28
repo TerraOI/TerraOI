@@ -1677,7 +1677,7 @@ isOneToOne: false
                            },
 "eval_answer_is_kept":
 { Args: { "p_created_at": string }; Returns: boolean
-                            },
+                           },
 "eval_case_approval_counts":
 { Args: { "p_case_id": string }; Returns: boolean
                            },
@@ -1698,7 +1698,7 @@ isOneToOne: false
                            },
 "eval_case_text_list_ok":
 { Args: { "p_list": Json,"p_min": number }; Returns: boolean
-                            },
+                           },
 "eval_marking_cases":
 { Args: { "p_run_id": string }; Returns: {
               "case_id": string,"case_key": string,"case_type": string,"marked_at": string,"marked_by_caller": boolean,"marked_correct": boolean,"question": string,"unsupported_claims": number
