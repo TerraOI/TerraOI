@@ -739,3 +739,64 @@ describe("the read path must not become a leak channel", () => {
     expect(text).not.toMatch(/ops\.read/);
   });
 });
+
+describe("every item of plan §17.1 has its metric", () => {
+  const AFTER_M1 = "after M1: connectors come with TOI-08 (plan §17.1, M1 scope)";
+  /** The plan's own words, and the metrics that answer them. */
+  const ITEMS = {
+    "interactive latency": ["interactive_latency_p95"],
+    "connector discovery": AFTER_M1,
+    "ingestion queue delay": ["ingestion_queue_oldest_age", "ingestion_queue_depth"],
+    "extraction/index time": ["extract_stage_age_cloud_worker", "index_generation_publish_lag"],
+    "manual review": ["review_backlog_age"],
+    "last successful connector/ACL check": AFTER_M1,
+    "published corpus freshness": ["collection_freshness_age", "published_generation_pinned"],
+    "stale saved answers": ["stale_saved_answers"],
+    "quarantined sources": ["quarantined_sources_count"],
+    "failed/outbox jobs": ["ingestion_failed_other", "outbox_unprocessed_depth", "outbox_oldest_lag"],
+    "retry/dead-letter volume": ["ingestion_attempt_pressure", "ingestion_failed_not_replayed"],
+    "per-tenant fairness": ["per_tenant_fairness"],
+    "expert usefulness/correctness": ["expert_usefulness"],
+    availability: ["provider_availability"],
+    latency: ["provider_latency_p95"],
+    "fallback rate": ["fallback_rate"],
+    "verification pass rate": ["verification_pass_rate"],
+    "eval score by tier": ["eval_score_by_tier"],
+    "cost per answered question": ["cost_per_answered_question"],
+    "free-allowance burn": ["free_allowance_burn"],
+    "local-box uptime": ["local_box_uptime"],
+    "OCR queue age": ["extract_stage_age_local_box"],
+  };
+
+  /** The items of the four sentences in §17.1 that say what to measure, read from the plan itself. */
+  function planItems() {
+    const plan = readFileSync(new URL("../docs/plan/TerraOI-plan-v1.3.md", import.meta.url), "utf8");
+    const section = plan.slice(plan.indexOf("### 17.1 "), plan.indexOf("### 17.2 "));
+    const sentences = [
+      /Dashboards distinguish ([^.]+)\./,
+      /\. Track (last successful [^.]+)\./,
+      /per provider and task class, track ([^.]+)\./,
+      /\. Track (local-box [^.]+)\./,
+    ].map((pattern) => pattern.exec(section)?.[1] ?? `not found: ${pattern}`);
+    return sentences.flatMap((sentence) =>
+      sentence
+        .replace(/ \([^)]*\)/g, "")
+        .split(/, and |, | and | from /)
+        .map((item) => item.trim()),
+    );
+  }
+
+  it("names every item of the plan's sentences, and none that the plan does not have", () => {
+    expect(planItems().sort()).toEqual(Object.keys(ITEMS).sort());
+  });
+
+  it("maps each item to metrics that exist, each metric to one item, and leaves out connectors only", () => {
+    const mapped = Object.values(ITEMS).filter(Array.isArray).flat();
+    expect(mapped.filter((id) => !METRICS.some((metric) => metric.id === id))).toEqual([]);
+    expect(new Set(mapped).size).toBe(mapped.length);
+    expect(Object.keys(ITEMS).filter((item) => ITEMS[item] === AFTER_M1)).toEqual([
+      "connector discovery",
+      "last successful connector/ACL check",
+    ]);
+  });
+});
