@@ -1580,6 +1580,9 @@ isOneToOne: false
             "add_project_member_v1":
 { Args: { "p_organisation_id": string,"p_project_id": string,"p_user_id": string }; Returns: undefined
                            },
+"approve_eval_case_again_v1":
+{ Args: { "p_case_id": string,"p_organisation_id": string,"p_revision": number,"p_source_version_ids": (string)[] }; Returns: undefined
+                           },
 "approve_eval_case_with_evidence_v1":
 { Args: { "p_case_id": string,"p_evidence": Json,"p_organisation_id": string }; Returns: undefined
                            },
@@ -1712,6 +1715,11 @@ isOneToOne: false
                            },
 "eval_case_approval_counts":
 { Args: { "p_case_id": string }; Returns: boolean
+                           },
+"eval_case_current_versions":
+{ Args: { "p_case_id": string }; Returns: {
+              "named_id": string,"source_id": string,"version_id": string
+            }[]
                            },
 "eval_case_edited_payload":
 { Args: { "p_case_type": string,"p_edits": Json,"p_origin": string,"p_payload": Json,"p_question": string }; Returns: Json
@@ -1854,6 +1862,11 @@ isOneToOne: false
 "list_authorized_experts_v1":
 { Args: { "p_organisation_id": string }; Returns: {
               "expert_key": string,"expert_version": string,"service_key": string,"status": string
+            }[]
+                           },
+"list_eval_case_current_sources_v1":
+{ Args: { "p_case_id": string,"p_organisation_id": string }; Returns: {
+              "data_class": string,"file_name": string,"source_version_id": string,"version_number": number
             }[]
                            },
 "list_eval_cases_v1":

@@ -119,14 +119,15 @@ Nothing rewrites the case at that moment. Whether it is current is worked out fr
 
 | What happened | What the reviewer sees | What they can do |
 |---|---|---|
-| Superseded by a new version | The case, marked `superseded`, if they may read the source's project. No quote | Bind the same source's current version. This is a new approval with a new approver and time. **Not for a case that takes no evidence** (below) |
+| Superseded by a new version | The case, marked `superseded`, if they may read the source's project. No quote | Bind the same source's current version. This is a new approval with a new approver and time. A case that takes no evidence has its own way (below) |
 | Class raised above the case's | The case, marked `evidence_outdated` | Approve again. The class is recomputed |
 | Revoked | The case, marked `revoked` | Reject it, and draft a new case under a new key. Check 4 refuses it, so a case from a revoked document is never bound to something else |
 | The approver left or lost `evals.review` | An approved case. The export already leaves it out | Another reviewer approves it again |
 
-**A refusal case has no way back.** A must-refuse or out-of-scope case takes no evidence (check 3), and the old path refuses a case whose source is not current (`23514`). So when the document it names is republished, a reviewer can only reject it, and it is drafted again under a new key.
+**A case that takes no evidence** (check 3: a pilot, must-refuse or out-of-scope case, or one that expects no answer) names its source in `expectedSource` alone. By the owner's decision [on #778](https://github.com/TerraOI/TerraOI/pull/778#issuecomment-7998575754), 2026-12-23, `20261228050000_refusal_reapproval.sql` does two things for it:
 
-**Owed to the next slice, by the owner's decision [on #778](https://github.com/TerraOI/TerraOI/pull/778#issuecomment-7998575754), 2026-12-23.** A case that names a source but stores no evidence must also go back for review when that source's class is raised. Today only stored evidence is compared, so such a case stays approved and is exported under its old class. Refusal cases need a way to be approved again first, or they would get stuck. Neither is built yet.
+- **It goes back for review when its source's class is raised.** `eval_case_sources_current` compares the class of every version named, not only of stored evidence.
+- **It can be approved again.** `list_eval_case_current_sources_v1` gives the reviewer the versions published now. `approve_eval_case_again_v1` takes the ids of the versions they read, moves the case to them and raises its class. If others are published by then, the approval is refused as `stale_case`. The case's revision alone cannot show that, because replacing a source does not change it. A case whose source was revoked still has no way back.
 
 ### 5. Exports
 
@@ -218,7 +219,7 @@ Slices 1 to 5 need question 1 and the ADR-0016 change on #732. They do not need 
 | **0. Pilot exemption** (may already be under way on [#756](https://github.com/TerraOI/TerraOI/pull/756)) | 1, T-303 | `src/app/(tenant)/evals/review-view.ts` | `review-view.test.ts`, `review-http.test.ts` | ~60 |
 | **1. Approve with evidence** | 2, T-312 (protected) | `20261223220000_eval_evidence_binding.sql`: UTF-16 length, both helpers, the new function, the old path's refusal, the constraint. `eval-case-format.md` §3 and §5, the `answer.ts` comment, COORDINATION §6b slot row | pgTAP `092_eval_evidence_binding`: each check in section 2; another tenant, another project, a suspended member; emoji spans; the old path; pilots exempt. `001` allow-list | ~400 |
 | **2. Read and export** | 2, T-312 (protected) | `20261223230000_eval_evidence_reads.sql`: `read_eval_source_chunks_v1`, and `evidence_outdated` in `eval_case_source_state`, which the export follows. The review client and page must know that value first, because they parse it strictly | pgTAP `093_eval_evidence_reads`: superseded, revoked, raised class; nothing returned across tenants or projects. `001` allow-list | ~250 |
-| **Owed next** (owner, [on #778](https://github.com/TerraOI/TerraOI/pull/778#issuecomment-7998575754)) | 2, T-312 (protected) | A new migration: a way to approve a refusal case again, then a raised class returns a case that names a source and stores no evidence | pgTAP for both, a refusal case approved again included | not sized |
+| **Refusal cases** (owner, [on #778](https://github.com/TerraOI/TerraOI/pull/778#issuecomment-7998575754)) | 2, T-312 (protected) | A new migration: a way to approve a refusal case again, then a raised class returns a case that names a source and stores no evidence | pgTAP for both, a refusal case approved again included | not sized |
 | **3. Clients** | 2, T-312 | `src/platform/evals/approve-with-evidence.ts`, `source-chunks.ts`, `shared-text.ts` (the 12-word check), `export-approved-cases.ts` | Vitest beside each; export output parses as `EvalCase`; a stored quote never comes through | ~350 |
 | **4. Find and pick** | 1, T-303 | `src/app/(tenant)/evals/[caseId]/evidence/`, `src/components/evals/evidence-picker.tsx`. The size limit on one page of passages is in (section 1) | Component and page tests: no result, no access, paging, keyboard use | ~400 |
 | **5. Approve from the page** | 1, T-303 | `review-http.ts`, `review-view.ts`, `case-decision.tsx` | Handler tests: a forged span, class or reviewer is a 422; quote not found; stale case approved again | ~300 |

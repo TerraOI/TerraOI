@@ -173,8 +173,8 @@ Committed case files are fixtures, and fixtures use synthetic or explicitly appr
 
    | What happened (`source_state`) | What they can do |
    |---|---|
-   | The source has a newer version (`superseded`) | Approve again, with evidence from the current version of the same source. A must-refuse or out-of-scope case takes no evidence, so it can only be rejected and drafted again under a new key |
-   | The source's data class was raised above the case's (`evidence_outdated`) | Approve again; the class is recomputed |
+   | The source has a newer version (`superseded`) | Approve again, with evidence from the current version of the same source. A case that takes no evidence (pilot, must-refuse, out-of-scope, or one that expects no answer) is approved again for the current versions that the reviewer read (`approve_eval_case_again_v1`) |
+   | The source's data class was raised above the case's (`evidence_outdated`) | Approve again, the same two ways; the class is recomputed. This also counts for a source that the case only names |
    | The source was revoked (`revoked`) | Reject it, and draft a new case under a new key |
    | The approver left, or lost `evals.review` | Another reviewer approves it again |
 
