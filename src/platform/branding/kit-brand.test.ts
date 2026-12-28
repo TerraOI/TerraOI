@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
 import { ACCENT_CONTRAST_MIN_RATIO, MAX_BRAND_ASSET_BYTES, assetFactProblem, hasUnresolvedPlaceholder, meetsContrast } from "./brand-rules";
-import { BRAND_KIT_VERSION, BRAND_SURFACE_COLOR, kitAssetUrl, kitBrandSourceForMode, kitModeNames, platformBrand, platformBrandForHost } from "./kit-brand";
+import { BRAND_KIT_VERSION, BRAND_SURFACE_COLOR, kitAssetUrl, kitBrandSourceForMode, kitEmailLogoUrl, kitModeNames, platformBrand, platformBrandForHost } from "./kit-brand";
 import { parseTenantBrand } from "./tenant-brand";
 
 /**
@@ -41,6 +41,13 @@ describe("platformBrand (the terraoi mode the platform hosts render)", () => {
     for (const value of Object.values(brand)) {
       if (typeof value === "string") expect(hasUnresolvedPlaceholder(value), value).toBe(false);
     }
+  });
+
+  it("has the same logo as PNG for emails, and the kit ships that file", () => {
+    expect(kitEmailLogoUrl()).toBe(`/brand/v${BRAND_KIT_VERSION}/png/terraoi-logo-color.png`);
+    const file = join(KIT, "01-identity", "png", "terraoi-logo-color.png");
+    expect(readFileSync(file).subarray(1, 4).toString("latin1")).toBe("PNG");
+    expect(statSync(file).size).toBeLessThanOrEqual(MAX_BRAND_ASSET_BYTES);
   });
 
   it("points the logo and favicon at the versioned kit copy (#118, FAQ-0008)", () => {
