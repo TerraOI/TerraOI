@@ -59,7 +59,9 @@ language sql as $$
   select pg_temp.full_error(format('select public.record_eval_run_v1(%L, %L, %L)',
     '11111111-1111-4111-8111-111111111111',
     jsonb_build_object('expert_key', p_expert, 'expert_version', '1', 'corpus_generation', p_corpus, 'status', 'completed'),
-    jsonb_build_array(jsonb_build_object('case_id', p_case, 'score', 1, 'evidence', '["Synthetic quoted evidence."]'::jsonb))));
+    jsonb_build_array(jsonb_build_object('case_id', p_case, 'score', 1, 'evidence', jsonb_build_array(jsonb_build_object(
+      'kind', 'chunk', 'sourceVersionId', '71000000-0000-4000-8000-000000000001', 'chunkId', '81000000-0000-4000-8000-000000000001',
+      'span', '{"startChar": 0, "endChar": 9}'::jsonb))))));
 $$;
 create function pg_temp.record_audit(p_case uuid, p_corpus text) returns text language sql as $$
   select pg_temp.full_error(format('select public.record_eval_run_v1(%L, %L, %L)',
