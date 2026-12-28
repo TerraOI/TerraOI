@@ -31,12 +31,12 @@ const SOURCE_CHANGED = "the source of the case has changed since";
 const RETURNED: Record<Exclude<EvalCaseSourceState, "none" | "current">, { refusal: string; lapsed: string }> = {
   revoked: { refusal: "The source of this case was revoked, so it cannot be approved.", lapsed: SOURCE_CHANGED },
   superseded: {
-    refusal: "The source of this case was replaced by a newer version, so it cannot be approved.",
+    refusal: "The source of this case was replaced by a newer version, so it cannot be approved as it is.",
     lapsed: SOURCE_CHANGED,
   },
   evidence_outdated: {
     refusal:
-      "The evidence attached to this case does not hold now, so it cannot be approved here yet. The data class of its source may have been raised. Leave this case for now if its content is still right.",
+      "The evidence attached to this case does not hold now, so it cannot be approved as it is. The data class of its source may have been raised.",
     lapsed: "the evidence attached to the case does not hold now",
   },
 };
@@ -74,6 +74,7 @@ export interface ApprovalBlock {
     | "source_missing"
     | "citation_flag_wrong"
     | "evidence_missing"
+    | "takes_no_evidence"
     | "invalid_when_approved";
   message: string;
 }
@@ -140,6 +141,25 @@ function faultsWhenApproved(evalCase: EvalCaseReview): Set<string> {
   );
 }
 
+/** Whether the approval with evidence takes this kind of case (ADR-0018 §2, check 3). */
+function takesEvidence({ origin, caseType, payload: { expectedAnswerStatus: status } }: EvalCaseReview): boolean {
+  if (origin === "pilot" || caseType === "must_refuse" || caseType === "out_of_scope") return false;
+  return status !== "refused" && status !== "unavailable";
+}
+
+/** What the approval writes itself, in a form the contract accepts, so that only the rest is judged. */
+const WRITTEN_BY_APPROVAL: Pick<ReviewedEvalCasePayload, "expectedEvidence" | "projectScope"> = {
+  expectedEvidence: [
+    {
+      kind: "chunk",
+      sourceVersionId: "00000000-0000-4000-8000-000000000000",
+      chunkId: "stand-in",
+      span: { startChar: 0, endChar: 1 },
+    },
+  ],
+  projectScope: null,
+};
+
 const isKnownField = (field: string): field is keyof typeof FIELD_WORDS => Object.hasOwn(FIELD_WORDS, field);
 
 /**
@@ -149,11 +169,14 @@ const isKnownField = (field: string): field is keyof typeof FIELD_WORDS => Objec
  * (#102), so neither the contract nor the evidence rule applies to it (owner's ruling, 2026-12-22).
  * The checks before that still do: a returned case, answer points without a source, and a
  * citation mark on a refusal. Only a hand-made pilot payload can fail those.
+ *
+ * `withEvidence` asks about an approval that brings its own evidence. That one also takes a case whose
+ * source was replaced or whose evidence no longer holds.
  */
-export function approvalBlock(evalCase: EvalCaseReview): ApprovalBlock | null {
+export function approvalBlock(evalCase: EvalCaseReview, withEvidence = false): ApprovalBlock | null {
   const { payload } = evalCase;
   const returned = returnedForReview(evalCase);
-  if (returned !== null) return { code: "source_not_current", message: returned.refusal };
+  if (returned !== null && (!withEvidence || evalCase.sourceState === "revoked")) return { code: "source_not_current", message: returned.refusal };
   const pilot = evalCase.origin === "pilot";
   const hasPoints = (payload.expectedAnswerPoints ?? []).length > 0;
   if (!pilot && !hasPoints) {
@@ -172,15 +195,22 @@ export function approvalBlock(evalCase: EvalCaseReview): ApprovalBlock | null {
   }
 
   if (pilot) return null;
-  const faults = faultsWhenApproved(evalCase);
-  const noEvidence = (payload.expectedEvidence ?? []).length === 0;
-  const onlyEvidence = faults.size === 1 && faults.has("expectedEvidence") && payload.citationRequired === true;
-  if (noEvidence && onlyEvidence) {
-    return {
-      code: "evidence_missing",
-      message:
-        "This case needs a citation, and it has no evidence attached. Evidence cannot be attached here yet, so this case cannot be approved yet.",
-    };
+  const faults = faultsWhenApproved(
+    withEvidence ? { ...evalCase, payload: { ...payload, ...WRITTEN_BY_APPROVAL } } : evalCase,
+  );
+  // `review_eval_case_v1` checks no evidence, so it refuses a case that needs or already holds some (ADR-0018 §3).
+  const needsEvidence = payload.citationRequired === true || (payload.expectedEvidence ?? []).length > 0;
+  if (!withEvidence && needsEvidence && [...faults].every((field) => field === "expectedEvidence")) {
+    return takesEvidence(evalCase)
+      ? {
+          code: "evidence_missing",
+          message: "This case is approved together with the passages that support it. Choose the evidence first.",
+        }
+      : {
+          code: "takes_no_evidence",
+          message:
+            "This case expects no answer from a document, but it requires a citation or holds evidence, so it cannot be approved.",
+        };
   }
   if (faults.size === 0) return null;
   const named = [...faults].map((field) => (isKnownField(field) ? FIELD_WORDS[field] : "another field"));
@@ -192,22 +222,22 @@ export function approvalBlock(evalCase: EvalCaseReview): ApprovalBlock | null {
 
 /**
  * Why no evidence can be chosen for this case, or null: what `approve_eval_case_with_evidence_v1` refuses
- * before it looks at a quote (ADR-0018 §2, checks 3 and 4). A case whose source was replaced, or whose
- * evidence no longer holds, does take new evidence: that is its way back.
+ * before it looks at a quote (ADR-0018 §2, checks 3 and 4), and what the contract would refuse afterwards.
+ * A case whose source was replaced, or whose evidence no longer holds, does take new evidence.
  */
-export function evidenceBlock(evalCase: EvalCaseReview, userId: string): string | null {
+export function evidenceBlock(evalCase: EvalCaseReview, userId: string): DecisionBlock | ApprovalBlock | null {
   const decided = decisionBlock(evalCase, userId);
-  if (decided !== null) return decided.message;
-  if (evalCase.sourceState === "revoked") return "The source of this case was revoked, so it takes no evidence. It can only be rejected.";
-  if (evalCase.origin === "pilot") return "This case comes from pilot feedback, so it takes no evidence.";
-  const { expectedAnswerStatus: status } = evalCase.payload;
-  if (
-    evalCase.caseType === "must_refuse" || evalCase.caseType === "out_of_scope" ||
-    status === "refused" || status === "unavailable"
-  ) {
-    return "This case expects no answer from a document, so it takes no evidence.";
+  if (decided !== null) return decided;
+  if (evalCase.sourceState !== "revoked" && !takesEvidence(evalCase)) {
+    return {
+      code: "takes_no_evidence",
+      message:
+        evalCase.origin === "pilot"
+          ? "This case comes from pilot feedback, so it takes no evidence."
+          : "This case expects no answer from a document, so it takes no evidence.",
+    };
   }
-  return null;
+  return approvalBlock(evalCase, true);
 }
 
 const words = (value: string) => value.replaceAll("_", " ");
@@ -294,5 +324,6 @@ export function toCaseReviewCase(evalCase: EvalCaseReview, userId: string): Case
     latestReview: latestReview(evalCase, userId),
     ...(blocked === null ? {} : { decisionBlocked: blocked.message }),
     ...(approval === null ? {} : { approvalBlocked: approval.message }),
+    ...(evidenceBlock(evalCase, userId) === null ? { evidenceHref: `/evals/${evalCase.id}/evidence` } : {}),
   };
 }

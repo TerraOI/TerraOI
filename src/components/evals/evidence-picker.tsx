@@ -5,9 +5,11 @@ import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import type { z } from "zod";
 
 import { LiveStatus } from "@/components/a11y/live-status";
+import type { DataClass } from "@/contracts/data-class";
 import { dataClassLabel } from "@/platform/forms/template-schema";
 
 import formStyles from "../forms/forms.module.css";
+import { EvidenceApproval } from "./evidence-approval";
 import { MAX_QUOTE_CHARS, MAX_QUOTES } from "./evidence-limits";
 import {
   MAX_SEARCH_CHARS,
@@ -19,8 +21,8 @@ import {
 import styles from "./evidence-picker.module.css";
 
 /**
- * ADR-0018 slice 4: a reviewer finds a passage, reads it in its document, and chooses the words that support
- * the case. The choices live in this component only. The server checks every one again at approval.
+ * ADR-0018 slices 4 and 5: a reviewer finds a passage, reads it in its document, chooses the words that support
+ * the case, and approves it with them. The choices live in this component only, and the server checks each one.
  */
 
 export interface EvidencePickerCase {
@@ -28,13 +30,15 @@ export interface EvidencePickerCase {
   question: string;
   answerPoints: ReadonlyArray<string>;
   expectedSource: string;
+  dataClass: DataClass;
 }
 
-interface Quote {
+export interface Quote {
   sourceVersionId: string;
   chunkId: string;
   quotedText: string;
   place: string;
+  dataClass: DataClass;
 }
 interface OpenDocument {
   sourceVersionId: string;
@@ -60,11 +64,12 @@ export function rawSlice(raw: string, start: number, end: number): string {
   return units.slice(start, end).join("");
 }
 
-export function EvidencePicker({ item }: { item: EvidencePickerCase }) {
+export function EvidencePicker({ item, csrfToken }: { item: EvidencePickerCase; csrfToken: string }) {
   const id = useId();
   const busy = useRef(false);
   const wordsRef = useRef<HTMLInputElement>(null);
   const documentHeading = useRef<HTMLHeadingElement>(null);
+  const doneHeading = useRef<HTMLHeadingElement>(null);
   const quotesHeading = useRef<HTMLHeadingElement>(null);
   const [words, setWords] = useState("");
   const [page, setPage] = useState("");
@@ -73,12 +78,16 @@ export function EvidencePicker({ item }: { item: EvidencePickerCase }) {
   const [notice, setNotice] = useState("");
   const [found, setFound] = useState<SearchAnswer | null>(null);
   const [opened, setOpened] = useState<OpenDocument | null>(null);
+  const [approval, setApproval] = useState<"open" | "sending" | "done">("open");
   const [quotes, setQuotes] = useState<ReadonlyArray<Quote>>([]);
 
   // Each page of a document replaces the one before it, so focus goes to its heading.
   useEffect(() => {
     if (opened !== null) documentHeading.current?.focus();
   }, [opened]);
+  useEffect(() => {
+    if (approval === "done") doneHeading.current?.focus();
+  }, [approval]);
 
   async function ask<T>(at: "search" | "document", body: PassagesRequest, answers: z.ZodType<T>): Promise<T | null> {
     if (busy.current) return null;
@@ -139,6 +148,7 @@ export function EvidencePicker({ item }: { item: EvidencePickerCase }) {
   }
 
   function choose(quote: Quote) {
+    if (approval !== "open") return;
     const refuse = (message: string) => {
       setNotice("");
       setFault({ at: "document", message });
@@ -156,6 +166,7 @@ export function EvidencePicker({ item }: { item: EvidencePickerCase }) {
   }
 
   function remove(index: number) {
+    if (approval !== "open") return;
     setQuotes(quotes.filter((_, i) => i !== index));
     setNotice("Quote removed.");
     quotesHeading.current?.focus();
@@ -168,6 +179,21 @@ export function EvidencePicker({ item }: { item: EvidencePickerCase }) {
       </p>
     ) : null;
 
+  if (approval === "done") {
+    return (
+      <div className={formStyles.container}>
+        <h1 ref={doneHeading} className={formStyles.title} tabIndex={-1}>
+          Case approved
+        </h1>
+        <p>{item.question}</p>
+        <div className={formStyles.actions}>
+          <Link href={`/evals/${item.id}`}>Open the case</Link>
+          <Link href="/evals">All eval cases</Link>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className={formStyles.container}>
       <Link className={formStyles.backLink} href={`/evals/${item.id}`}>
@@ -176,8 +202,8 @@ export function EvidencePicker({ item }: { item: EvidencePickerCase }) {
       <header className={formStyles.header}>
         <h1 className={formStyles.title}>Choose evidence</h1>
         <p className={formStyles.subtitle}>
-          Find the passages that support this case, and choose the exact words. Your choices are kept only while this page is
-          open. They cannot be attached to the case here yet.
+          Find the passages that support this case, choose the exact words, and approve the case with them. Your choices are
+          kept only while this page is open.
         </p>
       </header>
 
@@ -199,110 +225,120 @@ export function EvidencePicker({ item }: { item: EvidencePickerCase }) {
         <p className={styles.excerpt}>{item.expectedSource}</p>
       </section>
 
-      <section className={styles.section} aria-labelledby={`${id}-search`}>
-        <h2 id={`${id}-search`} className={formStyles.cardTitle}>
-          Find a passage
-        </h2>
-        <form className={formStyles.form} onSubmit={(event) => void search(event)} noValidate>
-          <div className={formStyles.field}>
-            <label className={formStyles.label} htmlFor={`${id}-words`}>
-              Words to look for
-            </label>
-            <input
-              ref={wordsRef}
-              id={`${id}-words`}
-              className={formStyles.input}
-              value={words}
-              maxLength={MAX_SEARCH_CHARS}
-              autoComplete="off"
-              aria-describedby={fault?.at === "search" ? `${id}-search-fault ${id}-hint` : `${id}-hint`}
-              onChange={(event) => setWords(event.target.value)}
-            />
-            <p id={`${id}-hint`} className={formStyles.helpText}>
-              Copy a phrase from the document if you can, or type its file name. Only published documents are searched.
-            </p>
-          </div>
-          {faultAt("search")}
-          <div className={formStyles.actions}>
-            <button type="submit" className={formStyles.primaryButton} aria-disabled={pending !== null}>
-              {pending === "search" ? "Searching…" : "Search"}
-            </button>
-          </div>
-        </form>
-        {found === null || found.narrowed ? null : (
-          <p className={formStyles.helpText}>
-            The service of this case&apos;s expert is not known, so every document you can read was searched.
-          </p>
-        )}
-        <ul className={styles.results}>
-          {(found?.hits ?? []).map((hit, index) => (
-            <li key={hit.chunkId} className={formStyles.card}>
-              <p className={formStyles.helpText}>
-                {hit.byFileName ? "The file name matches. This is the document's first passage." : placeOf(hit)}
-              </p>
-              <p className={styles.excerpt}>{hit.excerpt}</p>
-              <span className={formStyles.badge}>{dataClassLabel(hit.dataClass)}</span>
-              <div className={formStyles.actions}>
-                <button
-                  type="button"
-                  className={formStyles.secondaryButton}
-                  aria-disabled={pending !== null}
-                  aria-label={`Open passage ${index + 1} in its document`}
-                  onClick={() => void open(hit.sourceVersionId, { chunkId: hit.chunkId }, [])}
-                >
-                  Open in its document
-                </button>
-              </div>
-            </li>
-          ))}
-        </ul>
-      </section>
-
-      {opened === null ? null : (
-        <section className={styles.section} aria-labelledby={`${id}-document`}>
-          <h2 ref={documentHeading} id={`${id}-document`} className={formStyles.cardTitle} tabIndex={-1}>
-            {nameOf(opened.answer)}
+      <div>
+        <section className={styles.section} aria-labelledby={`${id}-search`}>
+          <h2 id={`${id}-search`} className={formStyles.cardTitle}>
+            Find a passage
           </h2>
-          <p className={formStyles.helpText}>
-            Select the words that support the case, with the mouse or with Shift and the arrow keys. Then choose “Use the
-            selected text”.
-          </p>
-          <DocumentSteps opened={opened} pending={pending !== null} onOpen={open} />
-          <form className={styles.pageField} onSubmit={(event) => goToPage(event, opened)} noValidate>
-            <label className={formStyles.label} htmlFor={`${id}-page`}>
-              Page number
-            </label>
-            <input
-              id={`${id}-page`}
-              className={formStyles.input}
-              inputMode="numeric"
-              autoComplete="off"
-              value={page}
-              aria-describedby={fault?.at === "document" ? `${id}-document-fault` : undefined}
-              onChange={(event) => setPage(event.target.value)}
-            />
-            <button type="submit" className={formStyles.secondaryButton} aria-disabled={pending !== null}>
-              Go to page
-            </button>
+          <form className={formStyles.form} onSubmit={(event) => void search(event)} noValidate>
+            <div className={formStyles.field}>
+              <label className={formStyles.label} htmlFor={`${id}-words`}>
+                Words to look for
+              </label>
+              <input
+                ref={wordsRef}
+                id={`${id}-words`}
+                className={formStyles.input}
+                value={words}
+                maxLength={MAX_SEARCH_CHARS}
+                autoComplete="off"
+                aria-describedby={fault?.at === "search" ? `${id}-search-fault ${id}-hint` : `${id}-hint`}
+                onChange={(event) => setWords(event.target.value)}
+              />
+              <p id={`${id}-hint`} className={formStyles.helpText}>
+                Copy a phrase from the document if you can, or type its file name. Only published documents are searched.
+              </p>
+            </div>
+            {faultAt("search")}
+            <div className={formStyles.actions}>
+              <button type="submit" className={formStyles.primaryButton} aria-disabled={pending !== null}>
+                {pending === "search" ? "Searching…" : "Search"}
+              </button>
+            </div>
           </form>
-          {pending === "document" ? <p className={formStyles.helpText}>Reading…</p> : null}
-          {opened.answer.passages.map((passage, index) => (
-            <Passage
-              key={passage.chunkId}
-              number={index + 1}
-              passage={passage}
-              onUse={(quotedText) =>
-                choose({
-                  sourceVersionId: opened.sourceVersionId,
-                  chunkId: passage.chunkId,
-                  quotedText,
-                  place: `${nameOf(opened.answer)} · ${placeOf(passage)}`,
-                })
-              }
-            />
-          ))}
+          {found === null || found.narrowed ? null : (
+            <p className={formStyles.helpText}>
+              The service of this case&apos;s expert is not known, so every document you can read was searched.
+            </p>
+          )}
+          <ul className={styles.results}>
+            {(found?.hits ?? []).map((hit, index) => (
+              <li key={hit.chunkId} className={formStyles.card}>
+                <p className={formStyles.helpText}>
+                  {hit.byFileName ? "The file name matches. This is the document's first passage." : placeOf(hit)}
+                </p>
+                <p className={styles.excerpt}>{hit.excerpt}</p>
+                <span className={formStyles.badge}>{dataClassLabel(hit.dataClass)}</span>
+                <div className={formStyles.actions}>
+                  <button
+                    type="button"
+                    className={formStyles.secondaryButton}
+                    aria-disabled={pending !== null}
+                    aria-label={`Open passage ${index + 1} in its document`}
+                    onClick={() => void open(hit.sourceVersionId, { chunkId: hit.chunkId }, [])}
+                  >
+                    Open in its document
+                  </button>
+                </div>
+              </li>
+            ))}
+          </ul>
         </section>
-      )}
+
+        {opened === null ? null : (
+          <section className={styles.section} aria-labelledby={`${id}-document`}>
+            <h2 ref={documentHeading} id={`${id}-document`} className={formStyles.cardTitle} tabIndex={-1}>
+              {nameOf(opened.answer)}
+            </h2>
+            <p className={formStyles.helpText}>
+              Select the words that support the case, with the mouse or with Shift and the arrow keys. Then choose “Use the
+              selected text”.
+            </p>
+            <DocumentSteps opened={opened} pending={pending !== null} onOpen={open} />
+            <form className={styles.pageField} onSubmit={(event) => goToPage(event, opened)} noValidate>
+              <label className={formStyles.label} htmlFor={`${id}-page`}>
+                Page number
+              </label>
+              <input
+                id={`${id}-page`}
+                className={formStyles.input}
+                inputMode="numeric"
+                autoComplete="off"
+                value={page}
+                aria-describedby={fault?.at === "document" ? `${id}-document-fault` : undefined}
+                onChange={(event) => setPage(event.target.value)}
+              />
+              <button type="submit" className={formStyles.secondaryButton} aria-disabled={pending !== null}>
+                Go to page
+              </button>
+            </form>
+            {pending === "document" ? <p className={formStyles.helpText}>Reading…</p> : null}
+            {opened.answer.passages.map((passage, index) => (
+              <Passage
+                key={passage.chunkId}
+                number={index + 1}
+                passage={passage}
+                onUse={(quotedText) =>
+                  choose({
+                    sourceVersionId: opened.sourceVersionId,
+                    chunkId: passage.chunkId,
+                    quotedText,
+                    place: `${nameOf(opened.answer)} · ${placeOf(passage)}`,
+                    dataClass: passage.dataClass,
+                  })
+                }
+              />
+            ))}
+          </section>
+        )}
+
+        {/* Kept in view: a passage's buttons can be several screens away from either end of the document. Inside
+            this block, so that they never cover the Approve button below it. */}
+        <div className={styles.messages}>
+          {faultAt("document")}
+          <LiveStatus>{notice === "" ? null : <p className={formStyles.statusBanner}>{notice}</p>}</LiveStatus>
+        </div>
+      </div>
 
       <section className={styles.section} aria-labelledby={`${id}-quotes`}>
         <h2 ref={quotesHeading} id={`${id}-quotes`} className={formStyles.cardTitle} tabIndex={-1}>
@@ -329,11 +365,7 @@ export function EvidencePicker({ item }: { item: EvidencePickerCase }) {
         </ol>
       </section>
 
-      {/* Kept in view: a passage's buttons can be several screens away from either end of this page. */}
-      <div className={styles.messages}>
-        {faultAt("document")}
-        <LiveStatus>{notice === "" ? null : <p className={formStyles.statusBanner}>{notice}</p>}</LiveStatus>
-      </div>
+      <EvidenceApproval item={item} csrfToken={csrfToken} quotes={quotes} sending={approval === "sending"} onChange={setApproval} />
     </div>
   );
 }

@@ -8,3 +8,5 @@
 .pageField input { width: 7rem; }
 .messages { position: sticky; bottom: 0; margin-top: 18px; }
 .messages p { margin-bottom: 8px; }
+/* A focused button is scrolled clear of the messages. */
+.passage button { scroll-margin-bottom: 7rem; }

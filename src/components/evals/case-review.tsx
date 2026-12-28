@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { Fragment, useEffect, useId, useRef, useState } from "react";
 
 import type { DataClass } from "@/contracts/data-class";
@@ -17,7 +18,7 @@ export type CaseReviewDetail = { label: string; values: ReadonlyArray<string> };
 
 /** One drafted case as the reviewer sees it. No organisation id or reviewer identity. */
 export type CaseReviewCase = {
-  /** Opaque handle echoed back to `onDecide`; never rendered. */
+  /** Opaque handle echoed back to `onDecide`; never rendered, except inside `evidenceHref`. */
   id: string;
   question: string;
   expectedAnswerPoints: ReadonlyArray<string>;
@@ -41,6 +42,8 @@ export type CaseReviewCase = {
   decisionBlocked?: string;
   /** Why this case cannot be approved, only rejected; it replaces the Approve button. */
   approvalBlocked?: string;
+  /** The page where evidence for this case is chosen and the case approved with it. */
+  evidenceHref?: string;
 };
 
 /** Reviewer and time are recorded server-side from the session; the UI never sends them. */
@@ -285,6 +288,11 @@ function CaseCard({
 
       {item.decisionBlocked === undefined ? (
         <div className={styles.actions}>
+          {item.evidenceHref === undefined || locked ? null : (
+            <Link className={formStyles.secondaryButton} href={item.evidenceHref}>
+              Choose evidence
+            </Link>
+          )}
           {item.approvalBlocked === undefined ? (
             <button
               className={styles.primaryButton}

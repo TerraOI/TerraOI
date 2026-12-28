@@ -51,11 +51,12 @@ const CASE = {
   question: "What must be checked before a flight?",
   answerPoints: ["The compass calibration."],
   expectedSource: "SYNTH-UAV-MAN-A17 page:12",
+  dataClass: "internal" as const,
 };
 
 beforeEach(() => {
   vi.stubGlobal("fetch", fetchMock);
-  render(<EvidencePicker item={CASE} />);
+  render(<EvidencePicker item={CASE} csrfToken="synthetic-token" />);
 });
 afterEach(() => {
   cleanup();
