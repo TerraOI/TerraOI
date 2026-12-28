@@ -37,8 +37,9 @@ These supersede anything below that disagrees.
 - **Part 1:** the shared function is `src/platform/chat/answer-pipeline.ts`; `src/platform/evals/ask-case-pipeline.ts` asks one case through it.
 - **Part 2, scoring:** `runExpertEvalAndPersist` takes a `pipeline` and records the run. An answerable case is correct only when its answer cites a passage bound to it (ADR-0018). A result stores the rank of each bound passage and whether one was cited, never a passage id, and signed-in readers cannot read the ranks. The gate averages Recall@10 from them and refuses a smoke-test run. The nightly still uses neither asker.
 - **Corpus changes:** a run is discarded when a later case names other index generations. Chat searches by words only (T-117 D-10), and such a search names none, so today this notices nothing.
+- **Part 2, the lead's marks** ([#1009](https://github.com/TerraOI/TerraOI/issues/1009), ruling of 2026-12-27): `record_eval_mark_v1` stores whether an answer is correct and how many normative claims in it are unsupported, as the signed-in lead. The newest mark counts and older ones are kept. The gate needs a current mark on every counted case, a total of zero unsupported claims, and counts an answer as correct only when its mark says so. A mark stops counting when its author may no longer review evals, as an approval does. No mark is added to a run that a release was published with. This part stores and shows no answer.
 - **Part 2, a release that is not published yet** ([ruling of 2026-12-25](https://github.com/TerraOI/TerraOI/issues/548), point 1), built in `20261226100000_eval_release_read.sql`, pgTAP `179`. The eval user opens one named `registered` release with their own token, which needs `evals.review` at `write`, and gets a one-time ticket. `src/platform/evals/eval-release.ts` exchanges the ticket for the release over CONFIG_DB. The user never receives the prompt or the model chains. The run uses the collections of the tenant's row for that version, or else of the version it runs now. Chat's read is unchanged and serves published releases only.
-- **Still to build:** the lead's marks; before the first publication, a check that notices document changes during a run, also with word-only search ([ruling of 2026-12-26](https://github.com/TerraOI/TerraOI/issues/548)).
+- **Still to build:** storing the answers and showing them to the lead ([#1009](https://github.com/TerraOI/TerraOI/issues/1009)); before the first publication, a check that notices document changes during a run, also with word-only search ([ruling of 2026-12-26](https://github.com/TerraOI/TerraOI/issues/548)).
 
 ## Supervisor rulings to apply (2026-12-25)
 [#963 ruling](https://github.com/TerraOI/TerraOI/issues/963). These supersede anything above or below that disagrees.
@@ -139,6 +140,9 @@ A box left open is not yet proven in full.
 - [x] positive and negative (#548 part 2, scoring): a right status with a wrong citation scores 0; a passage at rank 11
       does not count; a run whose corpus changes is discarded; the gate refuses a smoke-test run and a run without the
       lead's marks — `E/score.test.ts`, `E/run.test.ts`, `E/ask-case-pipeline.test.ts`, pgTAP 178
+- [x] positive and negative (#548 part 2, marks): a fully marked pipeline run publishes; one missing mark, one unsupported
+      claim, or a mark by someone who may no longer review refuses it; a withheld case, an unknown run and another
+      tenant's run get one answer; no mark is added after publication — `E/record-eval-mark.test.ts`, pgTAP 180
 - [ ] positive (#474): once the live asker is wired, the nightly calls `runExpertEvalAndPersist` for each expert
       and its summary reports `measured` with the §14.1 table, or `failed` on a harness or infrastructure error
 

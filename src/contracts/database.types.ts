@@ -319,6 +319,44 @@ isOneToOne: false
       referencedColumns: ["id"]
     }
                   ]
+                },"eval_marks": {
+                  Row: {
+                    "case_id": string,"correct": boolean | null,"id": number,"marked_at": string,"marked_by": string,"organisation_id": string,"run_id": string,"unsupported_claims": number
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "case_id": string,"correct"?: boolean | null,"id"?: never,"marked_at"?: string,"marked_by": string,"organisation_id": string,"run_id": string,"unsupported_claims": number
+                  }
+                  Update: {
+                    "case_id"?: string,"correct"?: boolean | null,"id"?: never,"marked_at"?: string,"marked_by"?: string,"organisation_id"?: string,"run_id"?: string,"unsupported_claims"?: number
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "eval_marks_marked_by_fkey"
+      columns: ["marked_by"]
+isOneToOne: false
+      referencedRelation: "profiles"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "eval_marks_organisation_fk"
+      columns: ["organisation_id"]
+isOneToOne: false
+      referencedRelation: "organisations"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "eval_marks_result_fk"
+      columns: ["run_id","case_id"]
+isOneToOne: false
+      referencedRelation: "eval_results"
+      referencedColumns: ["run_id","case_id"]
+    },{
+      foreignKeyName: "eval_marks_run_fk"
+      columns: ["run_id","organisation_id"]
+isOneToOne: false
+      referencedRelation: "eval_runs"
+      referencedColumns: ["id","organisation_id"]
+    }
+                  ]
                 },"eval_results": {
                   Row: {
                     "answered_capability_tier": string | null,"answered_chain_position": number | null,"case_id": string,"cited_expected": boolean | null,"created_at": string,"evidence": NonNullable<Json>,"expected_ranks": (number)[] | null,"failure_class": string | null,"id": string,"organisation_id": string,"run_id": string,"score": number | null
@@ -1897,6 +1935,9 @@ isOneToOne: false
                            },
 "readable_content_version_ids":
 { Args: Record<PropertyKey, never>; Returns: string[]
+                           },
+"record_eval_mark_v1":
+{ Args: { "p_case_id": string,"p_correct": boolean,"p_organisation_id": string,"p_run_id": string,"p_unsupported_claims": number }; Returns: undefined
                            },
 "record_eval_run_v1":
 { Args: { "p_organisation_id": string,"p_results": Json,"p_run": Json }; Returns: string
