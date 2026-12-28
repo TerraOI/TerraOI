@@ -1,4 +1,4 @@
--- T-404 (#1073): what was taken away after a backup is taken away again from the restored copy. pgTAP slot `207`.
+-- T-404 (#1073): what was taken away after a backup is taken away again from the restored copy. pgTAP slot `208`.
 --
 -- A restore is played inside one database: the changes are made, the list is exported, and everything but the
 -- list is undone. What is left is the database as it was at the backup. The rehearsal on staging stays owed (#396).
@@ -12,39 +12,39 @@ insert into toi_identity.sessions (session_key, user_id, host, expires_at, key_v
   (repeat('a', 43), '00000000-0000-4000-8000-0000000000a4', 'company2.terraoi.app', now() + interval '1 hour', 'v1', 'v1.' || repeat('A', 16) || '.' || repeat('B', 24), 'v1.' || repeat('A', 16) || '.' || repeat('B', 24), now() + interval '1 hour');
 update public.profiles set is_platform_admin = true where id = '00000000-0000-4000-8000-0000000000a4';
 insert into public.tenant_invitations (id, organisation_id, email, role_id, status, invited_by, expires_at)
-select '20700000-0000-4000-8000-000000000001', '11111111-1111-4111-8111-111111111111', 'invited207@company1.test', r.id, 'pending',
+select '20800000-0000-4000-8000-000000000001', '11111111-1111-4111-8111-111111111111', 'invited208@company1.test', r.id, 'pending',
        '00000000-0000-4000-8000-0000000000a1', now() + interval '1 day'
   from public.organisation_roles r where r.organisation_id = '11111111-1111-4111-8111-111111111111' and r.key = 'contributor';
 insert into public.tenant_entra_issuers (organisation_id, issuer_tenant_id) values
-  ('11111111-1111-4111-8111-111111111111', '20700000-0000-4000-8000-000000000002');
+  ('11111111-1111-4111-8111-111111111111', '20800000-0000-4000-8000-000000000002');
 insert into public.source_acl_bindings (organisation_id, source_id, project_id) values
   ('11111111-1111-4111-8111-111111111111', '61000000-0000-4000-8000-000000000002', '41000000-0000-4000-8000-000000000002');
 insert into job_api.worker_credentials (id, label, token_hash, executor, organisations) values
-  ('20700000-0000-4000-8000-000000000003', 'syn-207-one', repeat('1', 64), 'cloud_worker', array['11111111-1111-4111-8111-111111111111'::uuid]),
-  ('20700000-0000-4000-8000-000000000004', 'syn-207-two', repeat('2', 64), 'cloud_worker', array['11111111-1111-4111-8111-111111111111'::uuid, '22222222-2222-4222-8222-222222222222'::uuid]);
+  ('20800000-0000-4000-8000-000000000003', 'syn-208-one', repeat('1', 64), 'cloud_worker', array['11111111-1111-4111-8111-111111111111'::uuid]),
+  ('20800000-0000-4000-8000-000000000004', 'syn-208-two', repeat('2', 64), 'cloud_worker', array['11111111-1111-4111-8111-111111111111'::uuid, '22222222-2222-4222-8222-222222222222'::uuid]);
 insert into public.model_providers (provider_key, capability_tier, cost_rank, max_cleared_class, clearance_revision, enabled) values
   ('local_box', 'medium', 1, 'client_confidential', 1, true) on conflict (provider_key) do nothing;
 insert into public.expert_definitions (
   expert_key, version, service_key, instruction_template_version, retrieval_profile_version, tool_keys, workflow_keys,
   answer_schema_version, evaluation_set_version, risk_class, prompt_template_id, prompt_template_version, model_chains,
   embedding_index_key, limits, clarification_policy, refusal_templates, min_verifier_tier, status)
-select 'uav-207', '1.0.0', 'uav-compliance', instruction_template_version, retrieval_profile_version, tool_keys, workflow_keys,
+select 'uav-208', '1.0.0', 'uav-compliance', instruction_template_version, retrieval_profile_version, tool_keys, workflow_keys,
        answer_schema_version, evaluation_set_version, risk_class, prompt_template_id, prompt_template_version, model_chains,
        embedding_index_key, limits, clarification_policy, refusal_templates, min_verifier_tier, 'published'
   from public.expert_definitions where service_key = 'uav-compliance' order by expert_key, version limit 1;
 insert into public.tenant_services (organisation_id, service_key) values ('11111111-1111-4111-8111-111111111111', 'uav-compliance')
   on conflict (organisation_id, service_key) do nothing;
 insert into public.tenant_experts (organisation_id, service_key, expert_key, expert_version, collection_bindings) values
-  ('11111111-1111-4111-8111-111111111111', 'uav-compliance', 'uav-207', '1.0.0', array['51000000-0000-4000-8000-000000000001'::uuid]);
--- d1 belongs to nobody at the backup. What is erased carries erase207.
+  ('11111111-1111-4111-8111-111111111111', 'uav-compliance', 'uav-208', '1.0.0', array['51000000-0000-4000-8000-000000000001'::uuid]);
+-- d1 belongs to nobody at the backup. What is erased carries erase208.
 insert into auth.users (id, instance_id, aud, role, email, created_at, updated_at) values
-  ('20700000-0000-4000-8000-0000000000d1', '00000000-0000-4000-8000-000000000000', 'authenticated', 'authenticated', 'erase207@company1.test', now(), now());
-insert into public.profiles (id, email, display_name) values ('20700000-0000-4000-8000-0000000000d1', 'erase207@company1.test', 'Erase207 Person');
+  ('20800000-0000-4000-8000-0000000000d1', '00000000-0000-4000-8000-000000000000', 'authenticated', 'authenticated', 'erase208@company1.test', now(), now());
+insert into public.profiles (id, email, display_name) values ('20800000-0000-4000-8000-0000000000d1', 'erase208@company1.test', 'Erase208 Person');
 insert into public.conversations (id, organisation_id, user_id, expert_key) values
-  ('20700000-0000-4000-8000-000000000011', '11111111-1111-4111-8111-111111111111', '00000000-0000-4000-8000-0000000000a2', 'uav-207'),
-  ('20700000-0000-4000-8000-000000000012', '11111111-1111-4111-8111-111111111111', '00000000-0000-4000-8000-0000000000a2', 'uav-207');
+  ('20800000-0000-4000-8000-000000000011', '11111111-1111-4111-8111-111111111111', '00000000-0000-4000-8000-0000000000a2', 'uav-208'),
+  ('20800000-0000-4000-8000-000000000012', '11111111-1111-4111-8111-111111111111', '00000000-0000-4000-8000-0000000000a2', 'uav-208');
 insert into public.messages (organisation_id, conversation_id, role, body_text, data_class) values
-  ('11111111-1111-4111-8111-111111111111', '20700000-0000-4000-8000-000000000011', 'user', 'erase207 question', 'public');
+  ('11111111-1111-4111-8111-111111111111', '20800000-0000-4000-8000-000000000011', 'user', 'erase208 question', 'public');
 insert into storage.objects (bucket_id, name)
   select 'knowledge', object_ref from public.source_versions where id = '71000000-0000-4000-8000-000000000001';
 
@@ -63,8 +63,8 @@ begin
   begin
     execute p_sql;
     v_list := toi_control.export_access_list_v1();
-    raise exception 'undo' using errcode = 'TT207';
-  exception when sqlstate 'TT207' then
+    raise exception 'undo' using errcode = 'TT208';
+  exception when sqlstate 'TT208' then
     return v_list;
   end;
 end;
@@ -100,8 +100,8 @@ begin
   begin
     v_out := pg_temp.open_items(v_list) || ' / ' || pg_temp.apply(v_list) || ' / ';
     v_out := v_out || pg_temp.kinds(array(select unnest(v_before) intersect select unnest(v_listed) except select unnest(pg_temp.grants())));
-    raise exception 'undo' using errcode = 'TT207';
-  exception when sqlstate 'TT207' then
+    raise exception 'undo' using errcode = 'TT208';
+  exception when sqlstate 'TT208' then
     return v_out;
   end;
 end;
@@ -112,7 +112,7 @@ select is(pg_temp.kinds(pg_temp.grants()),
   'class domain entra_issuer expert expert_collection expert_release expert_switch invitation member open_project operator permission project project_member provider role service sign_in source source_project tenant worker',
   '1 the fixtures have a row of every kind of access');
 select is(pg_temp.replayed('select 1'), '- / - / -', '2 with nothing changed after the backup, nothing is taken away');
-select ok(toi_control.export_access_list_v1()::text !~* '@|erase207|company|survey|synthetic',
+select ok(toi_control.export_access_list_v1()::text !~* '@|erase208|company|survey|synthetic',
   '3 the list holds no name, no address and no text');
 
 -- ---------------------------------------------------------------- 4-27 each way to take access away
@@ -134,24 +134,24 @@ insert into t_change values
   (17, 'a source is revoked', $$select pg_temp.as_admin('select public.revoke_source_v1(''11111111-1111-4111-8111-111111111111'', ''61000000-0000-4000-8000-000000000001'', ''Synthetic'')')$$, 'source / - / -'),
   (18, 'a source is taken out of a project', $$delete from public.source_acl_bindings$$, 'source_project / - / -'),
   (19, 'a data class is raised', $$select pg_temp.as_admin('select public.review_reclass_v1(''11111111-1111-4111-8111-111111111111'', ''51000000-0000-4000-8000-000000000001'', ''internal'')')$$, 'class / - / -'),
-  (20, 'a worker credential is revoked', $$update job_api.worker_credentials set revoked_at = now() where label = 'syn-207-one'$$, 'worker / - / -'),
-  (21, 'a worker loses one of two organisations', $$update job_api.worker_credentials set organisations = array['22222222-2222-4222-8222-222222222222'::uuid] where label = 'syn-207-two'$$, 'worker / - / -'),
+  (20, 'a worker credential is revoked', $$update job_api.worker_credentials set revoked_at = now() where label = 'syn-208-one'$$, 'worker / - / -'),
+  (21, 'a worker loses one of two organisations', $$update job_api.worker_credentials set organisations = array['22222222-2222-4222-8222-222222222222'::uuid] where label = 'syn-208-two'$$, 'worker / - / -'),
   (22, 'a service goes, with its expert and what that expert reads', $$update public.tenant_experts set enabled = false, collection_bindings = '{}'; update public.tenant_services set enabled = false$$, 'expert expert_collection service / - / -'),
   (23, 'an expert loses a collection', $$update public.tenant_experts set collection_bindings = '{}'$$, 'expert_collection / - / -'),
-  (24, 'an expert release is withdrawn', $$update public.expert_definitions set status = 'withdrawn' where expert_key = 'uav-207'$$, 'expert_release / - / -'),
-  (25, 'an expert is stopped for everybody', $$select toi_control.set_lifecycle_switch_v1('expert', null, 'uav-207', 'off', 'Synthetic', 'synthetic')$$, 'expert_switch / - / -'),
+  (24, 'an expert release is withdrawn', $$update public.expert_definitions set status = 'withdrawn' where expert_key = 'uav-208'$$, 'expert_release / - / -'),
+  (25, 'an expert is stopped for everybody', $$select toi_control.set_lifecycle_switch_v1('expert', null, 'uav-208', 'off', 'Synthetic', 'synthetic')$$, 'expert_switch / - / -'),
   -- A provider that is cleared for less is stopped altogether: the owner sets the class again.
   (26, 'a provider is cleared for less', $$update public.model_providers set max_cleared_class = 'public', clearance_revision = clearance_revision + 1$$, 'provider / - / provider'),
-  (27, 'a sign-in is deleted in the dashboard', $$delete from auth.users where id = '20700000-0000-4000-8000-0000000000d1'$$, 'sign_in / - / -');
+  (27, 'a sign-in is deleted in the dashboard', $$delete from auth.users where id = '20800000-0000-4000-8000-0000000000d1'$$, 'sign_in / - / -');
 select is(pg_temp.replayed(change), want, n || ' ' || what) from t_change order by n;
 
 -- ---------------------------------------------------------------- 28-33 erasures, with everything else at once
 create temporary table t_list on commit drop as select pg_temp.list_after($change$
-  select toi_control.erase_conversation_v1('11111111-1111-4111-8111-111111111111', '20700000-0000-4000-8000-000000000011', 'person', 'synthetic');
+  select toi_control.erase_conversation_v1('11111111-1111-4111-8111-111111111111', '20800000-0000-4000-8000-000000000011', 'person', 'synthetic');
   select toi_control.erase_document_v1('11111111-1111-4111-8111-111111111111', '61000000-0000-4000-8000-000000000001', 'legal', 'synthetic');
   -- a1 is the only admin of company1 at the backup. d1 takes over, and then a1 is erased.
-  insert into public.organisation_memberships (id, organisation_id, user_id, status) values ('20700000-0000-4000-8000-0000000000d2', '11111111-1111-4111-8111-111111111111', '20700000-0000-4000-8000-0000000000d1', 'active');
-  insert into public.membership_roles (organisation_id, membership_id, role_id) values ('11111111-1111-4111-8111-111111111111', '20700000-0000-4000-8000-0000000000d2', '31000000-0000-4000-8000-000000000002');
+  insert into public.organisation_memberships (id, organisation_id, user_id, status) values ('20800000-0000-4000-8000-0000000000d2', '11111111-1111-4111-8111-111111111111', '20800000-0000-4000-8000-0000000000d1', 'active');
+  insert into public.membership_roles (organisation_id, membership_id, role_id) values ('11111111-1111-4111-8111-111111111111', '20800000-0000-4000-8000-0000000000d2', '31000000-0000-4000-8000-000000000002');
   select toi_control.erase_person_v1('11111111-1111-4111-8111-111111111111', '00000000-0000-4000-8000-0000000000a1', 'person', 'synthetic');
   delete from public.membership_roles where membership_id in (select id from public.organisation_memberships where user_id = '00000000-0000-4000-8000-0000000000a2');
 $change$) as list;
@@ -160,11 +160,11 @@ select is(pg_temp.open_items((select list from t_list)),
 select is(pg_temp.apply((select list from t_list)), 'erase_document',
   '29 all of it goes, and the document stays open while its file is there');
 select is(
-  concat_ws(' ', (select count(*) from public.messages where body_text like '%erase207%'),
+  concat_ws(' ', (select count(*) from public.messages where body_text like '%erase208%'),
     (select lifecycle_state from public.knowledge_sources where id = '61000000-0000-4000-8000-000000000001'),
     (select count(*) from public.knowledge_chunks where source_version_id = '71000000-0000-4000-8000-000000000001'),
     (select count(*) from auth.users where id = '00000000-0000-4000-8000-0000000000a1'),
-    (select count(*) from public.conversations where id = '20700000-0000-4000-8000-000000000012')),
+    (select count(*) from public.conversations where id = '20800000-0000-4000-8000-000000000012')),
   '0 deleted 0 0 1', '30 the text, the passages and the sign-in are gone; the other conversation is not');
 select is((select string_agg(kind || ' ' || reason || ' ' || requested_by, ', ' order by kind) from toi_control.erasures),
   'conversation person synthetic operator, document legal synthetic operator, person person synthetic operator',

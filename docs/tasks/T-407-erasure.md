@@ -45,7 +45,7 @@ Organization (suite 196):
 - [ ] on staging: the files are deleted in Storage, and the second call answers `deleted`
 
 After a restore ([#1073](https://github.com/TerraOI/TerraOI/issues/1073)):
-- [x] what was erased after the backup is erased again in the restored copy (suite 207)
+- [x] what was erased after the backup is erased again in the restored copy (suite 208)
 - [ ] **before the first real customer data:** a daily copy of the same list outside the database, so that a lost database is covered too (supervisor ruling, [#1073](https://github.com/TerraOI/TerraOI/issues/1073)). Where it is kept is the owner's decision
 
 ## Done evidence
