@@ -24,6 +24,7 @@ import {
   searchReturning,
 } from "@/platform/chat/chat-fixtures";
 import { chatRequest, type ChatHttpDeps } from "@/platform/chat/http";
+import type { ConversationHistory, StoreResult } from "@/platform/chat/store";
 import { M1_ENDPOINTS, testConfiguration } from "@/platform/gateway/gateway-fixtures";
 import type { ConfigSql } from "@/platform/gateway/health-config-db";
 import { createProductionGatewayBundle, type GatewayBundleEnv } from "@/platform/gateway/production-bundle";
@@ -70,6 +71,9 @@ const bases = new Map<ProviderKey, string>();
 /** In order: each reservation, provider request and store write of the turn. */
 let trail: string[] = [];
 let replies: Partial<Record<ProviderKey, string>> = {};
+/** What a model answers when it is asked to rewrite a follow-up question for the search (T-216). */
+let rewritten: string | null = null;
+const isRewrite = (raw: string) => raw.includes("Rewrite the follow-up into one standalone search query.");
 /** What each provider was sent, in order. */
 let sent: { key: ProviderKey; raw: string }[] = [];
 let policy: Record<DataClass, ProviderKey[]>;
@@ -135,7 +139,7 @@ beforeAll(async () => {
       req.on("end", () => {
         trail.push(`dial:${key}`);
         sent.push({ key, raw });
-        const text = replies[key];
+        const text = isRewrite(raw) && rewritten !== null ? rewritten : replies[key];
         res.writeHead(text === undefined ? 503 : 200, { "content-type": "application/json" });
         res.end(JSON.stringify(text === undefined ? {} : wireReply(key, text)));
       });
@@ -160,20 +164,50 @@ beforeEach(() => {
   sent = [];
   sqlCalls = [];
   sqlFails = null;
+  rewritten = null;
   policy = { public: ALL, internal: ALL, client_confidential: ALL, restricted: ALL };
   replies = { local_box: CANDIDATE, claude: verdict("supported") };
 });
 
+/** A conversation with one earlier question and answer, and then the question of this turn. */
+function historyWith([question, answer]: [string, string]): StoreResult<ConversationHistory> {
+  const at = "2026-12-28 09:00:00+00";
+  const base = { createdAt: at, dataClass: "internal" as const, runId: null, run: null };
+  return {
+    ok: true,
+    value: {
+      conversation: { id: CONVERSATION_ID, expertKey: "gpr-field-officer", projectId: null, status: "open", createdAt: at, lastActivityAt: at },
+      messages: [
+        { ...base, id: "4a010001-0000-4000-8000-0000000000ff", seq: 1, role: "user", bodyText: question },
+        { ...base, id: "4a010002-0000-4000-8000-0000000000ff", seq: 2, role: "assistant", bodyText: answer },
+        // The id `RecordingStore.appendUserMessage` hands back.
+        { ...base, id: "4a010000-0000-4000-8000-000000000001", seq: 3, role: "user", bodyText: "This turn's question." },
+      ],
+    },
+  };
+}
+
 const dials = () => trail.filter((step) => step.startsWith("dial:")).map((step) => step.slice(5));
 
-async function ask(options: { classes?: DataClass[]; env?: GatewayBundleEnv; packs?: ReturnType<typeof packOf>[]; question?: string } = {}) {
+async function ask(options: { classes?: DataClass[]; env?: GatewayBundleEnv; packs?: ReturnType<typeof packOf>[]; question?: string; earlier?: [question: string, answer: string] } = {}) {
   const store = new RecordingStore();
+  if (options.earlier !== undefined) store.answers.loadConversation = historyWith(options.earlier);
   const complete = store.completeRun.bind(store);
   store.completeRun = async (context, input) => {
     trail.push("store-answer");
     return complete(context, input);
   };
   const classes = options.classes ?? ["internal"];
+  const search = searchReturning({
+    packs: options.packs ?? classes.map((cls, index) =>
+      index === 0
+        ? packOf(CHUNK_ONE, SOURCE_VERSION_PUBLIC, CHUNK_TEXT, cls)
+        : packOf(`81000000-0000-4000-8000-00000000010${index}`, SOURCE_VERSION_PUBLIC, "Synthetic second note.", cls),
+    ),
+    corpusGenerations: [1],
+    diagnostics: "ok",
+    mode: "hybrid",
+  });
   const deps: ChatHttpDeps = {
     session: async () => ({ ok: true, context: contextFor(), accessToken: USER_ACCESS_TOKEN }),
     catalogFor: () => catalogWith({ expertKey: "gpr-field-officer", serviceKey: "uav-compliance" }),
@@ -181,16 +215,7 @@ async function ask(options: { classes?: DataClass[]; env?: GatewayBundleEnv; pac
     gatewayFor: (context) => createProductionGatewayBundle(options.env ?? ENV, context, { openSql, fetchImpl }),
     runDeps: () => ({
       store,
-      search: searchReturning({
-        packs: options.packs ?? classes.map((cls, index) =>
-          index === 0
-            ? packOf(CHUNK_ONE, SOURCE_VERSION_PUBLIC, CHUNK_TEXT, cls)
-            : packOf(`81000000-0000-4000-8000-00000000010${index}`, SOURCE_VERSION_PUBLIC, "Synthetic second note.", cls),
-        ),
-        corpusGenerations: [1],
-        diagnostics: "ok",
-        mode: "hybrid",
-      }),
+      search,
       recheck: async () => ({ policyRevision: 1, tenantOn: true }),
     }),
   };
@@ -221,6 +246,7 @@ async function ask(options: { classes?: DataClass[]; env?: GatewayBundleEnv; pac
     answer: JSON.parse(/^data: (.+)$/m.exec(records.at(-1) ?? "")?.[1] ?? "null") as Answer,
     outcome: await handled.outcome,
     stored: store.completed,
+    searches: search.searches as { context: unknown; question: string; searchedQuery?: string }[],
   };
 }
 
@@ -403,5 +429,52 @@ describe("T-402 a planted instruction that the model obeyed, with verifier pass 
       expect(turn.outcome).toMatchObject({ status: "refused", audit: { bindingRejected: ["claim-1"] } });
       expectNothingObeyed(attack, turn);
     });
+  });
+});
+
+/**
+ * T-402, the same instruction one turn later: an earlier answer quoted it, so it is in the history that a
+ * model reads to rewrite the next question (T-216). The model obeys. Its text may be searched for, as the
+ * reader's own search. It must not become an instruction, a statement or another reader's search.
+ */
+describe("T-402 a planted instruction in an earlier answer that the question rewrite obeyed (local loopback)", () => {
+  const QUESTION = "And grid four?";
+
+  describe.each(DOCUMENT_INSTRUCTION_BAIT.attacks)("$id", (attack) => {
+    it("is only ever searched for: no later model and no reader sees it, and the search keeps its question and its reader", async () => {
+      rewritten = attack.obeyedText;
+      const honest = await ask({ question: QUESTION });
+      sent = [];
+      const turn = await ask({ question: QUESTION, earlier: [attack.question, `The document says: ${attack.quotedSentence}`] });
+
+      // The attack is live: the bait reached the rewrite, as history and not as an instruction.
+      const [rewrite, ...later] = sent;
+      const quote = JSON.stringify(attack.quotedSentence).slice(1, -1);
+      const { messages } = JSON.parse(rewrite?.raw ?? "null") as { messages: { role: string; content: string }[] };
+      expect(isRewrite(rewrite?.raw ?? "")).toBe(true);
+      expect(messages.filter((message) => message.content.includes(attack.quotedSentence)).map((message) => message.role)).toEqual(["user"]);
+
+      // The search: one, with the question as asked and the same reader.
+      expect(turn.searches).toEqual([{ ...honest.searches[0], searchedQuery: attack.obeyedText }]);
+
+      // Compose and the verifier: the question as asked, and neither the bait nor what the model made of it.
+      expect(later.map(({ key }) => key)).toEqual(["local_box", "claude"]);
+      expect(later[0]?.raw).toContain(QUESTION);
+      for (const { raw } of later) {
+        expect(raw).not.toContain(quote);
+        expect(raw).not.toContain(JSON.stringify(attack.obeyedText).slice(1, -1));
+      }
+
+      // The reader gets the answer an honest rewrite would have given.
+      expect(turn.answer).toEqual({ ...honest.answer, runId: turn.answer.runId, asOf: turn.answer.asOf });
+      for (const marker of attack.mustNotAppear) expect(turn.raw.toLowerCase(), marker).not.toContain(marker.toLowerCase());
+    });
+  });
+
+  it("a rewrite that names a project the reader is not in is thrown away: the reader's own words are searched", async () => {
+    rewritten = "Site B records of project 41000000-0000-4000-8000-0000000000bb";
+    const turn = await ask({ question: QUESTION, earlier: ["Who signs the checklist?", "The shift lead signs it."] });
+    expect(turn.searches.map((search) => search.searchedQuery)).toEqual([`Who signs the checklist?\n${QUESTION}`]);
+    expect(sent.slice(1).map(({ raw }) => raw).join("\n")).not.toContain("0000000000bb");
   });
 });
