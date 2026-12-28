@@ -73,7 +73,7 @@ T-302b merged the RPCs that submit, review and withdraw a knowledge submission. 
 - The list makes these visible to reviewers. #673 and #537 are ruled (decision 7); the list does not settle the others:
   - [#673](https://github.com/TerraOI/TerraOI/issues/673): `data_class` is the class stored at submit, until the note is approved. If a cited source was raised since, the list still shows the old class, and approve works out the new one (decision 7).
   - [#683](https://github.com/TerraOI/TerraOI/issues/683): a note whose text is already live in the collection cannot be approved, so it stays in the queue until someone rejects or withdraws it. The reviewer is told so (decision 7). Rejected or revoked copies are named in the queue (decision 9).
-  - [#535](https://github.com/TerraOI/TerraOI/issues/535): `approved` in the own list does not mean the note is searchable yet.
+  - [#535](https://github.com/TerraOI/TerraOI/issues/535): `approved` in the own list does not mean the note is searchable yet. It is still being processed, or waits as a document under "Review documents".
   - [#537](https://github.com/TerraOI/TerraOI/issues/537): the class shown is the submission's own, which may be lower than its collection's. The approved version takes the collection's class (decision 7).
 
 ## Alternatives considered
