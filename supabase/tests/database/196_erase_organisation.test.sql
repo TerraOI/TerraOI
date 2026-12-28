@@ -109,6 +109,8 @@ insert into public.knowledge_review_decisions (organisation_id, source_version_i
   ('11111111-1111-4111-8111-111111111111', '19600000-0000-4000-8000-0000000000b1', 'reject', '00000000-0000-4000-8000-0000000000a1', 'erase196 reason');
 insert into public.knowledge_reclass_audits (organisation_id, collection_id, reviewer_user_id, old_data_class, new_data_class, versions_raised, chunks_raised, artifacts_raised, embeddings_removed) values
   ('11111111-1111-4111-8111-111111111111', '51000000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-0000000000a1', 'public', 'internal', 0, 0, 0, 0);
+insert into public.source_authority_changes (organisation_id, source_version_id, old_authority, new_authority, changed_by) values
+  ('11111111-1111-4111-8111-111111111111', '19600000-0000-4000-8000-0000000000b1', 'unclassified', 'company_procedure', '00000000-0000-4000-8000-0000000000a1');
 insert into public.source_acl_bindings (organisation_id, source_id, project_id) values
   ('11111111-1111-4111-8111-111111111111', '19600000-0000-4000-8000-0000000000a1', '41000000-0000-4000-8000-000000000001');
 insert into toi_control.synthetic_sources (source_id, organisation_id, marked_via, reason, actor_role) values
@@ -151,8 +153,12 @@ insert into public.eval_reviews (organisation_id, case_id, reviewer_id, decision
   ('11111111-1111-4111-8111-111111111111', '19600000-0000-4000-8000-000000000021', '00000000-0000-4000-8000-0000000000a1', 'edit', '{"question":"erase196 edit"}');
 insert into public.eval_runs (id, organisation_id, expert_key, expert_version, corpus_generation) values
   ('19600000-0000-4000-8000-000000000031', '11111111-1111-4111-8111-111111111111', 'uav-doc-expert', '1.0.0', 'synthetic-196');
-insert into public.eval_results (organisation_id, run_id, case_id, score) values
-  ('11111111-1111-4111-8111-111111111111', '19600000-0000-4000-8000-000000000031', '19600000-0000-4000-8000-000000000021', 1);
+insert into public.eval_results (id, organisation_id, run_id, case_id, score) values
+  ('19600000-0000-4000-8000-000000000032', '11111111-1111-4111-8111-111111111111', '19600000-0000-4000-8000-000000000031', '19600000-0000-4000-8000-000000000021', 1);
+insert into public.eval_answers (result_id, organisation_id, answer, data_class, input_version_ids) values
+  ('19600000-0000-4000-8000-000000000032', '11111111-1111-4111-8111-111111111111', '{"summary":"erase196 eval answer"}', 'public', array['19600000-0000-4000-8000-0000000000b1'::uuid]);
+insert into public.eval_marks (organisation_id, run_id, case_id, correct, unsupported_claims, marked_by) values
+  ('11111111-1111-4111-8111-111111111111', '19600000-0000-4000-8000-000000000031', '19600000-0000-4000-8000-000000000021', true, 0, '00000000-0000-4000-8000-0000000000a1');
 insert into public.eval_audit_attempts (organisation_id, run_id, case_id, attempt_id, chain_position, capability_tier, outcome, data_class, matrix_revision, reserved_input_units, reserved_output_units, recorded_at) values
   ('11111111-1111-4111-8111-111111111111', '19600000-0000-4000-8000-000000000031', '19600000-0000-4000-8000-000000000021', 'eval-196', 0, 'small', 'answered', 'public', 'm1', 1, 1, now());
 insert into gateway_config.eval_release_tickets (organisation_id, expert_key, expert_version) values
