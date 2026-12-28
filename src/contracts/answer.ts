@@ -75,6 +75,10 @@ export const ChunkEvidence = z.strictObject({
   chunkId: OpaqueId,
   span: EvidenceSpan,
   quotedText: z.string().min(1).max(4000),
+  // The passage comes from an answer or a correction that was saved as knowledge, so it is not a source
+  // independent of the documents it cites (plan §7.4, ADR-0030). Set by the platform, never by a model.
+  // Left out for every other source.
+  savedAnswer: z.literal(true).optional(),
 });
 export type ChunkEvidence = z.infer<typeof ChunkEvidence>;
 

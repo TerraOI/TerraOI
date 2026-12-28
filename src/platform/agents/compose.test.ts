@@ -475,6 +475,32 @@ describe("the prompt states the reply's shape", () => {
     expect(claim.evidence[0].kind).toBe("chunk");
   });
 
+  it("refuses a reply that marks its own citation as a saved answer: only the platform says that (ADR-0030)", () => {
+    const reply = (mark: object) => ({
+      summary: "Calibrate the antenna",
+      claims: [
+        {
+          id: "c1",
+          text: "Calibrate the antenna",
+          type: "source_fact",
+          evidence: [
+            {
+              kind: "chunk",
+              chunkId: CALIBRATION_CHUNK.chunkId,
+              sourceVersionId: CALIBRATION_CHUNK.sourceVersionId,
+              quotedText: "Calibrate the antenna",
+              ...mark,
+            },
+          ],
+          authority: CALIBRATION_CHUNK.authority,
+        },
+      ],
+      unknowns: [],
+    });
+    expect(ComposeCandidate.safeParse(reply({})).success).toBe(true);
+    expect(ComposeCandidate.safeParse(reply({ savedAnswer: true })).success).toBe(false);
+  });
+
   it("explains every key, names every claim type and asks for JSON alone", async () => {
     const prompt = await systemPrompt();
     const shapeLine = prompt.split("\n").find((text) => text.startsWith("{")) ?? "";
