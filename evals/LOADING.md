@@ -103,6 +103,8 @@ on the upload page, and then waits for a reviewer.
 3. Set the same four values as for the drafts (§5a), and pin the staging project once if it is not pinned yet.
 4. Run `node scripts/upload-eval-documents.mjs --organisation <workspace id>`. It uploads nothing. It names every
    collection that is missing or has another class or project, and otherwise lists where each file goes.
+   **It cannot see the service of a collection.** Compare the services it prints with step 2 yourself: the expert does
+   not find a document in a collection of another service.
 5. Run it again with `--apply`.
 6. Another person reviews and publishes the documents on the review page. The uploader cannot approve the
    confidential ones.
