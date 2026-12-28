@@ -13,11 +13,3 @@ export function SymbolPaths() {
     </>
   );
 }
-
-export function LogoSymbol({ size = 32 }: { size?: number }) {
-  return (
-    <svg viewBox="0 0 150 140" width={size} height={(size * 140) / 150} role="img" aria-label="TerraOI">
-      <SymbolPaths />
-    </svg>
-  );
-}

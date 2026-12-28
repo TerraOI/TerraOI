@@ -289,14 +289,14 @@ isOneToOne: false
                   ]
                 },"eval_cases": {
                   Row: {
-                    "approved_at": string | null,"approved_by": string | null,"case_key": string,"case_type": string,"created_at": string,"created_by": string,"data_class": string,"derived_from_message_id": string | null,"derived_from_run_id": string | null,"drafted_by": string,"drafted_on": string,"expert_key": string,"id": string,"organisation_id": string,"origin": string,"payload": NonNullable<Json>,"question": string,"status": string,"updated_at": string
+                    "approved_at": string | null,"approved_by": string | null,"case_key": string,"case_type": string,"created_at": string,"created_by": string,"data_class": string,"derived_from_message_id": string | null,"derived_from_run_id": string | null,"drafted_by": string,"drafted_on": string,"expert_key": string,"id": string,"organisation_id": string,"origin": string,"payload": NonNullable<Json>,"question": string,"revision": number,"status": string,"updated_at": string
                   }
                   ComputedFields: never
                   Insert: {
-                    "approved_at"?: string | null,"approved_by"?: string | null,"case_key": string,"case_type": string,"created_at"?: string,"created_by": string,"data_class": string,"derived_from_message_id"?: string | null,"derived_from_run_id"?: string | null,"drafted_by": string,"drafted_on": string,"expert_key": string,"id"?: string,"organisation_id": string,"origin": string,"payload"?: NonNullable<Json>,"question": string,"status"?: string,"updated_at"?: string
+                    "approved_at"?: string | null,"approved_by"?: string | null,"case_key": string,"case_type": string,"created_at"?: string,"created_by": string,"data_class": string,"derived_from_message_id"?: string | null,"derived_from_run_id"?: string | null,"drafted_by": string,"drafted_on": string,"expert_key": string,"id"?: string,"organisation_id": string,"origin": string,"payload"?: NonNullable<Json>,"question": string,"revision"?: number,"status"?: string,"updated_at"?: string
                   }
                   Update: {
-                    "approved_at"?: string | null,"approved_by"?: string | null,"case_key"?: string,"case_type"?: string,"created_at"?: string,"created_by"?: string,"data_class"?: string,"derived_from_message_id"?: string | null,"derived_from_run_id"?: string | null,"drafted_by"?: string,"drafted_on"?: string,"expert_key"?: string,"id"?: string,"organisation_id"?: string,"origin"?: string,"payload"?: NonNullable<Json>,"question"?: string,"status"?: string,"updated_at"?: string
+                    "approved_at"?: string | null,"approved_by"?: string | null,"case_key"?: string,"case_type"?: string,"created_at"?: string,"created_by"?: string,"data_class"?: string,"derived_from_message_id"?: string | null,"derived_from_run_id"?: string | null,"drafted_by"?: string,"drafted_on"?: string,"expert_key"?: string,"id"?: string,"organisation_id"?: string,"origin"?: string,"payload"?: NonNullable<Json>,"question"?: string,"revision"?: number,"status"?: string,"updated_at"?: string
                   }
                   Relationships: [
                     {
@@ -353,14 +353,14 @@ isOneToOne: false
                   ]
                 },"eval_reviews": {
                   Row: {
-                    "case_id": string,"created_at": string,"decision": string,"edits": NonNullable<Json>,"id": string,"organisation_id": string,"reviewer_id": string
+                    "case_id": string,"case_revision": number | null,"created_at": string,"decision": string,"edits": NonNullable<Json>,"id": string,"organisation_id": string,"reviewer_id": string
                   }
                   ComputedFields: never
                   Insert: {
-                    "case_id": string,"created_at"?: string,"decision": string,"edits"?: NonNullable<Json>,"id"?: string,"organisation_id": string,"reviewer_id": string
+                    "case_id": string,"case_revision"?: number | null,"created_at"?: string,"decision": string,"edits"?: NonNullable<Json>,"id"?: string,"organisation_id": string,"reviewer_id": string
                   }
                   Update: {
-                    "case_id"?: string,"created_at"?: string,"decision"?: string,"edits"?: NonNullable<Json>,"id"?: string,"organisation_id"?: string,"reviewer_id"?: string
+                    "case_id"?: string,"case_revision"?: number | null,"created_at"?: string,"decision"?: string,"edits"?: NonNullable<Json>,"id"?: string,"organisation_id"?: string,"reviewer_id"?: string
                   }
                   Relationships: [
                     {
@@ -557,14 +557,14 @@ isOneToOne: false
                   ]
                 },"ingestion_jobs": {
                   Row: {
-                    "attempt": number,"completed_at": string | null,"created_at": string,"data_class": string,"executor": string,"id": string,"index_generation": number,"last_error": string | null,"lease_expires_at": string | null,"lease_fence": number,"lease_token": string | null,"organisation_id": string,"parser_generation": string,"source_version_id": string,"stage": string,"status": string,"updated_at": string
+                    "attempt": number,"budget_refused_since": string | null,"completed_at": string | null,"created_at": string,"data_class": string,"executor": string,"id": string,"index_generation": number,"last_error": string | null,"lease_expires_at": string | null,"lease_fence": number,"lease_token": string | null,"organisation_id": string,"parser_generation": string,"source_version_id": string,"stage": string,"status": string,"updated_at": string
                   }
                   ComputedFields: never
                   Insert: {
-                    "attempt"?: number,"completed_at"?: string | null,"created_at"?: string,"data_class": string,"executor": string,"id"?: string,"index_generation": number,"last_error"?: string | null,"lease_expires_at"?: string | null,"lease_fence"?: number,"lease_token"?: string | null,"organisation_id": string,"parser_generation"?: string,"source_version_id": string,"stage": string,"status"?: string,"updated_at"?: string
+                    "attempt"?: number,"budget_refused_since"?: string | null,"completed_at"?: string | null,"created_at"?: string,"data_class": string,"executor": string,"id"?: string,"index_generation": number,"last_error"?: string | null,"lease_expires_at"?: string | null,"lease_fence"?: number,"lease_token"?: string | null,"organisation_id": string,"parser_generation"?: string,"source_version_id": string,"stage": string,"status"?: string,"updated_at"?: string
                   }
                   Update: {
-                    "attempt"?: number,"completed_at"?: string | null,"created_at"?: string,"data_class"?: string,"executor"?: string,"id"?: string,"index_generation"?: number,"last_error"?: string | null,"lease_expires_at"?: string | null,"lease_fence"?: number,"lease_token"?: string | null,"organisation_id"?: string,"parser_generation"?: string,"source_version_id"?: string,"stage"?: string,"status"?: string,"updated_at"?: string
+                    "attempt"?: number,"budget_refused_since"?: string | null,"completed_at"?: string | null,"created_at"?: string,"data_class"?: string,"executor"?: string,"id"?: string,"index_generation"?: number,"last_error"?: string | null,"lease_expires_at"?: string | null,"lease_fence"?: number,"lease_token"?: string | null,"organisation_id"?: string,"parser_generation"?: string,"source_version_id"?: string,"stage"?: string,"status"?: string,"updated_at"?: string
                   }
                   Relationships: [
                     {
@@ -1133,13 +1133,7 @@ isOneToOne: false
                     "attempt_id"?: string,"capability_tier"?: string,"chain_position"?: number,"created_at"?: string,"id"?: never,"matrix_revision"?: string,"model"?: string | null,"organisation_id"?: string,"outcome"?: string,"provider_key"?: string,"reconciled"?: string | null,"recorded_at"?: string,"reserved_input_units"?: number,"reserved_output_units"?: number,"run_id"?: string
                   }
                   Relationships: [
-                    {
-      foreignKeyName: "run_audit_attempts_run_fk"
-      columns: ["run_id","organisation_id"]
-isOneToOne: false
-      referencedRelation: "agent_runs"
-      referencedColumns: ["id","organisation_id"]
-    }
+                    
                   ]
                 },"run_audit_commits": {
                   Row: {
@@ -1153,13 +1147,7 @@ isOneToOne: false
                     "answer_fingerprint"?: string,"answer_status"?: string,"attempt_count"?: number,"committed_at"?: string,"compose_skipped"?: Json | null,"corpus_generations"?: (number)[],"data_class"?: string,"expert_key"?: string,"expert_versions"?: (string)[],"id"?: string,"matrix_revision"?: string | null,"organisation_id"?: string,"policy_revision_delivered"?: number,"policy_revision_started"?: number,"refusal_marker"?: string | null,"run_id"?: string,"verifier_route"?: Json | null
                   }
                   Relationships: [
-                    {
-      foreignKeyName: "run_audit_commits_run_fk"
-      columns: ["run_id","organisation_id"]
-isOneToOne: false
-      referencedRelation: "agent_runs"
-      referencedColumns: ["id","organisation_id"]
-    }
+                    
                   ]
                 },"run_audit_outcomes": {
                   Row: {
@@ -1253,6 +1241,26 @@ isOneToOne: false
       referencedColumns: ["id"]
     },{
       foreignKeyName: "source_authority_changes_version_fk"
+      columns: ["source_version_id","organisation_id"]
+isOneToOne: false
+      referencedRelation: "source_versions"
+      referencedColumns: ["id","organisation_id"]
+    }
+                  ]
+                },"source_opens": {
+                  Row: {
+                    "chunk_id": string | null,"id": number,"kind": string,"opened_at": string,"organisation_id": string,"reader_user_id": string,"source_version_id": string
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "chunk_id"?: string | null,"id"?: never,"kind": string,"opened_at"?: string,"organisation_id": string,"reader_user_id": string,"source_version_id": string
+                  }
+                  Update: {
+                    "chunk_id"?: string | null,"id"?: never,"kind"?: string,"opened_at"?: string,"organisation_id"?: string,"reader_user_id"?: string,"source_version_id"?: string
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "source_opens_version_fk"
       columns: ["source_version_id","organisation_id"]
 isOneToOne: false
       referencedRelation: "source_versions"
@@ -1517,6 +1525,9 @@ isOneToOne: false
 "approve_eval_case_with_evidence_v1":
 { Args: { "p_case_id": string,"p_evidence": Json,"p_organisation_id": string }; Returns: undefined
                            },
+"approve_eval_case_with_evidence_v2":
+{ Args: { "p_case_id": string,"p_evidence": Json,"p_organisation_id": string,"p_revision": number }; Returns: undefined
+                           },
 "approved_note_is_readable":
 { Args: { "p_organisation_id": string,"p_source_id": string }; Returns: boolean
                            },
@@ -1635,6 +1646,12 @@ isOneToOne: false
 "entra_sign_in_available_v1":
 { Args: { "p_host": string }; Returns: boolean
                            },
+"eval_case_approval_counts":
+{ Args: { "p_case_id": string }; Returns: boolean
+                           },
+"eval_case_edited_payload":
+{ Args: { "p_case_type": string,"p_edits": Json,"p_origin": string,"p_payload": Json,"p_question": string }; Returns: Json
+                           },
 "eval_case_open_for_evidence":
 { Args: { "p_case_id": string }; Returns: boolean
                            },
@@ -1646,6 +1663,9 @@ isOneToOne: false
                            },
 "eval_case_sources_current":
 { Args: { "p_case_id": string }; Returns: boolean
+                           },
+"eval_case_text_list_ok":
+{ Args: { "p_list": Json,"p_min": number }; Returns: boolean
                            },
 "exact_lookup_v1":
 { Args: { "p_collection_ids": (string)[],"p_identifier": string,"p_limit": number,"p_organisation_id": string,"p_project_id": string,"p_service_keys": (string)[] }; Returns: {
@@ -1694,6 +1714,11 @@ isOneToOne: false
               "approved_at": string,"approved_by": string,"case_key": string,"case_type": string,"created_by": string,"data_class": string,"expected_source_version_ids": (string)[],"expert_key": string,"id": string,"last_review_decision": string,"last_review_edits": Json,"last_reviewed_at": string,"last_reviewer_id": string,"origin": string,"payload": Json,"question": string,"source_state": string,"status": string
             }[]
                            },
+"get_eval_case_review_v2":
+{ Args: { "p_case_id": string,"p_organisation_id": string }; Returns: {
+              "approved_at": string,"approved_by": string,"case_key": string,"case_type": string,"created_by": string,"data_class": string,"expected_source_version_ids": (string)[],"expert_key": string,"id": string,"last_review_decision": string,"last_review_edits": Json,"last_reviewed_at": string,"last_reviewer_id": string,"origin": string,"payload": Json,"question": string,"revision": number,"source_state": string,"status": string
+            }[]
+                           },
 "get_form_submission_values_v1":
 { Args: { "p_organisation_id": string,"p_submission_id": string }; Returns: {
               "id": string,"template_id": string,"template_version": string,"values_json": Json
@@ -1737,6 +1762,16 @@ isOneToOne: false
 "knowledge_upload_status_v1":
 { Args: { "p_organisation_id": string,"p_upload_session_id": string }; Returns: {
               "o_version_state": string,"o_waiting_for_box": boolean
+            }[]
+                           },
+"list_active_members_v1":
+{ Args: { "p_organisation_id": string }; Returns: {
+              "display_name": string,"email": string,"user_id": string
+            }[]
+                           },
+"list_admin_projects_v1":
+{ Args: { "p_organisation_id": string }; Returns: {
+              "id": string,"key": string,"name": string,"visibility": string
             }[]
                            },
 "list_authorized_experts_v1":
@@ -1784,6 +1819,11 @@ isOneToOne: false
               "approved": boolean,"collection_name": string,"content_may_be_missing": boolean,"created_at": string,"data_class": string,"earlier_at": string,"earlier_collection_name": string,"earlier_outcome": string,"excerpt": string,"filename": string,"has_more": boolean,"kind": string,"low_ocr_confidence": boolean,"may_decide": boolean,"passage_count": number,"project_name": string,"source_version_id": string,"text_missing": string
             }[]
                            },
+"list_knowledge_review_queue_v4":
+{ Args: { "p_organisation_id": string }; Returns: {
+              "approved": boolean,"collection_name": string,"content_may_be_missing": boolean,"created_at": string,"data_class": string,"earlier_at": string,"earlier_collection_name": string,"earlier_outcome": string,"excerpt": string,"filename": string,"has_more": boolean,"includes_hidden": boolean,"kind": string,"low_ocr_confidence": boolean,"may_decide": boolean,"passage_count": number,"project_name": string,"source_version_id": string,"text_missing": string
+            }[]
+                           },
 "list_knowledge_submissions_v1":
 { Args: { "p_organisation_id": string,"p_scope": string }; Returns: {
               "author_user_id": string,"cited_source_version_ids": (string)[],"collection_id": string,"collection_name": string,"created_at": string,"data_class": string,"has_more": boolean,"id": string,"kind": string,"project_id": string,"proposed_text": string,"review_reason": string,"state": string
@@ -1792,6 +1832,11 @@ isOneToOne: false
 "list_knowledge_submissions_v2":
 { Args: { "p_organisation_id": string,"p_scope": string }; Returns: {
               "author_user_id": string,"cited_source_version_ids": (string)[],"collection_id": string,"collection_name": string,"created_at": string,"data_class": string,"earlier_at": string,"earlier_collection_name": string,"earlier_outcome": string,"has_more": boolean,"id": string,"kind": string,"project_id": string,"proposed_text": string,"review_reason": string,"state": string
+            }[]
+                           },
+"list_project_members_v1":
+{ Args: { "p_organisation_id": string,"p_project_id": string }; Returns: {
+              "added_at": string,"display_name": string,"email": string,"membership_status": string,"user_id": string
             }[]
                            },
 "list_upload_collections_v1":
@@ -1815,8 +1860,16 @@ isOneToOne: false
 "open_eval_expert_release_v1":
 { Args: { "p_expert_key": string,"p_expert_version": string,"p_organisation_id": string }; Returns: string
                            },
+"open_review_file_v1":
+{ Args: { "p_organisation_id": string,"p_source_version_id": string }; Returns: {
+              "o_media_type": string,"o_object_ref": string
+            }[]
+                           },
 "own_display_name_v1":
 { Args: { "p_organisation_id": string }; Returns: string
+                           },
+"project_is_active":
+{ Args: { "p_project_id": string }; Returns: boolean
                            },
 "publish_knowledge_version_v1":
 { Args: { "p_organisation_id": string,"p_source_version_id": string }; Returns: string
@@ -1829,12 +1882,17 @@ isOneToOne: false
                            },
 "read_eval_source_chunks_v1":
 { Args: { "p_chunk_id": string,"p_from_index": number,"p_limit": number,"p_organisation_id": string,"p_page": number,"p_source_version_id": string }; Returns: {
-              "o_body_text": string,"o_chunk_id": string,"o_chunk_index": number,"o_data_class": string,"o_file_name": string,"o_locator": Json,"o_version_number": number
+              "o_body_text": string,"o_chunk_id": string,"o_chunk_index": number,"o_data_class": string,"o_file_name": string,"o_locator": Json,"o_next_index": number,"o_version_number": number
             }[]
                            },
 "read_knowledge_review_text_v1":
 { Args: { "p_organisation_id": string,"p_reading_page": number,"p_source_version_id": string }; Returns: {
               "body_text": string,"data_class": string,"low_confidence_pages": Json,"low_ocr_confidence": boolean,"page": number,"reading_page": number,"reading_page_count": number,"section": string,"table_ref": string,"text_cuts": Json,"text_source": string,"unit_index": number
+            }[]
+                           },
+"read_knowledge_review_text_v2":
+{ Args: { "p_organisation_id": string,"p_reading_page": number,"p_source_version_id": string }; Returns: {
+              "body_text": string,"data_class": string,"includes_hidden": boolean,"low_confidence_pages": Json,"low_ocr_confidence": boolean,"page": number,"reading_page": number,"reading_page_count": number,"section": string,"table_ref": string,"text_cuts": Json,"text_source": string,"unit_index": number
             }[]
                            },
 "readable_content_version_ids":
@@ -1857,6 +1915,9 @@ isOneToOne: false
 "remove_project_member_v1":
 { Args: { "p_organisation_id": string,"p_project_id": string,"p_user_id": string }; Returns: undefined
                            },
+"require_projects_admin":
+{ Args: { "p_organisation_id": string }; Returns: string
+                           },
 "resolve_tenant_host":
 { Args: { "p_host": string }; Returns: {
               "host": string,"is_canonical": boolean,"organisation_id": string,"organisation_status": string
@@ -1867,6 +1928,14 @@ isOneToOne: false
                            },
 "review_eval_case_v1":
 { Args: { "p_case_id": string,"p_decision": string,"p_edits": Json,"p_organisation_id": string }; Returns: undefined
+                           },
+"review_eval_case_v2":
+{ Args: { "p_case_id": string,"p_decision": string,"p_edits": Json,"p_organisation_id": string,"p_revision": number }; Returns: undefined
+                           },
+"review_hidden_units":
+{ Args: { "p_organisation_id": string,"p_source_version_id": string }; Returns: {
+              "unit_index": number
+            }[]
                            },
 "review_knowledge_submission_v1":
 { Args: { "p_decision": string,"p_organisation_id": string,"p_reason"?: string,"p_submission_id": string }; Returns: string
@@ -1976,6 +2045,9 @@ isOneToOne: false
                            },
 "user_may_review_knowledge":
 { Args: { "p_organisation_id": string }; Returns: boolean
+                           },
+"user_may_review_knowledge_object":
+{ Args: { "p_object_name": string }; Returns: boolean
                            },
 "utf16_length":
 { Args: { "p_text": string }; Returns: number

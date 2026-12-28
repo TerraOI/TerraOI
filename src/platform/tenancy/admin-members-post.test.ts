@@ -12,7 +12,7 @@ import {
 } from "@/platform/identity/session-store";
 
 import { createAdminRpcClient, SAFE_ADMIN_RPC_MESSAGE, type AdminRpcFailureKind } from "./admin-rpc";
-import { buildAdminProjectsView, handleInviteMember, handleMembershipRoleAction, type AdminPorts } from "./admin-service";
+import { buildAdminCollectionsView, handleInviteMember, handleMembershipRoleAction, type AdminPorts } from "./admin-service";
 import type { FetchImpl } from "./tenant-rpc";
 
 // The guards and failure mapping of POST /admin/members/invite and /admin/members/role (T-202),
@@ -140,7 +140,7 @@ async function harness(handler: Handler, options: Options = {}) {
   /** The token the admin page itself puts in its forms. */
   const pageToken = async () => {
     const request = new Request(`https://${host}/admin/members`, { headers: { cookie } });
-    const view = await buildAdminProjectsView({ request, ports });
+    const view = await buildAdminCollectionsView({ request, ports });
     if (view.kind !== "ready") throw new Error(`expected the page, got ${view.kind}`);
     return view.csrfToken;
   };
