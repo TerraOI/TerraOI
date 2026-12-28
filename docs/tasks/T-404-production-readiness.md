@@ -64,7 +64,7 @@ Rechecked 2026-12-23 against `main` at `9ca4bfad`. No box is proven in full yet;
 - [ ] negative: no runbook, script, fixture or log in the repository contains a secret, a connection string, a project ref that is not already public, a client document name or a pilot user's address; the `secrets` CI job stays green and the runbooks use named placeholders (`<PROD_PROJECT_REF>`), which is also the AGENTS §4.6/§4.7 rule.
   - not ticked: the `secrets` job covers secrets only. Nothing on `main` checks for client document names: that check was reverted ([#598](https://github.com/TerraOI/TerraOI/pull/598)) until the owner creates the `eval-denylist` environment ([#333](https://github.com/TerraOI/TerraOI/issues/333)).
 - [ ] negative: a stale ingestion job replayed after a restore does not make a revoked source retrievable — asserted through T-213's revoke path and T-214's `authorize_source_access_v1`, both on `main`; until the rehearsal runs the box is reported **not run**, not passed.
-  - not ticked: not run. It waits on the restore rehearsal ([#396](https://github.com/TerraOI/TerraOI/issues/396), owner).
+  - not ticked: not run. It waits on the restore rehearsal ([#396](https://github.com/TerraOI/TerraOI/issues/396), owner). The same replay on one database, without a restore, is `supabase/tests/database/204_restored_job_revoked.test.sql`. It does not tick this box.
 - [ ] failure: an interrupted migration run leaves the environment on the previous compatible version with the sequence recorded; a failed deploy keeps the previous Worker version serving; a failed restore is announced as failed rather than half-served.
   - not ticked: not run. All three clauses need a staging run ([#396](https://github.com/TerraOI/TerraOI/issues/396), owner).
 
