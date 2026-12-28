@@ -66,6 +66,7 @@ beforeAll(async () => {
           table_ref: null,
           body_text: `Synthetic page ${asked.p_reading_page + 1}.`,
           low_ocr_confidence: asked.p_reading_page === 1,
+          includes_hidden: false,
           data_class: "public",
           text_source: "artifacts",
           low_confidence_pages: [{ reading_page: 1, page: 2 }],
@@ -106,7 +107,7 @@ describe("review text loopback (COORDINATION §6a)", () => {
       units: [{ text: "Synthetic page 2.", lowOcrConfidence: true }],
     });
     expect(captured).toHaveLength(1);
-    expect(captured[0]!.url).toBe("/rpc/read_knowledge_review_text_v1");
+    expect(captured[0]!.url).toBe("/rpc/read_knowledge_review_text_v2");
     expect(captured[0]!.authorization).toBe(`Bearer ${USER_TOKEN}`);
     expect(JSON.parse(captured[0]!.body)).toEqual({
       p_source_version_id: VERSION,

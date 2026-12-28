@@ -37,6 +37,7 @@ const QueueRowBase = z.strictObject({
   has_more: z.boolean(),
   text_missing: z.enum(["certain", "possible"]).nullable(),
   content_may_be_missing: z.boolean(),
+  includes_hidden: z.boolean(),
 });
 
 const QueueRow = z.union([
@@ -80,6 +81,8 @@ export interface ReviewQueueItem {
   textMissing: "certain" | "possible" | null;
   /** The extractor noted something else that can mean content was left out (#971). */
   contentMayBeMissing: boolean;
+  /** Some of the text comes from cells that are hidden in the workbook (#463). */
+  includesHidden: boolean;
 }
 
 export type ListFailure = { ok: false; reason: "not_permitted" | "unavailable" };
@@ -121,7 +124,7 @@ export async function listUploadCollections(
 }
 
 export async function listReviewQueue(caller: ListCaller, config: TenantRpcConfig): Promise<ReviewQueueOutcome> {
-  const read = await readRows("list_knowledge_review_queue_v3", QueueRow, caller, config);
+  const read = await readRows("list_knowledge_review_queue_v4", QueueRow, caller, config);
   if (!read.ok) return read;
   return {
     ok: true,
@@ -145,6 +148,7 @@ export async function listReviewQueue(caller: ListCaller, config: TenantRpcConfi
           : { outcome: r.earlier_outcome, at: r.earlier_at, collectionName: r.earlier_collection_name },
       textMissing: r.text_missing,
       contentMayBeMissing: r.content_may_be_missing,
+      includesHidden: r.includes_hidden,
     })),
   };
 }

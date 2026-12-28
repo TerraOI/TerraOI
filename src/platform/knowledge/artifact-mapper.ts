@@ -7,6 +7,7 @@ import type { XlsxCell } from "./xlsx-extract";
  *
  * Locator keys stay inside the CHECK on `extraction_artifacts.locator` (page / section / table).
  * Sheet/row/column live under `table` as a single string so the SQL CHECK does not need widening.
+ * `hidden: true` stands beside it when any cell in the artifact is hidden in Excel (#463).
  */
 
 /**
@@ -56,6 +57,7 @@ export interface MappedArtifact {
     page?: number;
     section?: string;
     table?: string;
+    hidden?: true;
   };
   body_text: string;
   confidence: number | null;
@@ -302,7 +304,10 @@ function rowGroupArtifact(
   const range = `${names[0]}${first?.row}:${names.at(-1)}${parts.at(-1)?.row}`;
   return {
     artifact_index: index,
-    locator: { table: withoutNul(`${first?.sheet}!${range}`) },
+    locator: {
+      table: withoutNul(`${first?.sheet}!${range}`),
+      ...(parts.some((part) => part.cells.some((cell) => cell.hidden)) ? { hidden: true } : {}),
+    },
     ...body([...head, ...rows].join("\n"), [
       ...notes,
       ...(truncated ? ["header_truncated"] : []),
@@ -339,7 +344,7 @@ export function mapXlsxCellsToArtifacts(cells: readonly XlsxCell[], notes: reado
     const table = `${cell.sheet}!${cell.column}${cell.row}${headerBit}`;
     return {
       artifact_index: i,
-      locator: { table: withoutNul(table) },
+      locator: { table: withoutNul(table), ...(cell.hidden ? { hidden: true } : {}) },
       ...body(cell.value, truncated ? [...notes, "header_truncated"] : notes),
       confidence: null,
     };

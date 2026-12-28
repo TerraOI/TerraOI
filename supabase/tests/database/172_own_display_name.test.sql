@@ -3,7 +3,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 
-select plan(37);
+select plan(41);
 
 -- One call as `authenticated`, as a person: the answer, or the sqlstate of a refusal.
 create function pg_temp.act_as(p_user uuid) returns void language sql as $fn$
@@ -132,6 +132,21 @@ select is(pg_temp.save('22222222-2222-4222-8222-222222222222', 'One Name In Both
   '36 a member of two tenants saves from either');
 select is(pg_temp.own('11111111-1111-4111-8111-111111111111'), 'One Name In Both',
   '37 one person has one name, in every workspace they belong to');
+
+
+-- ---------------------------------------------------------------- 38-41 characters nobody can see (20261226230000)
+select pg_temp.act_as('00000000-0000-4000-8000-0000000000a2');
+select is(array[pg_temp.save('11111111-1111-4111-8111-111111111111', U&'\+0E0041'),
+                pg_temp.save('11111111-1111-4111-8111-111111111111', U&'Ana\+0E0068\+0E0069'),
+                pg_temp.save('11111111-1111-4111-8111-111111111111', U&'\+0E0000Ana'),
+                pg_temp.save('11111111-1111-4111-8111-111111111111', U&'Ana\+0E007F')],
+  array_fill('invalid'::text, array[4]), '38 a tag character is refused, alone or inside a name, at both ends of the range');
+select is(array[pg_temp.save('11111111-1111-4111-8111-111111111111', U&'\FE0F'),
+                pg_temp.save('11111111-1111-4111-8111-111111111111', U&'\+0E0100')],
+  array_fill('invalid'::text, array[2]), '39 a name of only a variation selector is refused');
+select is(pg_temp.own('11111111-1111-4111-8111-111111111111'), U&'\0646\0627\0632\200C\0646\06CC\0646', '40 the refused names changed nothing');
+select is(pg_temp.save('11111111-1111-4111-8111-111111111111', U&'\845B\+0E0100\57CE'), 'saved',
+  '41 a variation selector inside a Japanese name is allowed');
 
 reset role;
 select * from finish();

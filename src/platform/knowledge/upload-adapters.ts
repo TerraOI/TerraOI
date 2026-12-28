@@ -72,20 +72,6 @@ function tenancyStoreForToken(ports: UploadIdentityPorts, accessToken: string | 
 }
 
 /**
- * Synchronous probe used by older call sites: returns null unless bindings exist. Prefer
- * `uploadDepsForRequest` so the token and context are opened once for the Request.
- */
-export function uploadDeps(env: Partial<UploadEnv> = uploadEnv()): UploadDeps | null {
-  const supabaseUrl = typeof env.SUPABASE_URL === "string" ? env.SUPABASE_URL.trim() : "";
-  if (supabaseUrl.length === 0) return null;
-  const ports = buildIdentityPorts(env);
-  if (ports.sessionStore() === null || ports.tokenCipher() === null) return null;
-  // Bindings exist, but a Request is required to open the session — routes must use
-  // `uploadDepsForRequest`. Returning null keeps the 503 until that path is used.
-  return null;
-}
-
-/**
  * One Request → `UploadDeps` with the caller's token sealed into the store and object ports.
  */
 export async function uploadDepsForRequest(

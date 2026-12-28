@@ -9,7 +9,7 @@ The single description of **where things go** in TerraOI. `scripts/check-structu
 | `README.md` | Front door: what TerraOI is, quick start, where to go next | Supervisor |
 | `AGENTS.md`, `CLAUDE.md`, `.cursor/` | Rules for AI agents (CLAUDE/Cursor only point to AGENTS.md) | Supervisor |
 | `src/` | Application code (Next.js app, platform modules, contracts) | Lanes 1/2 |
-| `supabase/` | Database: `config.toml`, `migrations/`, `tests/database/` (pgTAP), `seed.sql` | Shared, protected |
+| `supabase/` | Database: `config.toml`, `migrations/`, `tests/database/` (pgTAP), `seed.sql` | Shared; `migrations/` and `tests/` are protected |
 | `workers/` | Background workers (ingestion, sync, dispatcher, scheduled) | Lane 2 |
 | `localbox/` | Local-box OCR pull worker and setup notes; never secrets | Lane 2 |
 | `evals/` | Drafted evaluation cases and synthetic fixtures per expert | Lane 2 |
