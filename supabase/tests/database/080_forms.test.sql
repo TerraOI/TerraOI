@@ -20,7 +20,7 @@
 
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(207);
+select plan(214);
 
 -- ---------------------------------------------------------------- probes: SQLSTATE or a value
 create function pg_temp.try_draft(
@@ -1543,6 +1543,65 @@ select is(pg_temp.try_update('11111111-1111-4111-8111-111111111111', 'edit_reade
           || '|' || pg_temp.stored('edit_reader'),
           '22023|draft|2|after', '200 a draft on a closed template version is refused');
 reset role;
+
+-- ---------------------------------------------------------------- 202..208 acceptance lines of T-301
+-- a4 may write knowledge now, so only the project they left can refuse the submit (the draft of 199).
+insert into public.membership_roles (organisation_id, membership_id, role_id)
+select m.organisation_id, m.id, r.id
+  from public.organisation_memberships m
+  join public.organisation_roles r on r.organisation_id = m.organisation_id and r.key = 'contributor'
+ where m.user_id = '00000000-0000-4000-8000-0000000000a4'
+   and m.organisation_id = '11111111-1111-4111-8111-111111111111'
+on conflict (membership_id, role_id) do nothing;
+create temp table counts_left as select * from pg_temp.capture_counts();
+set local role authenticated;
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a4';
+select is(pg_temp.try_submit_v2('11111111-1111-4111-8111-111111111111', 'edit_site_a', 1), '42501',
+          '202 an author who has left the project cannot submit their draft into it, even with knowledge.write');
+reset role;
+select ok((select c = b from pg_temp.capture_counts() c, counts_left b), '203 and the refusal captured nothing');
+
+-- A failure after the capture's first inserts takes them back: the event is the last row of the four.
+insert into public.project_memberships (organisation_id, project_id, user_id) values
+  ('11111111-1111-4111-8111-111111111111', '41000000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-0000000000a4');
+create function pg_temp.fail_event() returns trigger language plpgsql as $fn$
+begin
+  raise exception 'synthetic outbox failure' using errcode = 'XX000';
+end;
+$fn$;
+create trigger t301_fail_event before insert on public.outbox_events
+  for each row execute function pg_temp.fail_event();
+set local role authenticated;
+select is(pg_temp.try_submit_v2('11111111-1111-4111-8111-111111111111', 'edit_site_a', 1), 'XX000',
+          '204 a submit whose event cannot be written fails');
+reset role;
+select ok((select c = b from pg_temp.capture_counts() c, counts_left b)
+          and (select state = 'draft' and source_id is null and source_version_id is null and body_text is null
+                 from public.form_submissions where id = (select result::uuid from pg_temp.drafts where tag = 'edit_site_a')),
+          '205 and leaves no source, no version and an open draft: the capture is one transaction');
+drop trigger t301_fail_event on public.outbox_events;
+set local role authenticated;
+select is(pg_temp.try_submit_v2('11111111-1111-4111-8111-111111111111', 'edit_site_a', 1),
+          (select result from pg_temp.drafts where tag = 'edit_site_a'),
+          '206 control: back in the project, the same draft is submitted, so 202 and 204 refuse for their own reason');
+reset role;
+
+select is(pg_temp.try_raw_submission('11111111-1111-4111-8111-111111111111',
+                                     '80000000-0000-4000-8000-000000000003', 'v1',
+                                     '00000000-0000-4000-8000-0000000000a1'), '23503',
+  '207 a company1 submission that names a company2 template is refused by the composite FK (32, the other way round)');
+
+create temp table counts_bad as select * from pg_temp.capture_counts();
+set local role authenticated;
+insert into pg_temp.drafts (tag, result) values
+  ('bad_unknown', pg_temp.try_draft('11111111-1111-4111-8111-111111111111', '80000000-0000-4000-8000-000000000678', 'v677',
+                                    '{"location": "grid", "observation": "note", "invented": "x"}')),
+  ('bad_oversize', pg_temp.try_draft('11111111-1111-4111-8111-111111111111', '80000000-0000-4000-8000-000000000678', 'v677',
+                                     jsonb_build_object('location', 'grid', 'observation', repeat('x', 200000))));
+reset role;
+select is((select string_agg(result, '|' order by tag) from pg_temp.drafts where tag like 'bad\_%')
+          || '|' || (select c = b from pg_temp.capture_counts() c, counts_bad b), '22023|22023|true',
+  '208 an unknown field and an oversized value are refused, and no draft, source or source version is written');
 
 select * from finish();
 rollback;
