@@ -22,7 +22,10 @@ export interface EvalSourceChunksDeps {
   fetchImpl?: FetchImpl;
 }
 
-/** The most the RPC returns at once, and what it returns when no limit is given. */
+/**
+ * The most the RPC returns at once, and what it asks for when no limit is given. A page can be shorter: it
+ * also stops at about 12,000 characters, and a chunk over that comes alone.
+ */
 export const MAX_SOURCE_CHUNKS = 25;
 const PG_INT_MAX = 2_147_483_647;
 
@@ -49,6 +52,7 @@ const Row = z.strictObject({
   o_locator: z.record(z.string(), z.unknown()),
   o_body_text: z.string().min(1),
   o_data_class: DataClass,
+  o_next_index: z.number().int().positive().nullable(),
 });
 
 export interface EvalSourceChunk {
@@ -68,7 +72,7 @@ export interface EvalSourceChunks {
   fileName: string | null;
   versionNumber: number;
   chunks: ReadonlyArray<EvalSourceChunk>;
-  /** Where the next read starts, or null when this one reached the end. That read can still be empty. */
+  /** Where the next read starts, or null when this one reached the end. A short page is not the end. */
   nextIndex: number | null;
 }
 
@@ -138,13 +142,14 @@ export async function readEvalSourceChunks(
   const [first] = rows;
   const last = rows.at(-1);
   if (first === undefined || last === undefined) return { ok: true, source: null };
-  // The chunk that was asked for, then one document in reading order: anything else would put a quote beside the wrong text.
+  // The chunk that was asked for, then one document in reading order with nothing left out: anything else would put a quote beside the wrong text.
   const inOrder = rows.every((row, i) => {
     const previous = rows[i - 1];
     return (
       row.o_version_number === first.o_version_number &&
       row.o_file_name === first.o_file_name &&
-      (previous === undefined || row.o_chunk_index > previous.o_chunk_index)
+      (row.o_next_index === null || row.o_next_index > row.o_chunk_index) &&
+      (previous === undefined || row.o_chunk_index === previous.o_next_index)
     );
   });
   const startsAtChunk = chunkId === null || first.o_chunk_id.toLowerCase() === chunkId.toLowerCase();
@@ -164,7 +169,7 @@ export async function readEvalSourceChunks(
         text: row.o_body_text,
         dataClass: row.o_data_class,
       })),
-      nextIndex: rows.length < limit ? null : last.o_chunk_index + 1,
+      nextIndex: last.o_next_index,
     },
   };
 }

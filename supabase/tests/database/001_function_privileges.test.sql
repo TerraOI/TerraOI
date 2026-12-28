@@ -173,6 +173,9 @@ select is_empty($$
            ('public.clear_tenant_scope()'::regprocedure),
            ('public.is_active_member(uuid)'::regprocedure),
            ('public.is_project_member(uuid)'::regprocedure),
+           -- T-214 / #630 (`20261226160000_archived_projects.sql`): asked by the policies that show a person
+           -- their own form and membership rows. 185.
+           ('public.project_is_active(uuid)'::regprocedure),
            ('public.resolve_tenant_host(text)'::regprocedure),
            ('public.current_membership_v1(uuid)'::regprocedure),
            ('public.current_policy_revision_v1(uuid)'::regprocedure),
@@ -273,6 +276,11 @@ select is_empty($$
            -- pending invitations for the admin page. SECURITY INVOKER under tenant_invitations_admin_read,
            -- `p_organisation_id` first, scope set inside; 013 tests 201-220.
            ('public.list_invitations_v1(uuid)'::regprocedure),
+           -- T-202 (`20261226190000_project_member_reads.sql`, #559): what the project members page reads. SECURITY
+           -- DEFINER behind require_projects_admin, which is granted to nobody. 186.
+           ('public.list_admin_projects_v1(uuid)'::regprocedure),
+           ('public.list_project_members_v1(uuid, uuid)'::regprocedure),
+           ('public.list_active_members_v1(uuid)'::regprocedure),
            -- T-213 PR-1 (`20261124130000_review_publish.sql`): review / publish / revoke.
            ('public.review_decision_v1(uuid, uuid, text, text)'::regprocedure),
            ('public.publish_knowledge_version_v1(uuid, uuid)'::regprocedure),
@@ -286,16 +294,24 @@ select is_empty($$
            -- #971 (`20261226040000_review_missing_text.sql`): v2 plus whether text or content is missing. Its two
            -- helpers are granted to nobody. 173.
            ('public.list_knowledge_review_queue_v3(uuid)'::regprocedure),
+           -- #463 (`20261227010000_review_hidden_cells.sql`): v3, and the full-text read below, plus whether the
+           -- text includes hidden cells. Their helper is granted to nobody. 190.
+           ('public.list_knowledge_review_queue_v4(uuid)'::regprocedure),
+           ('public.read_knowledge_review_text_v2(uuid, uuid, integer)'::regprocedure),
            -- #848 (`20261223180000_knowledge_review_text.sql`, ADR-0022): the full extracted text of a waiting
            -- version for its reviewer. SECURITY DEFINER, `p_organisation_id` first; 124.
            ('public.read_knowledge_review_text_v1(uuid, uuid, integer)'::regprocedure),
            -- T-214 PR-1 (`20261124140000_project_acl.sql`): shared source access decision (F08).
            ('public.authorize_source_access_v1(uuid, uuid, text)'::regprocedure),
            -- T-214 (`20261222151500_cite_source_object.sql`, #296, ADR-0014): the scoped citation-open
-           -- read (SECURITY INVOKER, `p_organisation_id` first), and the Storage reader predicate, which
+           -- read (SECURITY DEFINER since #556, `p_organisation_id` first), and the Storage reader predicate, which
            -- RLS executes as the querying role (it answers only about the caller's own access). 038.
            ('public.cite_source_object_v1(uuid, uuid)'::regprocedure),
            ('public.user_may_read_knowledge_object(text)'::regprocedure),
+           -- T-213 (`20261227000000_review_file_open.sql`, #848, ADR-0028): a reviewer opens the file of a
+           -- waiting version, and the Storage predicate for it, granted for the same reason. 189.
+           ('public.open_review_file_v1(uuid, uuid)'::regprocedure),
+           ('public.user_may_review_knowledge_object(text)'::regprocedure),
            -- T-312 PR-2 (`20261125100000_evals.sql`): draft/review/list/export RPCs plus the RLS
            -- predicate `member_has_evals_review` (granted like is_active_member — policies invoke it).
            ('public.member_has_evals_review(uuid, text)'::regprocedure),
@@ -311,6 +327,11 @@ select is_empty($$
            -- T-312 (`20261223220000_eval_evidence_binding.sql`, #674, ADR-0018): approve a case with evidence
            -- (`p_organisation_id` first). Its three helpers are granted to nobody. 092.
            ('public.approve_eval_case_with_evidence_v1(uuid, uuid, jsonb)'::regprocedure),
+           -- T-312 (`20261226150000_eval_case_edit.sql`, #674): the same three calls, with the revision that the
+           -- reviewer read. Their helpers and the trigger are granted to nobody. 184.
+           ('public.review_eval_case_v2(uuid, uuid, integer, text, jsonb)'::regprocedure),
+           ('public.approve_eval_case_with_evidence_v2(uuid, uuid, integer, jsonb)'::regprocedure),
+           ('public.get_eval_case_review_v2(uuid, uuid)'::regprocedure),
            -- `20261223230000_eval_evidence_reads.sql`: a published document's chunks, for picking a quote. 093.
            ('public.read_eval_source_chunks_v1(uuid, uuid, integer, integer, uuid, integer)'::regprocedure),
            -- T-302b PR-1 (`20261126120000_knowledge_submissions.sql`): F15 submit / review / withdraw.

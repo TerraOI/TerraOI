@@ -34,6 +34,12 @@ Plan refs: §7.1 (M1 file types), §7.2 steps 2–3 and "extraction executors", 
   time or percent is rounded to the 15 significant digits Excel holds, so `4.3499999999999996` is `4.35`. Never
   changed: a whole number, any number with more than 15 digits before the decimal point, a result that would
   need an exponent, and a cell whose style is unresolved. `_xHHHH_` is decoded in formula text results too.
+- **Hidden cells** ([#463](https://github.com/TerraOI/TerraOI/issues/463), owner decision, 2026-12-24): a cell is
+  extracted and marked when its sheet is `hidden` or `veryHidden`, or its row or column is hidden, also by a filter
+  or by a size of zero. A cell stored under the text of a hidden header is marked too. The mark is `hidden: true`
+  in the locator of each artifact and chunk that holds such a cell. A mixed row range or chunk is marked. The review
+  page shows it. Chat shows no table location today; when it does, it must show the mark. A workbook extracted
+  before this has no marks until it is extracted again.
 - **PDF text budget** ([#865](https://github.com/TerraOI/TerraOI/issues/865) item 3): 1,000,000 characters a
   document and 100,000 a page. Past either, `parse_failed` with `text_budget_exceeded` and no pages, so the
   cloud extractor sends it to the local box. Owed by an operator: list the documents already published with

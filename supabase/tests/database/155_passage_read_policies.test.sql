@@ -10,7 +10,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 
-select plan(17);
+select plan(20);
 
 create temporary table fx (name text primary key, organisation_id uuid, source_id uuid, version_id uuid) on commit drop;
 create temporary table got (phase text, side text, person text, scope text, kind text, id uuid) on commit drop;
@@ -248,6 +248,26 @@ select is((select many from calls where table_name = 'chunk_embeddings'), (selec
 select is((select bool_and(few = (select count(*) from public.source_versions
                                    where organisation_id = '11111111-1111-4111-8111-111111111111')) from calls),
   true, '17 that is once for each version of the tenant');
+
+-- With statistics Postgres may read the whole table instead of using the index on the organisation. The other
+-- tenants' versions must be left out before the access rule is asked, not after.
+analyze public.source_versions;
+create temporary table analyzed_calls on commit drop as
+  select t as table_name, pg_temp.rule_calls(t) as n from unnest(array['knowledge_chunks', 'chunk_embeddings']) t;
+select cmp_ok((select count(*) from public.source_versions where organisation_id <> '11111111-1111-4111-8111-111111111111'),
+  '>', 0::bigint, '18 there are versions of other tenants');
+select is((select string_agg(distinct n::text, ' ') from analyzed_calls),
+  (select count(*)::text from public.source_versions where organisation_id = '11111111-1111-4111-8111-111111111111'),
+  '19 it is still once for each version of the tenant after ANALYZE');
+-- The same with the whole table read, so the result does not hang on which plan Postgres happens to pick.
+set local enable_indexscan = off;
+set local enable_bitmapscan = off;
+set local enable_indexonlyscan = off;
+truncate analyzed_calls;
+insert into analyzed_calls select t, pg_temp.rule_calls(t) from unnest(array['knowledge_chunks', 'chunk_embeddings']) t;
+select is((select string_agg(distinct n::text, ' ') from analyzed_calls),
+  (select count(*)::text from public.source_versions where organisation_id = '11111111-1111-4111-8111-111111111111'),
+  '20 and when Postgres reads the whole table');
 
 select * from finish();
 rollback;

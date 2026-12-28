@@ -173,9 +173,25 @@ describe("evidence panel (T-203)", () => {
     expect(screen.getByText("[1.1]")).toBeTruthy();
     expect(screen.getAllByText(/characters \d+–\d+/).length).toBeGreaterThan(0);
     expectNoIdsOrProviders();
-    // Citation open is a later slice (#296): no link, and no storage path or token, reaches the DOM.
+    // A citation opens from a button (#296): no link, and no storage path or token, reaches the DOM.
     expect(document.querySelectorAll("a")).toHaveLength(0);
     expect(document.body.innerHTML).not.toMatch(/storage\/v1|token=|knowledge\//);
+  });
+
+  it("opens a cited passage in a new tab on click, and offers that for passages only (F24)", () => {
+    const opened = vi.fn();
+    vi.stubGlobal("open", opened);
+    const base = answeredFixture(RUN_ID);
+    const claim = base.claims[0]!;
+    const answer: Answer = {
+      ...base,
+      claims: [{ ...claim, evidence: [...claim.evidence, { kind: "form_field", submissionId: HIDDEN_IDS.submission, fieldPath: "battery_pct", templateVersion: "v1" }] }],
+    };
+    render(<ChatPanel experts={EXPERTS} initial={{ conversationId: CONVERSATION, expertKey: "gpr-field-officer", turns: [{ role: "assistant", answer, progress: [] }] }} />);
+    expect(opened).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: /^Open source/ }));
+    expect(opened.mock.calls).toEqual([[`/api/evidence/${CHUNK_FOUR}`, "_blank", "noopener"]]);
+    expectNoIdsOrProviders();
   });
 
   it("labels a reported conflict as possible, never as established (#633)", () => {

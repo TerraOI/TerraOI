@@ -63,6 +63,7 @@ const waiting = {
   earlier_collection_name: null,
   text_missing: null,
   content_may_be_missing: false,
+  includes_hidden: false,
 };
 
 describe("listUploadCollections", () => {
@@ -113,11 +114,12 @@ describe("listReviewQueue", () => {
           earlierCopy: null,
           textMissing: null,
           contentMayBeMissing: false,
+          includesHidden: false,
         },
       ],
     });
     expect(calls[0]).toMatchObject({
-      url: "https://postgrest.test/rpc/list_knowledge_review_queue_v3",
+      url: "https://postgrest.test/rpc/list_knowledge_review_queue_v4",
       body: { p_organisation_id: ORG },
     });
   });
@@ -158,6 +160,15 @@ describe("listReviewQueue", () => {
     ["no answer on other content", { content_may_be_missing: undefined }],
   ])("fails closed on %s rather than show the document as complete (#971)", async (_what, over) => {
     expect(await listReviewQueue(caller, backend(200, [{ ...waiting, ...over }]).deps)).toEqual({ ok: false, reason: "unavailable" });
+  });
+
+  it("says that a document includes hidden cells, and fails closed without that answer (#463)", async () => {
+    expect(await listReviewQueue(caller, backend(200, [{ ...waiting, includes_hidden: true }]).deps)).toMatchObject({
+      ok: true,
+      items: [{ includesHidden: true }],
+    });
+    const unanswered = [{ ...waiting, includes_hidden: undefined }];
+    expect(await listReviewQueue(caller, backend(200, unanswered).deps)).toEqual({ ok: false, reason: "unavailable" });
   });
 
   it("reads an empty queue as empty", async () => {
