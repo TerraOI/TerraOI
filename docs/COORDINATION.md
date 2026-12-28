@@ -243,6 +243,7 @@ One file per packet under `supabase/tests/database/`. Claim a new number in the 
 | 197 | `197_note_ingestion` | T-113 with T-302 ([#535](https://github.com/TerraOI/TerraOI/issues/535); an approved note is indexed, follows the publication policy and is found in search) |
 | 200 | `200_reported_down_providers` | T-314 ([#1036](https://github.com/TerraOI/TerraOI/issues/1036); the providers that the newest scheduled check found down, for the chain) |
 | 202 | `202_same_question_race` | T-104 ([#1066](https://github.com/TerraOI/TerraOI/issues/1066); the same question sent twice at once starts one run) |
+| 204 | `204_restored_job_revoked` | T-404 ([#1074](https://github.com/TerraOI/TerraOI/pull/1074); an old job or event does not bring a revoked source back) |
 
 Five pgTAP traps, the first two of which each cost [#149](https://github.com/TerraOI/TerraOI/pull/149) a full CI round, written down so they stop being tribal knowledge:
 
