@@ -369,11 +369,21 @@ select is_empty($$
            ('public.submission_data_class(text, uuid, uuid[])'::regprocedure),
            -- T-213 PR-3 (`20261126130000_review_reclass.sql`): atomic data-class raise (#21).
            ('public.review_reclass_v1(uuid, uuid, text)'::regprocedure),
+           -- T-217 PR-1 (`20261227050000_source_authority.sql`, #708): a reviewer says how authoritative a source is.
+           ('public.set_source_authority_v1(uuid, uuid, text)'::regprocedure),
            -- T-312 PR-5 (`20261126140000_eval_run_writers.sql`): append-only F35 run writer.
            ('public.record_eval_run_v1(uuid, jsonb, jsonb)'::regprocedure),
            -- T-312, #548 (`20261226100000_eval_release_read.sql`): checks evals.review and returns a one-time
            -- ticket for one registered release, and nothing of the release. 179.
            ('public.open_eval_expert_release_v1(uuid, text, text)'::regprocedure),
+           -- T-312 (`20261227080000_eval_answers.sql`, #1009, ADR-0027): the stored answer of one eval result,
+           -- for the lead who marks it. `p_organisation_id` first. Its helpers are granted to nobody. 183.
+           ('public.get_eval_answer_v1(uuid, uuid, uuid)'::regprocedure),
+           -- The same file: what there is to mark, without any answer. 183.
+           ('public.list_eval_marking_cases_v1(uuid, uuid)'::regprocedure),
+           ('public.list_eval_marking_runs_v1(uuid)'::regprocedure),
+           -- T-312 (`20261227070000_eval_marks.sql`, #548): the lead marks one answer of a run. 180.
+           ('public.record_eval_mark_v1(uuid, uuid, uuid, boolean, integer)'::regprocedure),
            -- T-312 PR-9 (`20261126170000_draft_eval_case_from_feedback.sql`): #102 pilot loop.
            ('public.draft_eval_case_from_feedback_v1(uuid, jsonb)'::regprocedure),
            -- T-302 PR-1 (`20261203224000_chat_feedback.sql`): rate one's own delivered answer.

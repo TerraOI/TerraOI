@@ -50,7 +50,7 @@ describe("check-release-preflight --secrets", () => {
   it("checks the extraction Worker against its own list", () => {
     const r = run(["--env", "staging", "--config", "workers/wrangler.jsonc", "--secrets", "-"], "[]");
     expect(r.code).toBe(0);
-    expect(r.out).toContain("(terraoi-extraction): 1 of 1 missing");
+    expect(r.out).toContain("(terraoi-extraction): 6 of 6 missing");
     expect(r.out).toContain("- TOI_WORKERS_AI_TOKEN: ");
   });
 

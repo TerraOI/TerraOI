@@ -243,7 +243,7 @@ export function buildChatHttpDeps(
       createChatExpertCatalog({ accessToken }, { postgrestBaseUrl, publishableKey: env.SUPABASE_ANON_KEY }),
     // One short-lived CONFIG_DB client per read; `null` without the binding, and the turn is a 503.
     loadRelease: createExpertReleaseReaderFromSql({ binding: env.CONFIG_DB ?? null }),
-    gatewayFor: (context) => createProductionGatewayBundle(env, context),
+    gatewayFor: (context) => createProductionGatewayBundle(env, context, { waitUntil: options.waitUntil }),
     ...(options.waitUntil === undefined ? {} : { waitUntil: options.waitUntil }),
     runDeps: (context: TenantContext, accessToken: string | null): Omit<ChatRunDeps, "emit" | "grants" | "loadRelease" | "gateway"> => ({
       // `current_policy_revision_v1` opens with `set_tenant_scope`, so a suspended tenant makes it

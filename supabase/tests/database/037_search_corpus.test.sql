@@ -632,7 +632,7 @@ insert into t_out values
   ('null_service_keys', pg_temp.try_search('11111111-1111-4111-8111-111111111111', null, null, null,
      'aircraft', null, null, null, null, 10)),
   ('authority_filters', pg_temp.try_search('11111111-1111-4111-8111-111111111111', array[]::text[], null, null,
-     'aircraft', null, null, null, array['regulation']::text[], 10)),
+     'aircraft', null, null, null, array['sop']::text[], 10)),
   ('limit_zero', pg_temp.try_search('11111111-1111-4111-8111-111111111111', array[]::text[], null, null,
      'aircraft', null, null, null, null, 0)),
   ('limit_huge', pg_temp.try_search('11111111-1111-4111-8111-111111111111', array[]::text[], null, null,
@@ -655,7 +655,7 @@ select is((select result from t_out where case_name = 'null_service_keys'), '220
   '55 service keys must be stated; an empty array means tenant-wide, while a null would be an unasked-for widening (§8.2)');
 
 select is((select result from t_out where case_name = 'authority_filters'), '22023',
-  '56 an authority filter this corpus cannot evaluate is refused rather than accepted and ignored, which is the widening case §8.2 forbids (§7.1)');
+  '56 an unknown authority in the filter is refused rather than accepted and ignored, which is the widening case §8.2 forbids (§7.1, #708)');
 
 select is((select result from t_out where case_name = 'limit_zero') || '/' ||
           (select result from t_out where case_name = 'limit_huge'), '22023/22023',
@@ -750,13 +750,13 @@ select is((select (diagnostics -> 'signals' ->> 'historical_gap')::boolean
   '67 and the version held back by that boundary is reported as a gap, because readable material published after the asked day exists in scope (#161 (D))');
 
 select is((select result from t_out where case_name = 'empty_authority'), 'ok',
-  '68 an empty p_authority_filters array means "no filter" and is accepted: 56 refuses a non-empty one, and only both halves together are the ruled behaviour (#161 (A))');
+  '68 an empty p_authority_filters array means "no filter" and is accepted: 56 refuses an unknown one (#161 (A), #708)');
 
 select is((select diagnostics -> 'filters' ->> 'authority_filters_applied'
              from t_rows where case_name = 'empty_authority_rows' and rank = 1) || '/' ||
            (select diagnostics -> 'filters' ->> 'authority_filters_applied'
              from t_rows where case_name = 'boundary_same_day' and rank = 1), 'false/false',
-  '69 authority_filters_applied is false in a run that *succeeded*, whether the caller passed NULL (65) or an empty array (68) — the diagnostics cannot report a filter this corpus does not have as applied (#161 (A))');
+  '69 authority_filters_applied is false in a run that *succeeded*, whether the caller passed NULL (65) or an empty array (68) — the diagnostics do not report a filter that nobody asked for (#161 (A); suite 195 has the other half)');
 
 select is((select (diagnostics -> 'signals' ->> 'historical_gap')::boolean
              from t_rows where case_name = 'effective_future' and rank = 1), false,
@@ -931,8 +931,8 @@ select is((select ((diagnostics -> 'lanes' -> 'vector') ? 'model')::text || '/'
 -- provision. The fixtures are added here, after every earlier case has run, so no earlier count or
 -- coverage figure moves. `SQ-131` is a token no other chunk carries (seed included), and the two bodies
 -- are built word for word alike up to the value, so the text lane scores them equally and the order is
--- the documented tie-break (`chunk_id`), not a property of either source. There is no authority column
--- yet (#161), so nothing in this RPC can prefer one side; 87 records that from the diagnostics.
+-- the documented tie-break (`chunk_id`), not a property of either source. Search never
+-- ranks by authority (#708), so nothing in this RPC prefers one side; 87 records that no filter did either.
 insert into t_out values ('clear_scope_3', pg_temp.try_clear_scope());
 
 insert into public.knowledge_sources (id, organisation_id, collection_id, kind, external_id, owner_user_id) values
@@ -985,7 +985,7 @@ select is((select string_agg(lane || '/' || exact_match || '/' || (locator ->> '
 select is((select string_agg(diagnostics -> 'filters' ->> 'authority_filters_applied', ',' order by rank) from t_rows
             where case_name = 'conflict_pair' and evidence_kind = 'chunk'),
   'false,false',
-  '87 and no authority filter chose between them: there is no authority column to filter on yet (#161 (A)), so resolving the conflict stays with compose (#455)');
+  '87 and no authority filter chose between them: the caller asked for none, so resolving the conflict stays with compose (#455)');
 
 -- ---------------------------------------------------------------- 88-95 an exact equipment model
 -- Acceptance box 1 names "equipment model / provision number"; 8-11 query only a provision number.

@@ -60,8 +60,8 @@ describe("/evals", () => {
     expect(url).toBe("https://project.supabase.test/rest/v1/rpc/list_eval_cases_v1");
     expect(JSON.parse(String(init.body))).toEqual({ p_status: null, p_organisation_id: ORG });
     const links = screen.getAllByRole("link");
-    expect(links.map((link) => link.getAttribute("href"))).toEqual([`/evals/${CASE_ID}`, `/evals/${pilot}`]);
-    const row = links[1]?.closest("li");
+    expect(links.map((link) => link.getAttribute("href"))).toEqual(["/evals/marking", `/evals/${CASE_ID}`, `/evals/${pilot}`]);
+    const row = links[2]?.closest("li");
     expect(row?.textContent).toContain("Pilot <b>question</b>");
     expect(row?.textContent).toContain("Pilot feedback");
     expect(row?.textContent).toContain("Client confidential");

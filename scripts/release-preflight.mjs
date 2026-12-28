@@ -134,7 +134,14 @@ const WORKERS = {
   "terraoi-extraction": {
     bindings: { staging: [], production: ["JOB_DB", "CONFIG_DB", "BUDGET_DB"] },
     vars: { staging: EXTRACTION_VARS, production: [...EXTRACTION_VARS, "TOI_WORKERS_AI_ACCOUNT_ID"] },
-    providerSecrets: { TOI_WORKERS_AI_TOKEN: "index embedding jobs wait" },
+    providerSecrets: {
+      TOI_WORKERS_AI_TOKEN: "index embedding jobs wait, and Workers AI is not checked",
+      TOI_LOCAL_BOX_ACCESS_CLIENT_ID: "the local box is not checked",
+      TOI_LOCAL_BOX_ACCESS_CLIENT_SECRET: "the local box is not checked",
+      TOI_CLAUDE_API_KEY: "Claude is not checked",
+      TOI_DEEPSEEK_API_KEY: "DeepSeek is not checked",
+      TOI_OPENROUTER_API_KEY: "OpenRouter is not checked",
+    },
     // TOI_SUPABASE_URL is a Worker secret (#656). TOI_STORAGE_BUCKET is the same name in every project.
     isolatedVars: [],
     // ADR-0011: no public surface, so it declares no routes; the web Worker must declare some.

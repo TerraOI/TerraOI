@@ -189,6 +189,7 @@ function columns(hit: CorpusRow, index: number) {
     o_content_hash: null,
     o_published_at: "2026-11-12T00:00:00Z",
     o_service_key: SERVICE_KEY,
+    o_authority: "unclassified",
     o_rank: index + 1,
   };
 }
