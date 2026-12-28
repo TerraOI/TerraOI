@@ -140,7 +140,7 @@ select is(pg_temp.gate_after($$ update public.knowledge_sources set lifecycle_st
   '30/10', '5 a revoked source: its cases are not counted and their results are dropped');
 select is(pg_temp.gate_after($$ update public.source_versions set data_class = 'internal'
     where id = '71260000-0000-4000-8000-000000000001' $$),
-  '35/5', '6 stored evidence whose version is now above the case''s class: the 5 evidence cases are dropped');
+  '30/10', '6 a version now above the cases'' class: the 5 with evidence and the 5 that only name it are dropped (owner, on #778)');
 select is(pg_temp.gate_after($$ update public.knowledge_chunks set data_class = 'internal'
     where id = '81260000-0000-4000-8000-000000000001' $$),
   '35/5', '7 stored evidence whose chunk is now above the case''s class is dropped');
