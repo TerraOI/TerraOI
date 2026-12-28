@@ -46,6 +46,20 @@ describe("an approval by someone who worked on the PR does not count (#654)", ()
     expect(problem({ reviews: [approve("wyu610")], commits: [by("alice"), by("wyu610")], needsSupervisor: true })).toMatch(/no approval/));
 });
 
+describe("a commit that GitHub links to nobody fails (#1035 N1)", () => {
+  const reviews = [approve("bob"), approve("wyu610")];
+  it.each([
+    ["author", by(null, "alice")],
+    ["committer", by("alice", null)],
+    ["author or committer", by(null)],
+  ])("with no known %s, whoever approved", (_what, commit) => {
+    expect(problem({ reviews, commits: [by("alice"), commit] })).toMatch(/PR #7 has a commit that GitHub links to no account/);
+    expect(problem({ reviews, commits: [by("alice"), commit], needsSupervisor: true })).toMatch(/links to no account/);
+  });
+  it("control: the same approvals pass when every commit is known", () =>
+    expect(problem({ reviews, commits: [by("alice"), by("alice", "web-flow")], needsSupervisor: true })).toBeNull());
+});
+
 describe("only the supervisor and the builders review (#654)", () => {
   it.each(["mallory", "github-actions[bot]"])("an approval from %s does not count", (login) =>
     expect(problem({ reviews: [approve(login)] })).toMatch(/no approval/));
@@ -258,6 +272,8 @@ describe("check-pr-provenance.mjs reads whole lists (#654)", () => {
     expect(run({ count: 251 })).toMatchObject({ status: 1, said: expect.stringContaining("PR #7 has 251 commits; only 1 could be read") }));
   it("fails when the approver pushed to the PR", () =>
     expect(run({ count: 2, commits: [{ sha: "b", ...by("wyu610") }, { sha, ...by("wyuinline") }] })).toMatchObject({ status: 1, said: expect.stringContaining("no approval") }));
+  it("fails when GitHub links a commit to no account", () =>
+    expect(run({ count: 2, commits: [{ sha: "b", ...by(null) }, { sha, ...by("wyuinline") }] })).toMatchObject({ status: 1, said: expect.stringContaining("links to no account") }));
   it("sees a change request past the first hundred reviews", () =>
     expect(run({ reviews: [[approval, ...comments.slice(1)], [{ ...approval, state: "CHANGES_REQUESTED" }]] })).toMatchObject({ status: 1, said: expect.stringContaining("open change request from wyu610") }));
 });
