@@ -50,6 +50,8 @@ export interface PageText {
   section?: string;
   /** Table locator, e.g. an XLSX cell under its header (`artifact-mapper.ts`). */
   table?: string;
+  /** The segment holds a cell that is hidden in the workbook (#463). */
+  hidden?: true;
   text: string;
 }
 
@@ -91,6 +93,8 @@ export interface Chunk {
   section?: string;
   /** Present only when every block of this chunk carried this same table locator. */
   table?: string;
+  /** Present when any block of this chunk was hidden, also when the chunk has no `table` (#463). */
+  hidden?: true;
 }
 
 /**
@@ -155,6 +159,7 @@ interface Locator {
   page?: number;
   section?: string;
   table?: string;
+  hidden?: true;
 }
 
 function locatorOf(segment: Locator): Locator {
@@ -162,6 +167,7 @@ function locatorOf(segment: Locator): Locator {
     ...(segment.page === undefined ? {} : { page: segment.page }),
     ...(segment.section === undefined ? {} : { section: segment.section }),
     ...(segment.table === undefined ? {} : { table: segment.table }),
+    ...(segment.hidden === undefined ? {} : { hidden: segment.hidden }),
   };
 }
 
@@ -300,6 +306,8 @@ interface Draft {
   section: string | undefined;
   /** The table locator all blocks share; undefined once two blocks disagree or none had one. */
   table: string | undefined;
+  /** Set once any block is hidden. */
+  hidden: true | undefined;
   size: number;
 }
 
@@ -410,10 +418,12 @@ function packBlocks(blocks: readonly Block[], maxChars: number, dataClass: DataC
         page: block.loc.page,
         section: block.loc.section,
         table: block.loc.table,
+        hidden: block.loc.hidden,
         size: 0,
       };
-    } else if (draft.table !== block.loc.table) {
-      draft.table = undefined;
+    } else {
+      if (draft.table !== block.loc.table) draft.table = undefined;
+      draft.hidden ??= block.loc.hidden;
     }
     draft.lines.push(blockText);
     draft.size += blockText.length + 1;

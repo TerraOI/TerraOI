@@ -148,6 +148,7 @@ describe("the metric set is closed and named", () => {
     "ingestion_failed_other",
     "ingestion_attempt_pressure",
     "reconciler_findings",
+    "embedding_budget_wait",
     "extract_stage_age_local_box",
     "extract_stage_age_cloud_worker",
     "index_generation_publish_lag",
@@ -318,7 +319,7 @@ describe("the metric set is closed and named", () => {
       (mt) => mt.id !== "per_tenant_fairness" && !(mt.owedFor ?? []).some((e) => /^(table|column):/.test(e)),
     ).map((mt) => mt.id);
     expect(Object.keys(OPS_OBJECTS).sort()).toEqual([...readable].sort());
-    expect(readable).toHaveLength(29);
+    expect(readable).toHaveLength(30);
   });
 
   it("gives each ops_metrics function exactly the columns its metric declares, in order", () => {
@@ -498,7 +499,7 @@ describe("metric evaluation", () => {
 });
 
 describe("the alert vocabulary", () => {
-  it("is exactly the five §17.1 classes, the three model-chain alarms and the misconfigured-call alert (#636)", () => {
+  it("is exactly the five §17.1 classes, the three model-chain alarms and the two ruled alerts (#636, #819)", () => {
     expect(ALERT_RULES.map((r) => r.id)).toEqual([
       "authorization_anomalies",
       "audit_loss",
@@ -509,8 +510,22 @@ describe("the alert vocabulary", () => {
       "box_offline_too_long",
       "verification_pass_rate_below_baseline",
       "misconfigured_model_call",
+      "document_waiting_for_budget",
     ]);
-    expect(ruleIds()).toHaveLength(9);
+    expect(ruleIds()).toHaveLength(10);
+  });
+
+  it("raises document_waiting_for_budget after 24 hours and not before, unless the owner sets another limit (#819)", () => {
+    const evaluate = (seconds, thresholds = {}) =>
+      evaluateAlerts({
+        rules: ALERT_RULES.filter((r) => r.id === "document_waiting_for_budget"),
+        facts: { tables: MAIN_TABLES, values: { embedding_budget_wait: seconds }, columnsByTable: SCHEMA },
+        thresholds,
+      })[0].verdict;
+    expect(evaluate(86400)).toBe("ok");
+    expect(evaluate(86401)).toBe("fired");
+    expect(evaluate(86401, { embedding_budget_wait_max_seconds: 2 * 86400 })).toBe("ok");
+    expect(evaluate(7200, { embedding_budget_wait_max_seconds: 3600 })).toBe("fired");
   });
 
   it("raises misconfigured_model_call on one event, with no threshold to set (#636)", () => {
@@ -547,7 +562,7 @@ describe("the alert vocabulary", () => {
     const ownerSet = ALERT_RULES.filter((r) => r.thresholdKind === "owner_set");
     expect(ownerSet.length).toBeGreaterThanOrEqual(6);
     for (const r of ALERT_RULES) {
-      expect(["owner_set", "definitional", "none"], r.id).toContain(r.thresholdKind);
+      expect(["owner_set", "definitional", "ruled", "none"], r.id).toContain(r.thresholdKind);
       if (r.thresholdKind === "owner_set") {
         expect(r.thresholdKey, `${r.id} is owner-set but names no key`).toBeTruthy();
       }

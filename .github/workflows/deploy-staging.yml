@@ -3,11 +3,10 @@ name: Deploy staging
 # Deploys main to the isolated staging environment (plan §17.2).
 # Skips cleanly until T-004 (human-only) adds the staging secrets and routes.
 #
-# Stopgap provenance gate (no branch protection on GitHub Free private repos): the `provenance`
+# Provenance gate, kept beside the `protect-main` ruleset (T-004, #654): the `provenance`
 # job runs without deploy secrets and blocks the deploy when any commit in the push lacks a
-# merged, reviewed PR, or while a policy-violation issue is open. LIMIT: on this plan a writer
-# can edit this workflow or the check script in a direct push, so this contains mistakes, not
-# a malicious writer. The real control is GitHub Team rulesets + protected environments (T-004).
+# merged, reviewed PR, or while a policy-violation issue is open. LIMIT: whoever may bypass the
+# ruleset can change this workflow too, so this contains mistakes, not a malicious writer.
 on:
   push:
     branches: [main]

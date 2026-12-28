@@ -4,6 +4,7 @@ Lane: shared — every path it owns is shared (`supabase/`, `scripts/`, `docs/`)
 Plan refs: §17.1 (what is traced, what the dashboards distinguish, what is alerted on, the model-chain metrics, kill switches), §16 (Model chain, Budget/provider and Operations rows), §12.3 (budget authority), §12.4 (per-tier chains), §15.2 (M1-PILOT: kill switches verified), §17.3 (evidence labels), §3.2 (no automatic customer access for a platform admin), §20.8 (the owner-side configuration this packet can only specify); F19, F22, F28, F31, F37, F38, F40, F12, F13
 
 ## Supervisor rulings to apply (2026-12-24)
+- **A document the budget keeps waiting** ([#819](https://github.com/TerraOI/TerraOI/issues/819)): the view `embedding_budget_wait` and a tenth rule, `document_waiting_for_budget`, which fires after 24 hours. The owner can change that limit.
 - **An alert on `misconfigured_call`** ([#636](https://github.com/TerraOI/TerraOI/issues/636)): one such event raises it. It is a ninth rule, `misconfigured_model_call`, beside the eight below. The run audit recorded these calls as `provider_unavailable`, so the same PR gives both audit ledgers the outcome `invalid_request`.
 
 ## Supervisor rulings to apply (2026-12-06)
