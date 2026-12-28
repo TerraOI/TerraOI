@@ -52,6 +52,10 @@ begin
         using to_json(p_user_id)::text, to_json(v_email)::text;
     end if;
   end if;
+  -- The tokens of a sign-in with a code or a link, also without a key to the user.
+  if to_regclass('auth.flow_state') is not null then
+    execute 'delete from auth.flow_state where user_id = $1' using p_user_id;
+  end if;
   delete from auth.users where id = p_user_id;  -- and its sessions; the trigger above empties the profile
   return true;
 end;

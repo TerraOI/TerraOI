@@ -47,7 +47,7 @@ The erasure works for one organization, because the same person can belong to se
 
 Deleted: the membership with its roles and projects, their conversations, the notes that were never approved, their form drafts and their invitation. What they did for the company stays: uploads, approved notes, submitted forms, reviews and test cases.
 
-**The sign-in goes when no other organization has them as a member.** With it go the name, the address, the pilot inquiry from that address and their lines in Supabase's sign-in log. Until then the other organization still needs all of these.
+**The sign-in goes when no other organization has them as a member.** With it go the name, the address, the pilot inquiry from that address, their lines in Supabase's sign-in log, and the tokens it keeps from a sign-in with a code or a link (`auth.flow_state`). Until then the other organization still needs all of these.
 
 **The profile row stays, as an id without a name or an address.** About twenty columns name a person, most of them in rows that never change. Pointing them all at one "erased person" would open each of those guards. The foreign key from `profiles` to `auth.users` is dropped for this. A trigger empties the profile when its user is deleted, also in the Supabase dashboard.
 

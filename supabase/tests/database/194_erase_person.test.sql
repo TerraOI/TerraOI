@@ -4,7 +4,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 
-select plan(45);
+select plan(47);
 
 -- ---------------------------------------------------------------- fixtures
 create function pg_temp.tables_with(p_mark text) returns text language plpgsql as $$
@@ -113,11 +113,23 @@ insert into auth.audit_log_entries (id, payload, created_at) values
   ('19400000-0000-4000-8000-000000000032', '{"action":"logout","actor_id":"19400000-0000-4000-8000-0000000000d1"}', now()),
   ('19400000-0000-4000-8000-000000000033', '{"action":"login","actor_username":"not-erase194-1@company1.test"}', now());
 
+-- A sign-in with a code or a link leaves its tokens here, with no key to the user.
+do $$ begin
+  if to_regclass('auth.flow_state') is null then
+    create table auth.flow_state (id uuid primary key, user_id uuid, auth_code text, code_challenge_method text,
+      code_challenge text, provider_type text, authentication_method text);
+  end if;
+end $$;
+insert into auth.flow_state (id, user_id, auth_code, code_challenge_method, code_challenge, provider_type, authentication_method) values
+  ('19400000-0000-4000-8000-000000000041', '19400000-0000-4000-8000-0000000000d1', 'synthetic-194-1', 's256', 'synthetic', 'email', 'magiclink'),
+  ('19400000-0000-4000-8000-000000000042', '00000000-0000-4000-8000-0000000000a1', 'synthetic-194-2', 's256', 'synthetic', 'email', 'magiclink');
+
 -- ---------------------------------------------------------------- 1-8 before, and refused calls
 select is(pg_temp.tables_with('erase194-1') || ' / ' || pg_temp.tables_with('erase194 '),
   'intake.pilot_inquiries profiles tenant_invitations toi_control.lifecycle_switch_flips / intake.pilot_inquiries agent_runs eval_cases form_submissions knowledge_submissions messages profiles',
   '1 control: the address and the texts are found');
 select is((select count(*)::integer from auth.audit_log_entries where id::text like '19400000-%'), 3, '2 control: the sign-in log has two lines of this person and one of another');
+select is((select count(*)::integer from auth.flow_state where id::text like '19400000-%'), 2, '2b control: this person and an admin each have an open sign-in');
 select throws_ok($$select * from toi_control.erase_person_v1('22222222-2222-4222-8222-222222222222', '19400000-0000-4000-8000-0000000000d1', 'person', 'synthetic operator')$$,
   'P0002', null, '3 an organization cannot erase someone who is not its member');
 select throws_ok($$select * from toi_control.erase_person_v1('11111111-1111-4111-8111-111111111111', '19400000-0000-4000-8000-0000000000d1', 'erase194', 'synthetic operator')$$,
@@ -153,6 +165,7 @@ select is((select question || '|' || drafted_by from public.eval_cases where id 
 select is((select invited_email from toi_control.lifecycle_switch_flips where activation_outcome = 'activated' and organisation_id = '11111111-1111-4111-8111-111111111111' and reason = 'synthetic'),
   'erased@erased.invalid', '23 the activation history stays, without the address');
 select is((select string_agg(right(id::text, 2), ' ') from auth.audit_log_entries where id::text like '19400000-%'), '33', '24 the sign-in log loses this person''s lines, and nobody else''s');
+select is((select string_agg(right(id::text, 2), ' ') from auth.flow_state where id::text like '19400000-%'), '42', '24b and their sign-in tokens go, and nobody else''s');
 select is((select count(*)::integer from public.messages where body_text = 'keep194 question of a colleague'), 1, '25 a colleague''s conversation stays');
 select is((select string_agg(kind || ':' || reason, ' ' order by kind, id) from toi_control.erasures), 'conversation:person conversation:person person:person', '26 one record for each conversation and one for the person');
 select is((select counts from toi_control.erasures where kind = 'person'),
