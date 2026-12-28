@@ -224,7 +224,9 @@ One file per packet under `supabase/tests/database/`. Claim a new number in the 
 | 174 | `174_review_queue_reads` | T-302b with T-213 ([#983](https://github.com/TerraOI/TerraOI/issues/983); the review queue and its names check each cited source once per query, and every person reads the same notes as before) |
 | 178 | `178_eval_scoring` | T-312 ([#548](https://github.com/TerraOI/TerraOI/issues/548) part 2; which asker produced a run, the ranks of the expected passages, and the gate on both) |
 | 179 | `179_eval_release_read` | T-312 with T-311 ([#548](https://github.com/TerraOI/TerraOI/issues/548); an eval run reads one release that is not published yet, and chat does not) |
+| 180 | `180_eval_marks` | T-312 ([#548](https://github.com/TerraOI/TerraOI/issues/548), [#1009](https://github.com/TerraOI/TerraOI/issues/1009); the lead's marks on eval answers, and the publication gate that reads them) |
 | 181 | `181_search_access_checks` | T-114 with T-302 ([#1010](https://github.com/TerraOI/TerraOI/pull/1010); a search checks access once per document, whatever join order Postgres picks) |
+| 183 | `183_eval_answers` | T-312 ([#548](https://github.com/TerraOI/TerraOI/issues/548), [#1009](https://github.com/TerraOI/TerraOI/issues/1009); the answers of an eval run, and who may read one) |
 | 184 | `184_eval_case_edit` | T-312 ([#674](https://github.com/TerraOI/TerraOI/issues/674); a reviewer's edit of an eval case applies, and a decision names the revision it read) |
 | 185 | `185_archived_projects` | T-214 ([#630](https://github.com/TerraOI/TerraOI/issues/630); an archived project is invisible and closed, and opens again when it is restored) |
 | 186 | `186_project_member_reads` | T-202 ([#559](https://github.com/TerraOI/TerraOI/issues/559); the scoped reads behind the project members page) |
