@@ -79,6 +79,9 @@ export const BUILDERS = ["wyuinline"];
  * builder who did not open the PR and did not author or commit any commit in it. Merge commits count.
  * On a protected path (`needsSupervisor`) the approval must be a supervisor's.
  *
+ * A commit whose author or committer GitHub links to no account fails: it may be the approver's own,
+ * pushed from a machine whose commit email is not on their account.
+ *
  * An open change request from a supervisor or a builder blocks, on whichever commit it was made, until
  * that person approves or it is dismissed.
  *
@@ -115,6 +118,9 @@ export function reviewProblem(pr, { reviews, commits, files, supervisors = [], b
   if (approvers.length === 0) return `merged PR #${pr.number} has no approval on its final commit from a reviewer who did not work on it`;
   if (needsSupervisor && !supervisorsWork && !approvers.some((who) => supervisors.includes(who))) {
     return `protected path merged without a supervisor approval (PR #${pr.number}; .github/CODEOWNERS, #63)`;
+  }
+  if (commits.some((c) => !c?.author?.login || !c?.committer?.login)) {
+    return `merged PR #${pr.number} has a commit that GitHub links to no account, so its approver may have written it`;
   }
   return null;
 }
