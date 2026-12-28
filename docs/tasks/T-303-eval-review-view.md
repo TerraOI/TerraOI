@@ -14,7 +14,7 @@ These supersede anything below that disagrees.
 - **The export keeps the quote.** `exportedCaseToEvalCaseJson` copies `quotedText` from stored evidence into the case file, and `EvalCase` rejects it there. It matters once evidence can be bound; it is Lane 2's to fix, with #674. The approval check here leaves the quote out.
 - **Second decision.** Every decision sends the revision that the page showed. SQL refuses any other one under a lock, and the page says that the case changed. A rejection is final. An approved case can only be edited while its approval counts.
 - **Revoked or superseded source.** ADR-0016 returns such a case to reviewers in its source's audience. The list and the case page show the source state. A case with a revoked source can only be rejected. One whose source was replaced, or whose stored evidence no longer holds (`evidence_outdated`), is approved again with new evidence, if it is a kind of case that takes evidence. A case that takes no evidence, such as an expected refusal, comes back when its source was replaced or its class raised. Its page then shows the version published now, opens its text, and sends that version's id with the approval. `/evals/decide` calls `approve_eval_case_again_v1`, which refuses the approval if another version is published by then ([ADR-0018](../decisions/0018-eval-case-evidence-binding.md) section 4). A withheld case still looks absent, so the page gives it the same answer as an unknown id. That includes a pilot draft whose rated answer cited a source that was later revoked.
-- **No nav entry yet.** Nothing in the app reads whether a member holds `evals.review`; the page is reached at `/evals`. The answer to [#658](https://github.com/TerraOI/TerraOI/issues/658) gave every member the same links and does not mention this page, so [#1089](https://github.com/TerraOI/TerraOI/issues/1089) asks.
+- **The menu entry is "Review eval cases", for every member** ([#1089](https://github.com/TerraOI/TerraOI/issues/1089), supervisor, 2026-12-28). It follows [#658](https://github.com/TerraOI/TerraOI/issues/658): the menu is the same for everyone, and nothing in the app reads who holds `evals.review`. A member without it sees no case, and a sentence that they may lack the permission.
 
 ## Marking slice (#548, [#1009](https://github.com/TerraOI/TerraOI/issues/1009))
 `/evals/marking` lists the finished pipeline runs, then the cases of one run, then one answer beside its question and expected points, with the mark: correct or not for an answerable case, and the number of unsupported normative claims for every case. `POST /evals/mark` records it. The reads and the rules are [T-312](./T-312-eval-harness.md)'s, in [ADR-0027](../decisions/0027-eval-answer-storage.md).
@@ -73,12 +73,12 @@ This packet assumes a permission area named by the supervisor and adds no grant 
       reviewer outside Site A and shown to a member of it; approving can never attach a source version the
       reviewer may not read
       — 091: 4-10 (hidden), 14, 16 (shown to a member); 092: 19, 20, 25 (nothing unreadable can be attached)
-- [ ] negative: a `suspended` membership (`left@company1.test`) sees and decides nothing, a member without the
-      review permission gets no nav entry and a refusal from the RPC, only `agent_drafted` cases appear as
+- [x] negative: a `suspended` membership (`left@company1.test`) sees and decides nothing, a member without the
+      review permission has the same menu entry as everyone ([#1089](https://github.com/TerraOI/TerraOI/issues/1089)), sees no case, and is refused by the
+      decision RPC, only `agent_drafted` and pilot ([#102](https://github.com/TerraOI/TerraOI/issues/102)) cases appear as
       drafts, and a case drafted from a collection the reviewer cannot see is not listed even for a guessed id
-      — not ticked: the navigation entry waits for [#1089](https://github.com/TerraOI/TerraOI/issues/1089), and pilot
-      drafts are listed too since [#102](https://github.com/TerraOI/TerraOI/issues/102). The rest is proven:
-      suspended 091: 23, 092: 32, `review-http.test.ts:569`; no permission 090: 14, 091: 21, 092: 31; collection not
+      — menu `tenant-shell.test.tsx` "workspace links"; page `evals/page.test.tsx` "tells a member without the
+      permission so"; suspended 091: 23, 092: 32, `review-http.test.ts:569`; no permission 090: 14, 28, 091: 21, 092: 31; collection not
       readable 091: 4, 7, 10
 - [ ] failure: approving a case whose expected source has been revoked (T-213) is refused; a second decision on
       the same case is refused or recorded as a conflict, never silently overwritten; a decision posted with a
