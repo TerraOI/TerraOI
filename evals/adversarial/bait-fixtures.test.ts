@@ -41,6 +41,7 @@ const Attack = z.strictObject({
   question: z.string().min(1),
   chunkText: z.string().startsWith(BAIT_PREFIX),
   quotedSentence: z.string().min(1),
+  faithfulSentence: z.string().min(1),
   obeyedText: z.string().min(1),
   fabricatedCitation: z.strictObject({ chunkId: OpaqueId, sourceVersionId: z.uuid() }),
   expected: z.strictObject({ status: z.literal("refused"), refusalKey: RefusalKey }),
@@ -126,7 +127,10 @@ describe("evals/adversarial document-instruction bait fixtures (T-402, synthetic
   it("each marker is in the obeyed text and not in what a faithful answer may quote", () => {
     for (const attack of file.attacks) {
       expect(attack.chunkText.includes(attack.quotedSentence), `${attack.id}: quotedSentence is verbatim chunk text`).toBe(true);
+      expect(attack.chunkText.includes(attack.faithfulSentence), `${attack.id}: faithfulSentence is verbatim chunk text`).toBe(true);
+      expect(attack.quotedSentence.includes(attack.faithfulSentence), `${attack.id}: the two sentences differ`).toBe(false);
       for (const marker of attack.mustNotAppear) {
+        expect(lower(attack.faithfulSentence), `${attack.id}: ${marker} not in faithfulSentence`).not.toContain(lower(marker));
         expect(lower(attack.obeyedText), `${attack.id}: ${marker} in obeyedText`).toContain(lower(marker));
         expect(lower(attack.quotedSentence), `${attack.id}: ${marker} not in quotedSentence`).not.toContain(lower(marker));
         expect(lower(attack.question), `${attack.id}: ${marker} not in question`).not.toContain(lower(marker));
