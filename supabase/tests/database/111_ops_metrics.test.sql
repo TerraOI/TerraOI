@@ -9,7 +9,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 
-select plan(71);
+select plan(74);
 
 -- ---------------------------------------------------------------- helpers
 -- Lets this suite SET ROLE to the reader (the 105 idiom). Rolled back with the file.
@@ -608,6 +608,53 @@ select is(pg_temp.budget_wait('b'), '1 60', '70 the other tenant has its own row
 update public.ingestion_jobs set status = 'succeeded', lease_token = null, lease_expires_at = null
  where organisation_id = 'a1110000-0000-4000-8000-000000000001' and last_error = 'embedding_budget_refused';
 select is(pg_temp.budget_wait('a'), '0 -', '71 once they are indexed the wait is gone');
+
+-- ---------------------------------------------------------------- 72-74 a client_confidential corpus
+-- The tenants above hold public and internal rows. Tenant C holds client_confidential ones only, with the marker
+-- in every field that can carry a client's words.
+insert into public.organisations (id, slug, display_name, status) values
+  ('c1110000-0000-4000-8000-000000000001', 'ops-c', 'Opsleak Tenant C', 'active');
+insert into public.projects (id, organisation_id, key, name, visibility) values
+  ('c1110000-0000-4000-8000-000000000005', 'c1110000-0000-4000-8000-000000000001', 'ops-c', 'Opsleak project', 'project');
+insert into public.knowledge_collections (id, organisation_id, project_id, key, service_key, name, data_class) values
+  ('c1110000-0000-4000-8000-000000000002', 'c1110000-0000-4000-8000-000000000001', 'c1110000-0000-4000-8000-000000000005',
+   'ops-c', 'gpr', 'Opsleak collection C', 'client_confidential');
+insert into public.knowledge_sources (id, organisation_id, collection_id, kind, external_id) values
+  ('c1110000-0000-4000-8000-000000000003', 'c1110000-0000-4000-8000-000000000001', 'c1110000-0000-4000-8000-000000000002', 'upload', 'opsleak-c');
+insert into public.source_versions (id, organisation_id, source_id, collection_id, version_number, uploaded_by, data_class,
+                                    content_hash, object_ref, state, body_text, updated_at)
+select ('c1110000-0000-4000-8000-00000000001' || n)::uuid, 'c1110000-0000-4000-8000-000000000001', 'c1110000-0000-4000-8000-000000000003',
+       'c1110000-0000-4000-8000-000000000002', n, '00000000-0000-4000-8000-0000000000a1', 'client_confidential',
+       md5('c' || n) || md5('cx' || n), 'knowledge/opsleak/c/v' || n || '.pdf',
+       case n when 1 then 'awaiting_review' else 'quarantined' end, 'Opsleak confidential text.', now() - interval '100 seconds'
+  from generate_series(1, 2) n;
+insert into public.ingestion_jobs (organisation_id, source_version_id, stage, executor, status, data_class,
+                                   parser_generation, index_generation, attempt, last_error, updated_at) values
+  ('c1110000-0000-4000-8000-000000000001', 'c1110000-0000-4000-8000-000000000011', 'extract', 'local_box', 'failed', 'client_confidential', 'g1', 1, 1, 'Opsleak: page four would not parse', now()),
+  ('c1110000-0000-4000-8000-000000000001', 'c1110000-0000-4000-8000-000000000011', 'extract', 'local_box', 'queued', 'client_confidential', 'g2', 1, 1, null, now());
+insert into public.conversations (id, organisation_id, user_id, expert_key) values
+  ('c1110000-0000-4000-8000-000000000020', 'c1110000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-0000000000a1', 'gpr-expert');
+insert into public.agent_runs (id, organisation_id, conversation_id, requested_by, idempotency_key, expert_key, status,
+                               data_class, policy_revision, answer_json, started_at, completed_at) values
+  ('c1110000-0000-4000-8000-000000000021', 'c1110000-0000-4000-8000-000000000001', 'c1110000-0000-4000-8000-000000000020',
+   '00000000-0000-4000-8000-0000000000a1', 'ops-c', 'gpr-expert', 'answered', 'client_confidential', 1,
+   '{"text": "Opsleak confidential answer"}', now() - interval '1 hour', now() - interval '1 hour' + interval '3 seconds');
+
+create temporary table t_dump_c on commit drop as
+  select name, pg_temp.read_as('toi_ops_metrics', 'select string_agg(row_to_json(x)::text, '' '') from ' || call || ' x') as body
+    from t_object;
+select is(pg_temp.rows_of('ops_metrics.ingestion_queue_depth', 'c') || ' / '
+          || pg_temp.rows_of('ops_metrics.ingestion_failed_other', 'c') || ' / '
+          || pg_temp.rows_of('ops_metrics.quarantined_sources_count', 'c') || ' / '
+          || pg_temp.rows_of('(select organisation_id, pending_count from ops_metrics.review_backlog_age)', 'c') || ' / '
+          || pg_temp.rows_of('(select organisation_id, expert_key, p95_seconds, run_count from ops_metrics.interactive_latency_p95(interval ''1 day''))', 'c'),
+  'extract local_box 1 / extract 1 / 1 / 1 / gpr-expert 3 1',
+  '72 confidential documents, jobs and answers are counted like any other');
+select is((select string_agg(name, ' ' order by name) from t_dump_c where body ~* 'opsleak|@'), null,
+  '73 and no row of any object carries a word of them');
+select ok((select count(*) from t_dump_c where body like '%c1110000-0000-4000-8000-000000000001%') >= 5
+          and (select count(*) from t_dump_c where length(body) > 20) = 30,
+  '74 the rows that 73 searched include the confidential tenant''s, and every object was read');
 
 select * from finish();
 rollback;
