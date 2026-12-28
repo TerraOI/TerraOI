@@ -16,6 +16,13 @@ These supersede anything below that disagrees.
 - **Revoked or superseded source.** ADR-0016 returns such a case to reviewers in its source's audience. The list and the case page show the source state, and the page and the handler refuse approval; it can only be rejected. A case whose stored evidence no longer holds (`evidence_outdated`, [ADR-0018](../decisions/0018-eval-case-evidence-binding.md)) is treated the same way here, except that the page advises leaving it for now: once the page can approve with evidence, that is the way back. A withheld case still looks absent, so the page gives it the same answer as an unknown id. That includes a pilot draft whose rated answer cited a source that was later revoked.
 - **No nav entry yet.** Nothing in the app reads whether a member holds `evals.review`; the page is reached at `/evals`. How the shell learns it is part of [#658](https://github.com/TerraOI/TerraOI/issues/658).
 
+## Marking slice (#548, [#1009](https://github.com/TerraOI/TerraOI/issues/1009))
+`/evals/marking` lists the finished pipeline runs, then the cases of one run, then one answer beside its question and expected points, with the mark: correct or not for an answerable case, and the number of unsupported normative claims for every case. `POST /evals/mark` records it. The reads and the rules are [T-312](./T-312-eval-harness.md)'s, in [ADR-0027](../decisions/0027-eval-answer-storage.md).
+- **An answer the lead cannot read** is one fixed sentence without a reason, and has no form. SQL refuses the mark too.
+- **After publication** an answer can still be read for the rest of its 90 days. A mark on the run that the release was published with is refused with a sentence that says why.
+- **A case that was edited or approved again after the run** ([#674](https://github.com/TerraOI/TerraOI/issues/674)) is neither listed nor counted: its question is no longer the one that was answered, and the gate ignores that result. The page reads the list last, so a change while it loads is noticed too.
+- **The numbers count what this lead may read.** A case that is withheld from them (ADR-0016) still needs a mark by someone else.
+
 ## Goal
 The Company1 UAV lead and GPR lead sign in on their tenant host and see **only the candidate eval
 cases their own authorization allows them to see**, each with its question, expected answer points,
@@ -70,6 +77,10 @@ This packet assumes a permission area named by the supervisor and adds no grant 
       the same case is refused or recorded as a conflict, never silently overwritten; a decision posted with a
       forged reviewer, an unknown case type or an answer-point list that names no source is a validation error
       and leaves the case in its previous state
+
+- [x] positive and negative (marking, #548): a lead reads an answer with its citations and marks it, and the saved mark
+      shows after a reload; an answer that cannot be read shows one fixed sentence and no form; a forged tenant or lead,
+      a missing CSRF token, another origin and a broken body are refused — `marking/page.test.tsx`, `marking-http.test.ts`
 
 ## Done evidence
 `pnpm verify`; staging: as the seeded Company1 lead, approve 10 drafted cases and reject 2, edit one and
