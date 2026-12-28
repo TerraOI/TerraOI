@@ -282,10 +282,10 @@ select is((select string_agg(who || ' ' || result, ', ' order by who) || ', diff
              from t_stored),
   'put 3, set 4, differing in: config_version, favicon_asset_id, logo_asset_id',
   '33 both functions store the same brand from the same input, each as a new version with its own files');
-select is((select string_agg(n.nspname || '.' || p.proname, ', ')
+select is((select string_agg(n.nspname || '.' || p.proname, ', ' order by p.proname)
              from pg_proc p join pg_namespace n on n.oid = p.pronamespace
             where p.prosrc ~* '(insert\s+into|update|delete\s+from)\s+public\.tenant_brand(s|_assets)\M'),
-  'toi_control.write_tenant_brand', '34 one function writes the brand tables');
+  'toi_control.erase_organisation_v1, toi_control.write_tenant_brand', '34 one function writes the brand tables, and the erasure of an organization deletes from them (#687)');
 
 -- ---------------------------------------------------------------- 35-42 the other inputs, and the tenant's status
 create temp table t_before_inputs as select pg_temp.brand_state('company1') as state;

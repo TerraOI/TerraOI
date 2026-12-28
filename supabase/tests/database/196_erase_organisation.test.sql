@@ -161,6 +161,8 @@ insert into gateway_config.eval_release_tickets (organisation_id, expert_key, ex
 -- The organization itself.
 insert into public.tenant_brand_assets (id, organisation_id, config_version, name, content_type, byte_size, content) values
   ('19600000-0000-4000-8000-000000000041', '11111111-1111-4111-8111-111111111111', 196, 'logo196.svg', 'image/svg+xml', 5, '<svg>');
+insert into toi_control.tenant_brand_events (organisation_id, config_version, reason, actor_role, requested_by) values
+  ('11111111-1111-4111-8111-111111111111', 1, 'synthetic', 'synthetic', 'synthetic operator');
 insert into public.tenant_brands (organisation_id, mode, display_name, descriptor, tagline, report_owner, email_sender_name, document_prefix, support_label, primary_color, on_primary_color, accent_color, logo_asset_id) values
   ('11111111-1111-4111-8111-111111111111', 'powered', 'Erase196', 'Operational Intelligence', '', 'Erase196', 'Erase196', 'ER196', 'Support', '#0B3D2E', '#FFFFFF', '#0B3D2E', '19600000-0000-4000-8000-000000000041')
 on conflict do nothing;
