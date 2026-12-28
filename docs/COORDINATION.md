@@ -239,7 +239,10 @@ One file per packet under `supabase/tests/database/`. Claim a new number in the 
 | 195 | `195_authority_search` | T-217 ([#708](https://github.com/TerraOI/TerraOI/issues/708); both searches say how authoritative each passage is, and the authority filter works) |
 | 196 | `196_erase_organisation` | T-407 ([#687](https://github.com/TerraOI/TerraOI/issues/687); the owner erases one suspended organization) |
 | 197 | `197_note_ingestion` | T-113 with T-302 ([#535](https://github.com/TerraOI/TerraOI/issues/535); an approved note is indexed, follows the publication policy and is found in search) |
+| 198 | `198_review_authority` | T-217 ([#708](https://github.com/TerraOI/TerraOI/issues/708); a reviewer says how authoritative a source is while deciding on it) |
+| 199 | `199_published_sources` | T-217 ([#708](https://github.com/TerraOI/TerraOI/issues/708); a reviewer lists published documents and changes how authoritative one is) |
 | 200 | `200_reported_down_providers` | T-314 ([#1036](https://github.com/TerraOI/TerraOI/issues/1036); the providers that the newest scheduled check found down, for the chain) |
+| 201 | `201_refusal_reapproval` | T-312 ([#674](https://github.com/TerraOI/TerraOI/issues/674); an eval case that takes no evidence can be approved again after its source changed) |
 
 Five pgTAP traps, the first two of which each cost [#149](https://github.com/TerraOI/TerraOI/pull/149) a full CI round, written down so they stop being tribal knowledge:
 
