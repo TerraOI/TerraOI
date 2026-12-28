@@ -225,6 +225,18 @@ One file per packet under `supabase/tests/database/`. Claim a new number in the 
 | 178 | `178_eval_scoring` | T-312 ([#548](https://github.com/TerraOI/TerraOI/issues/548) part 2; which asker produced a run, the ranks of the expected passages, and the gate on both) |
 | 179 | `179_eval_release_read` | T-312 with T-311 ([#548](https://github.com/TerraOI/TerraOI/issues/548); an eval run reads one release that is not published yet, and chat does not) |
 | 181 | `181_search_access_checks` | T-114 with T-302 ([#1010](https://github.com/TerraOI/TerraOI/pull/1010); a search checks access once per document, whatever join order Postgres picks) |
+| 184 | `184_eval_case_edit` | T-312 ([#674](https://github.com/TerraOI/TerraOI/issues/674); a reviewer's edit of an eval case applies, and a decision names the revision it read) |
+| 185 | `185_archived_projects` | T-214 ([#630](https://github.com/TerraOI/TerraOI/issues/630); an archived project is invisible and closed, and opens again when it is restored) |
+| 186 | `186_project_member_reads` | T-202 ([#559](https://github.com/TerraOI/TerraOI/issues/559); the scoped reads behind the project members page) |
+| 187 | `187_source_opens` | T-214 with T-203 ([#556](https://github.com/TerraOI/TerraOI/issues/556); one record for each time a reader is given a cited file) |
+| 188 | `188_owner_tenant_brand` | T-103 ([#560](https://github.com/TerraOI/TerraOI/issues/560); the owner sets a tenant's brand, by the same checks as the tenant's own form) |
+| 189 | `189_review_file_open` | T-213 with T-205 ([#848](https://github.com/TerraOI/TerraOI/issues/848); a reviewer opens the uploaded file of a waiting document, and it is recorded) |
+| 190 | `190_review_hidden_cells` | T-212 with T-205 ([#463](https://github.com/TerraOI/TerraOI/issues/463); the review page says which text comes from hidden spreadsheet cells) |
+| 191 | `191_erase_conversation` | T-407 ([#687](https://github.com/TerraOI/TerraOI/issues/687); the owner erases one conversation) |
+| 192 | `192_erase_document` | T-407 ([#687](https://github.com/TerraOI/TerraOI/issues/687); the owner erases one document) |
+| 194 | `194_erase_person` | T-407 ([#687](https://github.com/TerraOI/TerraOI/issues/687); the owner erases one person from one organization) |
+| 196 | `196_erase_organisation` | T-407 ([#687](https://github.com/TerraOI/TerraOI/issues/687); the owner erases one suspended organization) |
+| 197 | `197_note_ingestion` | T-113 with T-302 ([#535](https://github.com/TerraOI/TerraOI/issues/535); an approved note is indexed, follows the publication policy and is found in search) |
 
 Five pgTAP traps, the first two of which each cost [#149](https://github.com/TerraOI/TerraOI/pull/149) a full CI round, written down so they stop being tribal knowledge:
 

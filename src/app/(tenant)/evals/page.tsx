@@ -1,7 +1,9 @@
 import { headers } from "next/headers";
+import Link from "next/link";
 import { redirect } from "next/navigation";
 
 import { CaseList, CaseNotice } from "@/components/evals/case-list";
+import styles from "@/components/forms/forms.module.css";
 import { chatEnv, DEV_HOST_OPTIONS, readChatPageState } from "@/platform/chat/adapters";
 import { listEvalCasesForReview } from "@/platform/evals/eval-case-review";
 import { LOGIN_PATH } from "@/platform/identity/http-response";
@@ -22,5 +24,13 @@ export default async function EvalCasesPage() {
   if (state.accessToken === null) return <CaseNotice message={SAFE_FAILURE_MESSAGE.backend_failure} />;
 
   const listed = await listEvalCasesForReview(state.context, state.accessToken, null, evalRpcDeps(env));
-  return listed.ok ? <CaseList cases={listed.cases} userId={state.context.userId} /> : <CaseNotice message={listed.employeeMessage} />;
+  if (!listed.ok) return <CaseNotice message={listed.employeeMessage} />;
+  return (
+    <>
+      <Link className={styles.backLink} href="/evals/marking">
+        Mark the answers of an eval run
+      </Link>
+      <CaseList cases={listed.cases} userId={state.context.userId} />
+    </>
+  );
 }

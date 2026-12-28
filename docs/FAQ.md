@@ -116,6 +116,10 @@ Source: PR #1 · Date: 2026-11-05 · Applies to: Lane 1
 
 ## Tenancy and access
 
+### FAQ-0036: Someone is invited as `user@example.test` and signs in as `User@Example.test`. Is that the same person?
+**Answer:** Yes. Both spellings become one address (`canonicalEmail`: trimmed, lower case) before any comparison, so they reach the same invited membership, and never a second one. The claim still needs the address to be verified by the sign-in provider, and it still fails on another tenant. **Why:** an invite binds to a normalized email (plan §4.2), and `profiles.email` only accepts the normalized form.
+Source: #42 · Date: 2026-12-28 · Applies to: Lane 1, T-102, T-201
+
 ### FAQ-0035: What does a stored chat answer prove?
 **Answer:** That the server committed exactly that answer to the run audit before it was stored. `run_audit.commit_run_v1` stores the SHA-256 of the final answer, and `chat_complete_run_v1` refuses (`42501`) an answer whose SHA-256 differs. A member can call `chat_complete_run_v1`, but not the commit. Three limits:
 - **It does not prove that the answer is right.** That is the verifier's job.

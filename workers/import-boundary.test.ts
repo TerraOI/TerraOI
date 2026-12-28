@@ -1,6 +1,8 @@
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { join, relative } from "node:path";
+import { dirname, join, relative } from "node:path";
+
+import ts from "typescript";
 
 import { describe, expect, it } from "vitest";
 
@@ -78,6 +80,94 @@ function filesMentioning(files: string[], needles: string[]): string[] {
     return needles.some((needle) => text.includes(needle));
   });
 }
+
+/** The files of this repository that `file` loads when it runs. Type-only imports load nothing. */
+function runtimeImports(file: string): string[] {
+  const source = ts.createSourceFile(file, read(file), ts.ScriptTarget.Latest, true);
+  const loaded: string[] = [];
+  const add = (specifier: ts.Node | undefined) => {
+    if (specifier === undefined || !ts.isStringLiteralLike(specifier)) return;
+    const path = specifier.text.startsWith("@/")
+      ? `src/${specifier.text.slice(2)}`
+      : specifier.text.startsWith(".")
+        ? join(dirname(file), specifier.text).replaceAll("\\", "/")
+        : null;
+    if (path === null) return; // a package
+    const found = [path, `${path}.ts`, `${path}/index.ts`].find((p) => existsSync(join(ROOT, p)) && statSync(join(ROOT, p)).isFile());
+    if (found === undefined) throw new Error(`${file} imports ${specifier.text}, which this scan cannot find`);
+    loaded.push(found);
+  };
+  const typesOnly = (names: ts.NodeArray<ts.ImportSpecifier | ts.ExportSpecifier>) =>
+    names.length > 0 && names.every((name) => name.isTypeOnly);
+  const visit = (node: ts.Node): void => {
+    if (ts.isImportDeclaration(node)) {
+      const clause = node.importClause;
+      const named = clause?.namedBindings;
+      const types =
+        clause?.isTypeOnly === true ||
+        (clause?.name === undefined && named !== undefined && ts.isNamedImports(named) && typesOnly(named.elements));
+      if (!types) add(node.moduleSpecifier);
+    } else if (ts.isExportDeclaration(node)) {
+      const named = node.exportClause;
+      if (!node.isTypeOnly && !(named !== undefined && ts.isNamedExports(named) && typesOnly(named.elements))) add(node.moduleSpecifier);
+    } else if (ts.isCallExpression(node) && (node.expression.kind === ts.SyntaxKind.ImportKeyword || node.expression.getText() === "require")) {
+      add(node.arguments[0]);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(source);
+  return loaded;
+}
+
+/** Everything `entry` loads, directly or through another file. */
+function loadedBy(entry: string): Set<string> {
+  const seen = new Set<string>();
+  const queue = [entry];
+  for (let file = queue.pop(); file !== undefined; file = queue.pop()) {
+    if (seen.has(file)) continue;
+    seen.add(file);
+    queue.push(...runtimeImports(file));
+  }
+  return seen;
+}
+
+describe("#1036: the provider keys are in this Worker for the health check only", () => {
+  const CHECK = "workers/provider-health.ts";
+  const ENTRY = "workers/object-url-entrypoint.ts";
+  const GATEWAY = "src/platform/gateway/";
+  const workerFiles = filesUnder(WORKER_ROOT);
+
+  it("no Worker file reads a provider key by name", () => {
+    const names = ["TOI_CLAUDE_API_KEY", "TOI_DEEPSEEK_API_KEY", "TOI_OPENROUTER_API_KEY", "TOI_LOCAL_BOX_", "TOI_WORKERS_AI_TOKEN"];
+    expect(filesMentioning(workerFiles, names)).toEqual([]);
+  });
+
+  it("only the cron tick loads the check, and only the check loads the probes", () => {
+    const loading = (target: string) => workerFiles.filter((file) => runtimeImports(file).includes(target));
+    expect(loading(CHECK)).toEqual(["workers/scheduled.ts"]);
+    expect(loading(`${GATEWAY}provider-probes.ts`)).toEqual([CHECK]);
+  });
+
+  it("the check loads nothing that can call a model", () => {
+    const loaded = [...loadedBy(CHECK)].filter((file) => file.startsWith(GATEWAY));
+    expect(loaded).toContain(`${GATEWAY}provider-probes.ts`);
+    for (const caller of ["adapters.ts", "call.ts", "embed.ts", "production-bundle.ts", "verifier-pass2.ts"]) {
+      expect(existsSync(join(ROOT, GATEWAY, caller)), caller).toBe(true);
+      expect(loaded, caller).not.toContain(GATEWAY + caller);
+    }
+  });
+
+  it("the rest of the Worker reaches the gateway for index embeddings only, never for a model call", () => {
+    const direct = workerFiles
+      .filter((file) => file !== CHECK)
+      .flatMap((file) => runtimeImports(file).filter((path) => path.startsWith(GATEWAY)).map((path) => `${file} loads ${path}`));
+    expect(direct.sort()).toEqual([`workers/index-pull.ts loads ${GATEWAY}embed.ts`, `workers/scheduled.ts loads ${GATEWAY}embed.ts`]);
+    const all = loadedBy(ENTRY);
+    expect(all).toContain(CHECK);
+    expect(all).not.toContain(`${GATEWAY}call.ts`);
+    expect(all).not.toContain(`${GATEWAY}production-bundle.ts`);
+  });
+});
 
 describe("ADR-0011: the object-bytes boundary", () => {
   it("ships the one signing module and the two worker entry points this packet owns", () => {

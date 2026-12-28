@@ -9,9 +9,9 @@ import { SESSION_COOKIE_BASE, issueSession } from "@/platform/identity/session";
 import { createTokenCipher, type SessionStore, type StoredSession } from "@/platform/identity/session-store";
 import type { FetchImpl } from "@/platform/tenancy/tenant-rpc";
 
-import { CASE_ID, EARLIER_APPROVAL, ORG, REVIEWER, AUTHOR, VERSION_ID, detailRow } from "./review-fixtures";
+import { AUTHOR, CASE_ID, EARLIER_APPROVAL, NO_CITATION, ORG, REVIEWER, VERSION_ID, detailRow } from "./review-fixtures";
 import { POST } from "./decide/route";
-import { decisionHttpDeps, handleDecisionPost } from "./review-http";
+import { decisionHttpDeps, handleDecisionPost, MAX_DECISION_BODY_BYTES } from "./review-http";
 
 // POST /evals/decide through the real session reader, the real CSRF check and the real RPC clients;
 // only the database behind PostgREST is faked. Synthetic ids, keys and tokens only.
@@ -46,7 +46,21 @@ function memoryStore(): SessionStore {
 
 type Reply = { status?: number; body: unknown };
 
-async function setup(options: { read?: Reply; decide?: Reply; membership?: "active" | "suspended" } = {}) {
+const CHUNK = "81000000-0000-4000-8000-000000000004";
+const PASSAGE = "Grid four was flown in two passes.\r\nThe wind stayed below the limit.";
+const passageRow = (overrides: Record<string, unknown> = {}) => ({
+  o_file_name: "synthetic-survey.pdf",
+  o_version_number: 2,
+  o_chunk_id: CHUNK,
+  o_chunk_index: 4,
+  o_next_index: null,
+  o_locator: { page: 1 },
+  o_body_text: PASSAGE,
+  o_data_class: "client_confidential",
+  ...overrides,
+});
+
+async function setup(options: { read?: Reply; decide?: Reply; passage?: Reply; approve?: Reply; membership?: "active" | "suspended" } = {}) {
   const store = memoryStore();
   const accessToken = fakeJwt(REVIEWER);
   const issued = await issueSession({
@@ -83,7 +97,13 @@ async function setup(options: { read?: Reply; decide?: Reply; membership?: "acti
       authorization: (init?.headers as Record<string, string>).authorization,
     });
     const reply =
-      rpc === "get_eval_case_review_v1" ? (options.read ?? { body: [detailRow()] }) : (options.decide ?? { body: null });
+      rpc === "get_eval_case_review_v1"
+        ? (options.read ?? { body: [detailRow(NO_CITATION)] })
+        : rpc === "read_eval_source_chunks_v1"
+          ? (options.passage ?? { body: [passageRow()] })
+          : rpc === "approve_eval_case_with_evidence_v1"
+            ? (options.approve ?? { body: null })
+            : (options.decide ?? { body: null });
     return new Response(JSON.stringify(reply.body), { status: reply.status ?? 200 });
   };
   const cookie = `${cookieName(SESSION_COOKIE_BASE, true)}=${issued.sessionId}`;
@@ -111,7 +131,8 @@ async function setup(options: { read?: Reply; decide?: Reply; membership?: "acti
     return { status: response.status, body: (await response.json()) as { ok: boolean; error?: string; message?: string } };
   };
   const decided = () => calls.filter((call) => call.rpc === "review_eval_case_v1");
-  return { post, cookie, calls, decided, accessToken };
+  const approved = () => calls.filter((call) => call.rpc === "approve_eval_case_with_evidence_v1");
+  return { post, cookie, calls, decided, approved, accessToken };
 }
 
 const APPROVE = { caseId: CASE_ID, decision: "approve" };
@@ -162,7 +183,7 @@ describe("POST /evals/decide", () => {
     const h = await setup();
     expect((await h.post(APPROVE, { origin: "https://company2.terraoi.app" })).status).toBe(403);
     expect((await h.post(APPROVE, { "content-type": "text/plain" })).status).toBe(415);
-    expect((await h.post(`{"pad":"${"x".repeat(64 * 1024)}"}`)).status).toBe(413);
+    expect((await h.post(`{"pad":"${"x".repeat(MAX_DECISION_BODY_BYTES)}"}`)).status).toBe(413);
     expect((await h.post("{not json")).status).toBe(422);
     expect(h.calls).toHaveLength(0);
   });
@@ -250,6 +271,7 @@ describe("POST /evals/decide", () => {
   const pilot = { rating: "suggest_correction", correction: "Synthetic" };
   it.each<[string, Record<string, unknown>, string]>([
     ["an F34 draft that needs a citation", { payload: noEvidence }, "evidence_missing"],
+    ["one that already holds evidence, which SQL refuses too", {}, "evidence_missing"],
     ["one with no evidence key", { payload: { ...base, expectedEvidence: undefined } }, "evidence_missing"],
     ["one that does not say whether it needs a citation", { payload: { ...noEvidence, citationRequired: undefined } }, "invalid_when_approved"],
     ["a refusal that still claims to need a citation", { payload: { ...refusal, citationRequired: true } }, "citation_flag_wrong"],
@@ -333,6 +355,97 @@ describe("POST /evals/decide", () => {
     expect([refused.status, refused.body.error]).toEqual([409, "edit_not_applied"]);
     expect(refused.body.message).not.toContain("already has a decision");
     expect(h.decided()).toHaveLength(0);
+  });
+
+  const QUOTE = { sourceVersionId: VERSION_ID, chunkId: CHUNK, quotedText: "flown in two passes.\r\nThe wind" };
+  const WITH_EVIDENCE = { ...APPROVE, evidence: [QUOTE] };
+  const needsEvidence = detailRow({ payload: noEvidence });
+
+  it("approves with evidence as the signed-in user, and sends only ids and quotes (ADR-0018)", async () => {
+    const h = await setup({ read: { body: [needsEvidence] } });
+    expect(await h.post(WITH_EVIDENCE)).toEqual({ status: 200, body: { ok: true } });
+    expect(h.approved()).toEqual([
+      {
+        rpc: "approve_eval_case_with_evidence_v1",
+        body: { p_organisation_id: ORG, p_case_id: CASE_ID, p_evidence: [QUOTE] },
+        authorization: `Bearer ${h.accessToken}`,
+      },
+    ]);
+    expect(h.decided()).toHaveLength(0);
+  });
+
+  it.each(["superseded", "evidence_outdated"])("approves an approved case again with new evidence when its source state is %s", async (source_state) => {
+    const h = await setup({ read: { body: [detailRow({ ...EARLIER_APPROVAL, source_state })] } });
+    expect((await h.post(WITH_EVIDENCE)).status).toBe(200);
+    expect(h.approved()).toHaveLength(1);
+  });
+
+  it("takes ten quotes of the longest length, in the characters that take the most room", async () => {
+    // JSON writes this character as six bytes, more than any other a passage can hold.
+    const quotedText = "\u0001".repeat(3999) + "x";
+    const h = await setup({ read: { body: [needsEvidence] }, passage: { body: [passageRow({ o_body_text: quotedText })] } });
+    expect((await h.post({ ...WITH_EVIDENCE, evidence: Array(10).fill({ ...QUOTE, quotedText }) })).status).toBe(200);
+    expect(h.approved()).toHaveLength(1);
+  });
+
+  it.each<[string, Record<string, unknown>]>([
+    ["a forged span", { evidence: [{ ...QUOTE, span: { startChar: 0, endChar: 4 } }] }],
+    ["a forged data class", { evidence: [{ ...QUOTE, dataClass: "public" }] }],
+    ["a forged class beside the evidence", { dataClass: "public" }],
+    ["a forged reviewer", { reviewerId: AUTHOR }],
+    ["no quotes", { evidence: [] }],
+    ["eleven quotes", { evidence: Array(11).fill(QUOTE) }],
+    ["a quote over the limit", { evidence: [{ ...QUOTE, quotedText: "x".repeat(4001) }] }],
+    ["a blank quote", { evidence: [{ ...QUOTE, quotedText: " \u200b" }] }],
+    ["evidence with a rejection", { decision: "reject", reason: "Synthetic" }],
+  ])("refuses %s as a validation error and reads nothing", async (_label, extra) => {
+    const h = await setup({ read: { body: [needsEvidence] } });
+    const refused = await h.post({ ...WITH_EVIDENCE, ...extra });
+    expect([refused.status, refused.body.error]).toEqual([422, "invalid"]);
+    expect(h.calls).toHaveLength(0);
+  });
+
+  it("checks the CSRF token before it reads a case or a passage", async () => {
+    const h = await setup();
+    const refused = await h.post({ ...WITH_EVIDENCE, csrfToken: "forged" });
+    expect([refused.status, refused.body.error]).toEqual([403, "csrf_invalid"]);
+    expect(refused.body.message).toMatch(/quotes/);
+    expect(h.calls).toHaveLength(0);
+  });
+
+  it.each<[string, Record<string, unknown>, number, string]>([
+    ["the reviewer's own draft", { created_by: REVIEWER }, 403, "own_draft"],
+    ["a case that already has a decision", { ...EARLIER_APPROVAL, last_review_decision: "reject" }, 409, "already_decided"],
+    ["a case whose source was revoked", { source_state: "revoked" }, 422, "source_not_current"],
+    ["a case that expects a refusal", { payload: refusal }, 422, "takes_no_evidence"],
+    ["a pilot case", { origin: "pilot", payload: pilot }, 422, "takes_no_evidence"],
+    ["a case the format would refuse", { payload: { ...noEvidence, expectedClaimTypes: ["source_fact", "source_fact"] } }, 422, "invalid_when_approved"],
+  ])("refuses evidence for %s and saves nothing", async (_label, overrides, status, code) => {
+    const h = await setup({ read: { body: [detailRow(overrides)] } });
+    const refused = await h.post(WITH_EVIDENCE);
+    expect([refused.status, refused.body.error]).toEqual([status, code]);
+    expect(h.calls.map((call) => call.rpc)).toEqual(["get_eval_case_review_v1"]);
+  });
+
+  it("names the quote that is not in its passage, and sends no approval", async () => {
+    const h = await setup({ read: { body: [needsEvidence] } });
+    const refused = await h.post({ ...WITH_EVIDENCE, evidence: [QUOTE, { ...QUOTE, quotedText: "three passes" }] });
+    expect([refused.status, refused.body.error]).toEqual([422, "quote_not_found"]);
+    expect(refused.body.message).toMatch(/^Quote 2: .*Nothing was saved\.$/);
+    expect(h.approved()).toHaveLength(0);
+  });
+
+  it.each<[string, Reply, number, string, RegExp]>([
+    ["no permission or a passage they may not cite", { status: 403, body: { code: "42501", message: "relation eval_cases" } }, 403, "not_permitted", /permission.*Nothing was saved/],
+    ["a source revoked since the read", { status: 400, body: { code: "23514", message: "relation eval_cases" } }, 422, "source_revoked", /revoked.*Nothing was saved/],
+    ["evidence that does not fit", { status: 400, body: { code: "22023", message: "relation eval_cases" } }, 422, "not_accepted", /not accepted.*Nothing was saved/],
+    ["an outage", { status: 500, body: { message: "relation eval_cases" } }, 503, "unavailable", /quotes.*another tab/],
+  ])("tells %s apart, with no database detail", async (_label, approve, status, code, message) => {
+    const h = await setup({ read: { body: [needsEvidence] }, approve });
+    const refused = await h.post(WITH_EVIDENCE);
+    expect([refused.status, refused.body.error]).toEqual([status, code]);
+    expect(refused.body.message).toMatch(message);
+    expect(refused.body.message).not.toMatch(/eval_cases|typed a reason/);
   });
 
   it("wires the route to the bindings: PostgREST under /rest/v1, and no session without them", async () => {

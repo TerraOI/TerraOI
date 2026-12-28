@@ -80,8 +80,15 @@ describe("the SQL publication gate and evaluatePublishGate (F36, §14.1)", () =>
     );
   });
 
-  it("keeps the unrecorded claim count null and grants no role execute on the gate (#817)", () => {
-    expect(newestBody("toi_control.eval_run_unsupported_claims_v1(")).toMatch(/select null::bigint/);
+  it("counts unsupported claims over exactly the cases the gate counts (#548)", () => {
+    const counted = (signature: string) =>
+      /where c\.status = 'approved'[\s\S]*?and m\.status = 'active'\s*\)/.exec(newestBody(signature))?.[0];
+    const gate = counted("toi_control.expert_publish_gate_v1(");
+    expect(gate).toContain("m.user_id = c.approved_by");
+    expect(counted("toi_control.eval_run_unsupported_claims_v1(")).toBe(gate);
+  });
+
+  it("grants no role execute on the gate (#817)", () => {
     const grants = readdirSync(MIGRATIONS)
       .filter((name) => name.endsWith(".sql"))
       .map((name) => readFileSync(join(MIGRATIONS, name), "utf8"))
