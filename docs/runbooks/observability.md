@@ -60,7 +60,7 @@ Every metric declares the relation and columns it reads (`sourceColumns`), and a
 | `public.outbox_events` (T-111, T-211) | `outbox_unprocessed_depth`, `outbox_oldest_lag` (event types in `job_api.dispatched_events` only) |
 | `public.run_audit_attempts`, `public.run_audit_commits` (T-313 F22) | the SQL objects exist for `fallback_rate` (by `outcome`), `misconfigured_call_count` (`outcome = 'invalid_request'`), `budget_refused_runs` (`refusal_marker = 'budget_exhausted'`: budget refused a call of this run, which may still have delivered a `partial` answer, [#922](https://github.com/TerraOI/TerraOI/issues/922); a run withheld by the final access check is `permission_denied` instead) and `authz_anomaly_count` (`refusal_marker = 'permission_denied'`); none reads a value yet, see the next table |
 | `public.budget_reservations`, `public.budget_accounts` (T-313 F19) | `budget_reservation_failure` (state `ambiguous`), `cost_per_answered_question` (units, not currency), `free_allowance_burn`, `paid_tier_share`, `per_tenant_fairness` |
-| `public.provider_health` (T-116, T-314 writer) | `provider_availability`, `local_box_uptime` |
+| `public.provider_health` (T-116, T-314 writer) | `provider_availability`, `local_box_uptime`. The extraction Worker's cron writes one row a minute for each configured provider ([#1036](https://github.com/TerraOI/TerraOI/issues/1036)). A provider with no key has no row, so it is in neither metric |
 | `public.eval_results` + `eval_runs` (T-312) | `eval_score_by_tier` (per `chain_config.compose`), `expert_usefulness` (per `expert_key`) |
 | `toi_control.lifecycle_switches` (T-304) | `switch_state_age` |
 
@@ -115,7 +115,7 @@ A rule with no threshold reports `threshold_unset` and **stays enabled for the n
 |---|---|---|---|
 | 1 | Queue age by stage and executor | `ingestion_queue_oldest_age`, `ingestion_queue_depth` | `AGENT` defines; `OWNER` picks the product |
 | 2 | Stuck, dead-letter and other failures | `reconciler_findings` (T-211's `job_api.reconciler_findings`), `ingestion_failed_not_replayed` (dead letter per #99 / ADR-0005 §10b), `ingestion_failed_other`, `ingestion_lease_expired_count`, `ingestion_attempt_pressure` | `AGENT` defines; **replay** under a new parser generation is T-405's own (#99 / ADR-0005 §10b), deferred past M1 |
-| 3 | Box health | `local_box_uptime` (`provider_health`, T-314) + `extract_stage_age_local_box` (in-flight only) | `AGENT` defines; `OWNER` runs the probe |
+| 3 | Box health | `local_box_uptime` (`provider_health`, T-314) + `extract_stage_age_local_box` (in-flight only) | `AGENT` defines; the extraction Worker's cron runs the probe ([#1036](https://github.com/TerraOI/TerraOI/issues/1036)) once the `OWNER` has set its secrets ([T-004](../tasks/T-004-infrastructure.md)) |
 | 4 | Corpus freshness and pinned generation | `collection_freshness_age` (owed: criticality), `quarantined_sources_count`, `published_generation_pinned` (`status='active'`), `index_generation_publish_lag` (`status='building'`) | `AGENT` defines |
 | 5 | Model chain per provider × task class | measurable: availability, eval score by tier, cost per answered question, free-allowance burn, paid-tier share, fairness, expert usefulness; owed (run-audit writer): fallback rate; owed (needs-contract on the run audit): latency, verification pass rate, fallback rate by task class; owed (post-M1): stale saved answers | `AGENT` defines |
 | 6 | Review backlog | `review_backlog_age` | `AGENT` defines |

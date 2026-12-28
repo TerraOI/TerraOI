@@ -55,6 +55,7 @@ describe("ExtractionWorker.scheduled (#170 cron)", () => {
       { stage: "extract", kind: "scheduled_skip", reason: "job_db_unbound" },
       { stage: "index", kind: "scheduled_skip", reason: "index_embed_unwired" },
       { stage: "publish", kind: "scheduled_skip", reason: "job_db_unbound" },
+      { stage: "health", kind: "scheduled_skip", reason: "config_db_unbound" },
     ]);
   });
 
