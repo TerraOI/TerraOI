@@ -5,7 +5,21 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { contextFor } from "@/platform/chat/chat-fixtures";
 import { verifySessionCsrfToken } from "@/platform/identity/csrf";
 
-import { AUTHOR, CASE_ID, EARLIER_APPROVAL, EVIDENCE, NO_CITATION, ORG, REVIEWER, VERSION_ID, detailRow, listRow } from "./review-fixtures";
+import {
+  AUTHOR,
+  CASE_ID,
+  EARLIER_APPROVAL,
+  EVIDENCE,
+  NEW_VERSION_ID,
+  NO_CITATION,
+  ORG,
+  REFUSAL,
+  REVIEWER,
+  VERSION_ID,
+  currentSourceRow,
+  detailRow,
+  listRow,
+} from "./review-fixtures";
 
 const SECRET = "synthetic-signing-secret-0123456789abcdef";
 const readChatPageState = vi.fn();
@@ -72,7 +86,7 @@ describe("/evals", () => {
     ["current", "Source is current"],
     ["superseded", "Source replaced by a newer version"],
     ["revoked", "Source revoked"],
-    ["evidence_outdated", "Attached evidence does not hold now"],
+    ["evidence_outdated", "Data class or evidence does not fit now"],
   ])("shows source state %s in plain words, on the list and on the case", async (source_state, label) => {
     fetchMock.mockResolvedValue(reply([listRow({ source_state })]));
     render(await EvalCasesPage());
@@ -293,6 +307,71 @@ describe("/evals/[caseId]", () => {
     expect(screen.queryByRole("button", { name: "Approve" })).toBeNull();
     expect(screen.getByRole("button", { name: "Reject" })).toBeTruthy();
     expect(screen.queryByRole("link", { name: "Choose evidence" }) !== null).toBe(source_state !== "revoked");
+  });
+
+  describe("a case that takes no evidence, after its source changed (ADR-0018)", () => {
+    const answerWith = (row: Record<string, unknown>, sources: Response | (() => Response)) =>
+      fetchMock.mockImplementation(async (url: string) => {
+        if (url.endsWith("/get_eval_case_review_v2")) return reply([detailRow({ ...REFUSAL, ...EARLIER_APPROVAL, ...row })]);
+        if (url.endsWith("/list_eval_case_current_sources_v1")) return typeof sources === "function" ? sources() : sources;
+        if (url === "/evals/decide") return reply({ ok: true });
+        return reply({
+          fileName: "synthetic-survey.pdf",
+          versionNumber: 2,
+          passages: [{ chunkId: NEW_VERSION_ID, chunkIndex: 0, page: 1, section: null, table: null, text: "<b>Synthetic</b> text.", dataClass: "internal" }],
+          nextIndex: 7,
+        });
+      });
+    const sentTo = (url: string) =>
+      fetchMock.mock.calls.filter((call) => call[0] === url).map((call) => JSON.parse(String((call[1] as RequestInit).body)));
+
+    it("offers the current version to read, and approves the case for exactly that one", async () => {
+      answerWith({ source_state: "superseded" }, reply([currentSourceRow()]));
+      render(await casePage());
+      expect(document.body.textContent).toContain("synthetic-survey.pdf, version 2");
+      fireEvent.click(screen.getByRole("button", { name: "Read synthetic-survey.pdf, version 2" }));
+      const heading = await screen.findByRole("heading", { name: "synthetic-survey.pdf, version 2" });
+      await waitFor(() => expect(document.activeElement).toBe(heading));
+      expect(document.body.textContent).toContain("<b>Synthetic</b> text.");
+      fireEvent.click(screen.getByRole("button", { name: "Next part" }));
+      await waitFor(() => expect(sentTo(`/evals/${CASE_ID}/evidence/passages`)).toHaveLength(2));
+      expect(sentTo(`/evals/${CASE_ID}/evidence/passages`)).toEqual([
+        { action: "open", sourceVersionId: NEW_VERSION_ID, start: { fromIndex: 0 } },
+        { action: "open", sourceVersionId: NEW_VERSION_ID, start: { fromIndex: 7 } },
+      ]);
+      fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+      expect(await screen.findByText("Approved.")).toBeTruthy();
+      expect(sentTo("/evals/decide")).toEqual([
+        { csrfToken: expect.any(String), caseId: CASE_ID, revision: 3, decision: "approve", sourceVersionIds: [NEW_VERSION_ID] },
+      ]);
+    });
+
+    it("says that a raised class ended the approval, not that evidence did", async () => {
+      answerWith({ source_state: "evidence_outdated" }, reply([currentSourceRow()]));
+      render(await casePage());
+      expect(document.body.textContent).toContain("no longer counts, because the data class of its source is now higher");
+      expect(document.body.textContent).not.toMatch(/evidence attached/);
+    });
+
+    it("offers no approval when no version is published, and still a rejection", async () => {
+      answerWith({ source_state: "superseded" }, reply([]));
+      render(await casePage());
+      expect(screen.getByText(/has no published version that you can read/)).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "Approve" })).toBeNull();
+      expect(screen.getByRole("button", { name: "Reject" })).toBeTruthy();
+    });
+
+    it("offers nothing to approve to the author", async () => {
+      answerWith({ source_state: "superseded", created_by: REVIEWER }, reply([currentSourceRow()]));
+      render(await casePage());
+      expect(screen.queryByRole("button", { name: /Approve|Read/ })).toBeNull();
+    });
+
+    it("shows no decision when the current versions cannot be read", async () => {
+      answerWith({ source_state: "superseded" }, reply({}, 500));
+      render(await casePage());
+      expect(screen.queryByRole("button")).toBeNull();
+    });
   });
 
   it("shows the latest review and offers no second decision", async () => {
