@@ -1,21 +1,21 @@
 # T-407 Erasure: one document, one conversation, one person, one organization
 
 Lane: shared · Week: 4 · Protected: yes (`supabase/migrations/`) · Depends on: T-104, T-213, T-313 (merged)
-Status: in progress (wyuinline): the conversation, the document and the person are built ([#687](https://github.com/TerraOI/TerraOI/issues/687)); the organization is open
+Status: in progress (wyuinline): all four cases are built ([#687](https://github.com/TerraOI/TerraOI/issues/687)); the staging runs are open
 Plan refs: §7.5, §9.4; F14, F22
 
 ## Goal
 The owner can erase stored data for good, with a record of each erasure and no way around it. The owner ruled on [#687](https://github.com/TerraOI/TerraOI/issues/687) (2026-12-24) that this must be merged before any real customer data is loaded.
 
 ## Owns (may edit)
-- one migration for each case, and their pgTAP suites (`191_erase_conversation`, `192_erase_document`, `194_erase_person`)
+- one migration for each case, and their pgTAP suites (`191_erase_conversation`, `192_erase_document`, `194_erase_person`, `196_erase_organisation`)
 - `docs/runbooks/erasure.md`, `docs/decisions/0029-erasure.md`
 
 ## Must not edit
 - merged migrations; read policies; the review and publication functions, except the guards named in ADR-0029
 
 ## Contract
-[ADR-0029](../decisions/0029-erasure.md). `toi_control.erase_conversation_v1(p_organisation_id uuid, p_conversation_id uuid, p_reason text, p_requested_by text) returns uuid`, and `toi_control.erase_document_v1(p_organisation_id uuid, p_source_id uuid, p_reason text, p_requested_by text) returns table (o_erasure_id uuid, o_state text, o_files_to_delete text[])`, and `toi_control.erase_person_v1(p_organisation_id uuid, p_user_id uuid, p_reason text, p_requested_by text) returns table (o_erasure_id uuid, o_sign_in_erased boolean)`. The database owner only.
+[ADR-0029](../decisions/0029-erasure.md). `toi_control.erase_conversation_v1(p_organisation_id uuid, p_conversation_id uuid, p_reason text, p_requested_by text) returns uuid`, and `toi_control.erase_document_v1(p_organisation_id uuid, p_source_id uuid, p_reason text, p_requested_by text) returns table (o_erasure_id uuid, o_state text, o_files_to_delete text[])`, and `toi_control.erase_person_v1(p_organisation_id uuid, p_user_id uuid, p_reason text, p_requested_by text) returns table (o_erasure_id uuid, o_sign_in_erased boolean)`, and `toi_control.erase_organisation_v1(p_organisation_id uuid, p_slug text, p_reason text, p_requested_by text) returns table (o_erasure_id uuid, o_state text, o_files_to_delete text[])`. The database owner only.
 
 ## Acceptance tests (write first)
 Conversation (suite 191):
@@ -37,8 +37,12 @@ Person (suite 194):
 - [x] a person of two organizations keeps the sign-in and the other organization's data; the last admin is refused
 - [ ] on staging: a real sign-in is erased, and an open session of that person stops working
 
-Organization:
-- [ ] all its rows and files are gone, and the erasure records stay
+Organization (suite 196):
+- [x] with a row in every table that has an `organisation_id`, all of them are gone; only the run audit and the erasure records stay
+- [x] no table names the organization, its host or an address of its people
+- [x] another organization is exactly as it was, and so are the sign-ins of its members and of TerraOI's operators
+- [x] an organization in use, a wrong slug and a direct delete are refused
+- [ ] on staging: the files are deleted in Storage, and the second call answers `deleted`
 
 ## Done evidence
 The suite numbers in each PR. The owner runs each case once on staging with synthetic data.

@@ -1,6 +1,6 @@
 # Erase stored data (T-407)
 
-**Status of this runbook: prepared; not yet run on staging.** A conversation, a document and a person can be erased today. The rules are in [ADR-0029](../decisions/0029-erasure.md).
+**Status of this runbook: prepared; not yet run on staging.** A conversation, a document, a person and an organization can be erased. The rules are in [ADR-0029](../decisions/0029-erasure.md).
 
 Every step is `OWNER`. An erasure cannot be undone. An agent never runs one on real data.
 
@@ -69,6 +69,36 @@ Every step is `OWNER`. An erasure cannot be undone. An agent never runs one on r
 | `40P01` | They were using TerraOI at that moment. Run it again |
 
 Postmark keeps its own log of the emails it sent. Check it for this address.
+
+## One organization
+
+1. Make sure that nothing has to be kept or exported. Everything of this organization goes.
+2. Suspend it with `suspend_tenant_v1` ([incident notes](incident-notes.md)). Wait two hours, so that open upload links and running jobs end.
+3. Look for people who were invited, signed up and never joined. Delete these users in the dashboard: Authentication, Users.
+
+   ```sql
+   select i.email from public.tenant_invitations i join auth.users u on lower(u.email) = i.email
+    where i.organisation_id = '<organisation id>'
+      and not exists (select 1 from public.organisation_memberships m where m.user_id = u.id);
+   ```
+
+4. In the Supabase SQL editor of the right project, as `postgres`:
+
+   ```sql
+   select * from toi_control.erase_organisation_v1('<organisation id>', '<slug>', 'tenant', '<operator>');
+   ```
+
+5. `o_files_to_delete` lists its files. Delete the folder `knowledge/<organisation id>` in the dashboard: Storage, bucket `knowledge`.
+6. Run the same call again, and once more the next day. It must answer `deleted` with an empty list.
+7. Outside the database: remove its host in Cloudflare, and check Postmark's log for its addresses. Look in `intake.pilot_inquiries` for its company name.
+
+| Error | Meaning |
+|---|---|
+| `P0002` | No such organization, and none was erased with this id |
+| `22023` | The slug, the reason or the operator is missing or wrong |
+| `55000` | It is still in use. Suspend it first |
+| `23001`, `23503` | A newer table is not part of the erasure yet. Nothing was deleted. Tell the builders |
+| `40P01` | A job was still writing. Run it again |
 
 ## Backups
 
