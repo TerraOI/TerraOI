@@ -131,7 +131,7 @@ but has not been executed here — there is no Docker in this worktree, so pgTAP
       row written before the frame is emitted), 035 49-53 (**CI**: the refusal keeps its answer json,
       its class and no invented evidence row)
 - [x] failure: gateway unavailable → `unavailable`; persisted and audited before delivery
-      — over the real gateway builder: `production-gateway.loopback.test.ts:285` (a database not bound or not
+      — over the real gateway builder: `production-gateway.loopback.test.ts:321` (a database not bound or not
       readable: `unavailable`, no model called), `:275` (every provider down); stored `http.test.ts:411`; committed
       to the audit before the answer is stored `run-chat.test.ts:1127`
 

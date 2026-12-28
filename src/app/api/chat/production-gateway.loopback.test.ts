@@ -79,6 +79,12 @@ let sent: { key: ProviderKey; raw: string }[] = [];
 let policy: Record<DataClass, ProviderKey[]>;
 let sqlCalls: { fn: string; values: unknown[] }[] = [];
 let sqlFails: string | null = null;
+/** The providers the operator has switched off (T-304). */
+let off: string[] = [];
+/** The bundle keeps one circuit book per setting, so a setting of its own keeps a test clear of the outages before it. */
+let openAfterFailures: number | undefined;
+/** Runs when a provider's request has arrived, before its reply. */
+let onDial: (key: ProviderKey) => void = () => undefined;
 
 /** The reply in the wire format each real adapter reads. */
 function wireReply(key: ProviderKey, text: string): unknown {
@@ -89,7 +95,7 @@ function wireReply(key: ProviderKey, text: string): unknown {
 
 function sqlAnswer(fn: string, values: unknown[]): Record<string, unknown>[] {
   if (fn === "load_gateway_configuration_v2") {
-    const { providers, endpoints, clearance, matrixRevision, circuit } = testConfiguration();
+    const { providers, endpoints, clearance, matrixRevision, circuit } = testConfiguration({ openAfterFailures });
     // Every stored route, in the code's order, with any provider that order does not list last (#803).
     const routePositions = TaskClass.options.flatMap((taskClass) => {
       const order: readonly string[] = DEFAULT_TASK_CHAIN_ORDER[taskClass];
@@ -102,7 +108,7 @@ function sqlAnswer(fn: string, values: unknown[]): Record<string, unknown>[] {
     return [{ providers, endpoints, clearance, matrixRevision, circuit, routePositions }];
   }
   if (fn === "load_tenant_provider_policy_v1") return [{ organisation_id: values[0], policy_recorded: true, policy }];
-  if (fn === "provider_switch_state_v1") return (values[0] as string[]).map((key) => ({ provider_key: key, state: "on" }));
+  if (fn === "provider_switch_state_v1") return (values[0] as string[]).map((key) => ({ provider_key: key, state: off.includes(key) ? "off" : "on" }));
   if (fn === "reserve_v1") return [{ id: "5d0f7a52-6c1e-4f0a-9a55-0c7a2f0e9b11" }];
   if (fn === "is_committed_v1") return [{ committed: false }];
   if (fn === "commit_run_v1") return [{ result: "committed", audit_id: "0e6f1c5a-93f3-4a7e-8f0e-51f0b0a3c9d2", committed_at: "2026-12-24T00:00:00Z" }];
@@ -139,6 +145,7 @@ beforeAll(async () => {
       req.on("end", () => {
         trail.push(`dial:${key}`);
         sent.push({ key, raw });
+        onDial(key);
         const text = isRewrite(raw) && rewritten !== null ? rewritten : replies[key];
         res.writeHead(text === undefined ? 503 : 200, { "content-type": "application/json" });
         res.end(JSON.stringify(text === undefined ? {} : wireReply(key, text)));
@@ -164,6 +171,9 @@ beforeEach(() => {
   sent = [];
   sqlCalls = [];
   sqlFails = null;
+  off = [];
+  openAfterFailures = undefined;
+  onDial = () => undefined;
   rewritten = null;
   policy = { public: ALL, internal: ALL, client_confidential: ALL, restricted: ALL };
   replies = { local_box: CANDIDATE, claude: verdict("supported") };
@@ -189,7 +199,7 @@ function historyWith([question, answer]: [string, string]): StoreResult<Conversa
 
 const dials = () => trail.filter((step) => step.startsWith("dial:")).map((step) => step.slice(5));
 
-async function ask(options: { classes?: DataClass[]; env?: GatewayBundleEnv; packs?: ReturnType<typeof packOf>[]; question?: string; earlier?: [question: string, answer: string] } = {}) {
+async function ask(options: { classes?: DataClass[]; env?: GatewayBundleEnv; packs?: ReturnType<typeof packOf>[]; question?: string; earlier?: [question: string, answer: string]; withheld?: boolean } = {}) {
   const store = new RecordingStore();
   if (options.earlier !== undefined) store.answers.loadConversation = historyWith(options.earlier);
   const complete = store.completeRun.bind(store);
@@ -236,8 +246,8 @@ async function ask(options: { classes?: DataClass[]; env?: GatewayBundleEnv; pac
   );
   const raw = await handled.response.text();
   const records = raw.split("\n\n").filter((record) => record.trim() !== "");
-  // Progress frames only, then exactly one answer frame.
-  expect(records.map((record) => /^event: (.+)$/m.exec(record)?.[1])).toEqual([...Array(records.length - 1).fill("progress"), "answer"]);
+  // Progress frames only, then exactly one answer frame, or the frame that says an answer was withheld.
+  expect(records.map((record) => /^event: (.+)$/m.exec(record)?.[1])).toEqual([...Array(records.length - 1).fill("progress"), options.withheld === true ? "withheld" : "answer"]);
   // No frame names a provider or a model.
   for (const name of [...ALL, ...M1_ENDPOINTS.map((endpoint) => endpoint.model)]) expect(raw).not.toContain(name);
   return {
@@ -321,6 +331,64 @@ describe("POST /api/chat over the production gateway bundle (T-117 PR-6a, local 
       expect(turn.outcome).toMatchObject({ kind: "delivered", status: "unavailable" });
       expect(trail).toEqual(["store-answer"]);
       expect(JSON.stringify(logged.mock.calls)).not.toContain("synthetic");
+    } finally {
+      logged.mockRestore();
+    }
+  });
+});
+
+/** What an employee gets when the operator switches a provider off (T-304, T-406). `ask` also checks that no frame names one. */
+describe("a provider that is switched off (local loopback)", () => {
+  /** The expert's own sentence for an outage: it names no provider, switch or reason. */
+  const UNAVAILABLE = "The assistant could not answer just now. Please try again shortly.";
+
+  beforeEach(() => {
+    openAfterFailures = 50;
+  });
+
+  it("another cleared provider answers, and the one that is off is never reserved or dialled", async () => {
+    off = ["local_box"];
+    replies.workers_ai = CANDIDATE;
+    const turn = await ask();
+    expect(turn.outcome).toMatchObject({ kind: "delivered", status: "answered", persisted: true });
+    expect(trail).toEqual(["reserve:workers_ai", "dial:workers_ai", "reserve:claude", "dial:claude", "audit-commit", "store-answer"]);
+  });
+
+  it("every provider off: the turn is unavailable, with nothing reserved or dialled", async () => {
+    off = ALL;
+    const turn = await ask();
+    expect(turn.outcome).toMatchObject({ kind: "delivered", status: "unavailable", persisted: true });
+    expect(turn.answer).toMatchObject({ status: "unavailable", refusalKey: "unavailable", summary: UNAVAILABLE, claims: [] });
+    expect(turn.raw).not.toContain("SYNTH-E2E");
+    expect(trail).toEqual(["audit-commit", "store-answer"]);
+  });
+
+  it("the only verifier off: the answer says it is partial", async () => {
+    off = ["claude"];
+    const turn = await ask();
+    expect(turn.outcome).toMatchObject({ status: "partial", audit: { semanticVerification: "unavailable" } });
+    expect(dials()).toEqual(["local_box"]);
+  });
+
+  it("switched off while it was answering: the finished answer is withheld and not stored", async () => {
+    onDial = (key) => {
+      if (key === "claude") off = ["local_box"];
+    };
+    const turn = await ask({ withheld: true });
+    expect(dials()).toEqual(["local_box", "claude"]);
+    expect(turn.outcome).toMatchObject({ kind: "delivered", status: "unavailable", persisted: false });
+    expect(turn.answer.summary).toBe(UNAVAILABLE);
+    expect(turn.raw).not.toContain("SYNTH-E2E");
+    expect(turn.stored).toEqual([]);
+  });
+
+  it("switches that cannot be read count as off", async () => {
+    sqlFails = "provider_switch_state_v1";
+    const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      const turn = await ask();
+      expect(turn.outcome).toMatchObject({ kind: "delivered", status: "unavailable" });
+      expect(dials()).toEqual([]);
     } finally {
       logged.mockRestore();
     }
