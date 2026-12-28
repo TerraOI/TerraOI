@@ -236,6 +236,7 @@ One file per packet under `supabase/tests/database/`. Claim a new number in the 
 | 192 | `192_erase_document` | T-407 ([#687](https://github.com/TerraOI/TerraOI/issues/687); the owner erases one document) |
 | 194 | `194_erase_person` | T-407 ([#687](https://github.com/TerraOI/TerraOI/issues/687); the owner erases one person from one organization) |
 | 196 | `196_erase_organisation` | T-407 ([#687](https://github.com/TerraOI/TerraOI/issues/687); the owner erases one suspended organization) |
+| 197 | `197_note_ingestion` | T-113 with T-302 ([#535](https://github.com/TerraOI/TerraOI/issues/535); an approved note is indexed, follows the publication policy and is found in search) |
 
 Five pgTAP traps, the first two of which each cost [#149](https://github.com/TerraOI/TerraOI/pull/149) a full CI round, written down so they stop being tribal knowledge:
 
