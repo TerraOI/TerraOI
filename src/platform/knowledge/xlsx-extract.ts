@@ -17,7 +17,7 @@ export interface XlsxExtractionLimits {
   /** Distinct worksheet parts walked; later sheets are dropped with a visible `sheet_cap_reached` note. */
   maxSheets: number;
   /**
-   * `<row>` and `<c>` elements visited across all sheets, blank or not, plus the shared strings read to
+   * `<row>`, `<c>` and `<col>` elements visited across all sheets, blank or not, plus the shared strings read to
    * resolve them; past it extraction stops with a visible `scan_cap_reached` note. `maxCells` counts
    * only emitted cells, so it cannot bound this work.
    */
@@ -47,6 +47,8 @@ export interface XlsxCell {
   /** Header text from row 1 of the same column, when present. */
   header: string | null;
   value: string;
+  /** Excel hides the cell, or the header stored with it: its sheet, row or column is hidden (#463). */
+  hidden?: true;
 }
 
 export interface XlsxExtractResult {
@@ -120,6 +122,7 @@ function readSharedStrings(xml: string, scan: ScanBudget, notes: string[]): Shar
 interface SheetRef {
   name: string;
   part: string;
+  hidden: boolean;
 }
 
 /** A sheet before `uniqueSheetNames`; `exact` when its name is the workbook's own, not cut or made up. */
@@ -175,7 +178,7 @@ function uniqueSheetNames(sheets: readonly NamedSheet[], notes: string[]): Sheet
     }
     owner.set(name.toLowerCase(), sheet);
     if (name !== sheet.name) notes.push("sheet_name_deduplicated");
-    return { name, part: sheet.part };
+    return { name, part: sheet.part, hidden: sheet.hidden };
   });
 }
 
@@ -245,8 +248,9 @@ function listSheets(
       continue;
     }
     const state = attr(tag, "state");
-    if (state === "hidden" || state === "veryHidden") notes.push("hidden_sheet_extracted_as_data");
-    sheets.push({ ...cleanSheetName(attr(tag, "name") ?? "", position, notes), part: resolved.part });
+    const hidden = state === "hidden" || state === "veryHidden";
+    if (hidden) notes.push("hidden_sheet_extracted_as_data");
+    sheets.push({ ...cleanSheetName(attr(tag, "name") ?? "", position, notes), part: resolved.part, hidden });
   }
   return uniqueSheetNames(sheets, notes);
 }
@@ -267,7 +271,7 @@ function fallbackSheets(entries: readonly ZipEntry[], maxSheets: number, notes: 
       if (admitted === "sheet_cap_reached") break;
       continue;
     }
-    sheets.push({ name: `Sheet${p.n}`, part: p.part, exact: true });
+    sheets.push({ name: `Sheet${p.n}`, part: p.part, exact: true, hidden: false });
   }
   return uniqueSheetNames(sheets, notes);
 }
@@ -276,6 +280,53 @@ function cellRefParts(ref: string): { col: string; row: number } | null {
   const m = /^([A-Z]+)(\d+)$/i.exec(ref);
   if (!m) return null;
   return { col: (m[1] ?? "").toUpperCase(), row: Number(m[2]) };
+}
+
+/** The last column a sheet can have, `XFD`. */
+const MAX_COLUMNS = 16_384;
+
+/** `A` is 1, `AA` is 27. */
+function columnNumber(column: string): number {
+  let n = 0;
+  for (let i = 0; i < column.length; i += 1) n = n * 26 + column.charCodeAt(i) - 64;
+  return n;
+}
+
+/**
+ * Whether a `<row>` or `<col>` start tag hides it: `hidden` (a filter sets it too), or no height or
+ * width, which Excel shows the same way.
+ */
+function isHidden(startTag: string, size: "ht" | "width"): boolean {
+  const hidden = attr(startTag, "hidden");
+  if (hidden === "1" || hidden === "true") return true;
+  const value = attr(startTag, size);
+  return value !== undefined && Number(value) === 0;
+}
+
+/**
+ * The hidden columns of a sheet by number, or `null` when the scan budget ran out. Each `<col>` covers a
+ * range, so its two ends are counted first and the columns once at the end, however many ranges overlap.
+ */
+function hiddenColumns(sheetXml: string, scan: ScanBudget, onUnclosed: () => void): ReadonlySet<number> | null {
+  const ends = new Map<number, number>();
+  for (const colXml of elements(sheetXml, "col", onUnclosed)) {
+    if (--scan.left < 0) return null;
+    const tag = START_TAG.exec(colXml)?.[0] ?? "";
+    if (!isHidden(tag, "width")) continue;
+    const min = Number(attr(tag, "min"));
+    const after = Number(attr(tag, "max")) + 1;
+    if (!(min < after)) continue;
+    ends.set(min, (ends.get(min) ?? 0) + 1);
+    ends.set(after, (ends.get(after) ?? 0) - 1);
+  }
+  const columns = new Set<number>();
+  if (ends.size === 0) return columns;
+  let open = 0;
+  for (let n = 0; n <= MAX_COLUMNS; n += 1) {
+    open += ends.get(n) ?? 0;
+    if (open > 0) columns.add(n);
+  }
+  return columns;
 }
 
 export async function extractXlsx(
@@ -319,7 +370,7 @@ export async function extractXlsx(
   const shared = readSharedStrings(entryText(unzipped.entries, "xl/sharedStrings.xml") ?? "", scan, notes);
   for (const sheet of sheets) {
     const sheetXml = entryText(unzipped.entries, sheet.part) ?? "";
-    const stop = readSheetCells(sheet.name, sheetXml, shared, formats, budget.maxCells, scan, cells, notes);
+    const stop = readSheetCells(sheet, sheetXml, shared, formats, budget.maxCells, scan, cells, notes);
     if (stop !== null) {
       notes.push(stop);
       break;
@@ -332,7 +383,7 @@ export async function extractXlsx(
   return { outcome: "extracted", cells, notes: [...new Set(notes)] };
 }
 
-/** `<row>`, `<c>` and shared-string `<si>` visits left, shared by every sheet of one extraction. */
+/** `<row>`, `<c>`, `<col>` and shared-string `<si>` visits left, shared by every sheet of one extraction. */
 interface ScanBudget {
   left: number;
 }
@@ -342,7 +393,7 @@ interface ScanBudget {
  * with once a cap is hit, or `null`. Elements are matched lazily, so stopping also stops the scan.
  */
 function readSheetCells(
-  sheetName: string,
+  sheet: SheetRef,
   sheetXml: string,
   shared: SharedStrings,
   formats: XlsxNumberFormats,
@@ -351,11 +402,14 @@ function readSheetCells(
   cells: XlsxCell[],
   notes: string[],
 ): "cell_cap_reached" | "scan_cap_reached" | null {
-  const headers = new Map<string, string>();
+  const headers = new Map<string, { text: string; hidden: boolean }>();
   const onUnclosed = () => notes.push("unclosed_element");
   const onCdataCap = () => notes.push("cdata_cap_reached");
+  const hiddenCols = hiddenColumns(sheetXml, scan, onUnclosed);
+  if (hiddenCols === null) return "scan_cap_reached";
   for (const rowXml of elements(sheetXml, "row", onUnclosed)) {
     if (--scan.left < 0) return "scan_cap_reached";
+    const rowHidden = sheet.hidden || isHidden(START_TAG.exec(rowXml)?.[0] ?? "", "ht");
     for (const cXml of elements(rowXml, "c", onUnclosed)) {
       if (--scan.left < 0) return "scan_cap_reached";
       // Read `r` and `t` from the `<c>` start tag only: inner elements such as `<f t="shared">`
@@ -406,16 +460,20 @@ function readSheetCells(
       if (value.length === 0) continue;
       if (cells.length >= maxCells) return "cell_cap_reached";
 
+      const hidden = rowHidden || hiddenCols.has(columnNumber(parts.col));
       if (parts.row === 1) {
-        headers.set(parts.col, value);
+        headers.set(parts.col, { text: value, hidden });
       }
 
+      const header = headers.get(parts.col);
       cells.push({
-        sheet: sheetName,
+        sheet: sheet.name,
         row: parts.row,
         column: parts.col,
-        header: headers.get(parts.col) ?? (parts.row === 1 ? value : null),
+        header: header?.text ?? null,
         value,
+        // The header's text is stored with this cell, so a hidden header marks it too.
+        ...(hidden || header?.hidden === true ? { hidden: true } : {}),
       });
     }
   }

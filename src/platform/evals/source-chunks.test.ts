@@ -44,6 +44,7 @@ const row = (index: number, overrides: Record<string, unknown> = {}) => ({
   o_chunk_index: index,
   o_locator: { page: 3, section: "Pre-flight" },
   o_body_text: `Synthetic passage ${index}.`,
+  o_next_index: index + 1,
   o_data_class: "public",
   ...overrides,
 });
@@ -75,11 +76,23 @@ describe("readEvalSourceChunks", () => {
     });
   });
 
-  it("starts at the beginning with 25 chunks by default, and a short answer is the end", async () => {
-    const { sent, deps } = transport(200, [row(0, { o_file_name: null })]);
+  it("starts at the beginning with 25 chunks by default, and no next index is the end", async () => {
+    const { sent, deps } = transport(200, [row(0, { o_file_name: null, o_next_index: null })]);
     const outcome = await readEvalSourceChunks(CTX, TOKEN, { sourceVersionId: VERSION }, deps);
     expect(sent[0]?.body).toMatchObject({ p_page: null, p_from_index: null, p_chunk_id: null, p_limit: 25 });
     expect(outcome.ok && outcome.source).toMatchObject({ fileName: null, nextIndex: null });
+  });
+
+  it("goes on after a page the database cut short, at the chunk it names", async () => {
+    const { deps } = transport(200, [row(3), row(4, { o_next_index: 7 })]);
+    const outcome = await readEvalSourceChunks(CTX, TOKEN, { sourceVersionId: VERSION }, deps);
+    expect(outcome.ok && outcome.source?.nextIndex).toBe(7);
+  });
+
+  it("ends at the last chunk, also when the page is full", async () => {
+    const { deps } = transport(200, [row(3), row(4, { o_next_index: null })]);
+    const outcome = await readEvalSourceChunks(CTX, TOKEN, { sourceVersionId: VERSION, limit: 2 }, deps);
+    expect(outcome.ok && outcome.source).toMatchObject({ nextIndex: null });
   });
 
   it("opens at a chunk, and fails closed when the answer starts at another one", async () => {
@@ -133,6 +146,10 @@ describe("readEvalSourceChunks", () => {
     ["more rows than asked for", [row(0), row(1), row(2)]],
     ["rows out of order", [row(1), row(0)]],
     ["rows of two versions", [row(0), row(1, { o_version_number: 3 })]],
+    ["a chunk left out between two rows", [row(0), row(2)]],
+    ["an end before the last row", [row(0, { o_next_index: null }), row(1)]],
+    ["a next index that does not move on", [row(4, { o_next_index: 4 })]],
+    ["no next index at all", [row(0, { o_next_index: undefined })]],
     ["no list", { rows: [] }],
   ])("fails closed on %s", async (_what, body) => {
     const { deps } = transport(200, body);

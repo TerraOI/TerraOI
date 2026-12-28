@@ -121,7 +121,7 @@ const MAX_CHUNKS = 2000;
 /**
  * Default chunker: in-process `chunkExtractedText` over the extract artifacts, in artifact order.
  * Each artifact's own `page` / `section` / `table` locator (F12, the same CHECKed shape as
- * `knowledge_chunks.locator`) is passed through when it has the right type, and nothing else: a DOCX
+ * `knowledge_chunks.locator`), and its `hidden` mark (#463), is passed through when it has the right type, and nothing else: a DOCX
  * section or an XLSX cell never gets a page number made up for it.
  */
 export function createDefaultIndexChunker(): IndexChunkerPort {
@@ -131,12 +131,13 @@ export function createDefaultIndexChunker(): IndexChunkerPort {
         .sort((a, b) => a.artifactIndex - b.artifactIndex)
         .filter((artifact) => artifact.bodyText.trim().length > 0)
         .map((artifact) => {
-          const { page, section, table } = artifact.locator ?? {};
+          const { page, section, table, hidden } = artifact.locator ?? {};
           return {
             text: artifact.bodyText,
             ...(typeof page === "number" ? { page } : {}),
             ...(typeof section === "string" ? { section } : {}),
             ...(typeof table === "string" ? { table } : {}),
+            ...(hidden === true ? { hidden } : {}),
           };
         });
       if (pages.length === 0) return [];

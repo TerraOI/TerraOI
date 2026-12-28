@@ -7,7 +7,7 @@ import { withTenantRpc, type TenantRpcConfig } from "@/platform/tenancy/tenant-r
 import type { ListCaller } from "./document-lists";
 
 /**
- * Typed client for `read_knowledge_review_text_v1` (#848, ADR-0022): one reading page of the full
+ * Typed client for `read_knowledge_review_text_v2` (#848, ADR-0022): one reading page of the full
  * extracted text of a waiting document. The database decides whether the caller may read it; this file
  * checks the shape. `p_organisation_id` comes only from `TenantContext` (FAQ-0011).
  */
@@ -35,6 +35,7 @@ const Row = z.strictObject({
   table_ref: z.string().nullable(),
   body_text: z.string().nullable(),
   low_ocr_confidence: z.boolean(),
+  includes_hidden: z.boolean(),
   data_class: IngestibleClass,
   text_source: z.enum(["artifacts", "passages", "version_text", "none"]),
   low_confidence_pages: z.array(LowPage),
@@ -55,6 +56,8 @@ export interface ReviewTextUnit {
   /** Untrusted extracted text: render as data (AGENTS.md §4.8). */
   text: string;
   lowOcrConfidence: boolean;
+  /** Some of this text comes from cells that are hidden in the workbook (#463). */
+  includesHidden: boolean;
 }
 
 export interface ReviewText {
@@ -85,7 +88,7 @@ export async function readReviewText(
   if (!asked.success) return { ok: false, reason: "invalid" };
   const outcome = await withTenantRpc(
     caller.context,
-    "read_knowledge_review_text_v1",
+    "read_knowledge_review_text_v2",
     { p_source_version_id: asked.data.sourceVersionId, p_reading_page: asked.data.readingPage },
     caller.accessToken,
     config,
@@ -120,6 +123,7 @@ export async function readReviewText(
       table: r.table_ref,
       text: r.body_text,
       lowOcrConfidence: r.low_ocr_confidence,
+      includesHidden: r.includes_hidden,
     });
   }
   return {

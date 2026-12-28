@@ -6,7 +6,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 
-select plan(65);
+select plan(78);
 
 create function pg_temp.syn_hash(p_seed text) returns text
 language sql immutable as $fn$
@@ -340,6 +340,41 @@ select is(pg_temp.hold_5202(), interval '5 minutes', '63 and holds for five minu
 -- A failure of the document itself keeps its five-minute hold.
 select is(pg_temp.release_5202_at(4, 'embedding_failed'), 'released', '64 a failure of the document itself');
 select is(pg_temp.hold_5202(), interval '5 minutes', '65 still holds for five minutes');
+
+-- ── #819: a budget refusal has its own reason, uses no attempt and waits an hour ────────────────
+create function pg_temp.budget_5202() returns text language sql as $fn$
+  select status || '/' || attempt || '/' || coalesce(last_error, '-') || '/'
+         || coalesce(extract(epoch from now() - budget_refused_since)::int::text, '-')
+    from public.ingestion_jobs where id = '95000000-0000-4000-8000-000000005202';
+$fn$;
+select is(pg_temp.release_5202_at(job_api.max_attempts() + 1, 'embedding_budget_refused'), 'released',
+  '66 a budget refusal on the last allowed lease does not end the job');
+select is(pg_temp.budget_5202(), 'queued/' || job_api.max_attempts() || '/embedding_budget_refused/0',
+  '67 it waits under its own reason, the attempt is given back, and the time of the refusal is kept');
+select is(pg_temp.hold_5202(), interval '1 hour', '68 it is held for an hour, not five minutes');
+update public.ingestion_jobs set budget_refused_since = now() - interval '3 hours'
+ where id = '95000000-0000-4000-8000-000000005202';
+select is(pg_temp.release_5202_at(2, 'embedding_budget_refused'), 'released', '69 a second refusal');
+select is(pg_temp.budget_5202(), 'queued/1/embedding_budget_refused/10800', '70 keeps the time of the first');
+select is(pg_temp.release_5202_at(2, 'embedding_route_unavailable'), 'released', '71 a provider outage in between');
+select is(pg_temp.budget_5202() || ' ' || pg_temp.hold_5202(), 'queued/1/embedding_route_unavailable/10800 00:05:00',
+  '72 keeps its own reason and its five minutes, and does not restart the budget wait');
+select is(pg_temp.release_5202_at(2, 'embedding_provider_error'), 'released', '73 a try that the budget let through');
+select is(pg_temp.budget_5202(), 'queued/2/embedding_provider_error/-', '74 ends the budget wait');
+
+-- The limit is raised: the hold runs out, the job is leased again and is finished as any other.
+select is(pg_temp.release_5202_at(2, 'embedding_budget_refused'), 'released', '75 refused again');
+update public.ingestion_jobs set status = 'succeeded', lease_token = null, lease_expires_at = null
+ where stage = 'index' and status in ('queued', 'leased', 'running')
+   and id <> '95000000-0000-4000-8000-000000005202';
+select is((select o_found from job_api.lease_parse_job_v1(pg_temp.syn_hash('c1'), 'index', 300)), false,
+  '76 not leased while it is held');
+update public.ingestion_jobs set lease_expires_at = now() - interval '1 second'
+ where id = '95000000-0000-4000-8000-000000005202';
+select is((select o_job_id::text || '/' || o_attempt from job_api.lease_parse_job_v1(pg_temp.syn_hash('c1'), 'index', 300)),
+  '95000000-0000-4000-8000-000000005202/2', '77 leased again by itself after the hour, with no attempt used');
+select is(has_column_privilege('authenticated', 'public.ingestion_jobs', 'budget_refused_since', 'select'), false,
+  '78 a member cannot read the time: the uploader keeps seeing a document in progress');
 
 select * from finish();
 rollback;
