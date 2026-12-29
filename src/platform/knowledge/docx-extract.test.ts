@@ -787,25 +787,6 @@ describe("extractDocx: text boxes (T-212)", () => {
   });
 });
 
-describe("extractDocx: headings and text boxes (T-212)", () => {
-  it("does not take a box paragraph's style as its host paragraph's", () => {
-    const body = `<w:p>${wordBox(styled("Heading1", "Box title"))}${run("Body text")}</w:p>${para("More")}`;
-    expect(readBody(body).lines).toEqual(["Body text", "Box title | Box title", "More"]);
-  });
-
-  it("files a box under its section, and keeps a heading inside the box to that box", () => {
-    const box = styled("Heading1", "Sidebar") + para("in box");
-    const body = styled("Heading1", "1 Limits") + `<w:p>${run("host")}${wordBox(box)}</w:p>` + para("after");
-    expect(readBody(body).lines).toEqual([
-      "1 Limits | 1 Limits",
-      "1 Limits | host",
-      "Sidebar | Sidebar",
-      "Sidebar | in box",
-      "1 Limits | after",
-    ]);
-  });
-});
-
 describe("extractDocx: superscripts (#1120)", () => {
   const styledRun = (rPr: string, text: string) => `<w:r><w:rPr>${rPr}</w:rPr><w:t xml:space="preserve">${text}</w:t></w:r>`;
   const sup = (text: string) => styledRun(`<w:b/><w:vertAlign w:val="superscript"/>`, text);
@@ -855,6 +836,25 @@ describe("extractDocx: Insert > Symbol (#1120)", () => {
   it("raises a minus sign from the font with the digits after it", () => {
     const raised = `<w:rPr><w:vertAlign w:val="superscript"/></w:rPr>`;
     expect(read(run("10"), sym("F02D", "Symbol", raised), `<w:r>${raised}<w:t>9</w:t></w:r>`)).toEqual({ lines: ["10⁻⁹"], notes: [] });
+  });
+});
+
+describe("extractDocx: headings and text boxes (T-212)", () => {
+  it("does not take a box paragraph's style as its host paragraph's", () => {
+    const body = `<w:p>${wordBox(styled("Heading1", "Box title"))}${run("Body text")}</w:p>${para("More")}`;
+    expect(readBody(body).lines).toEqual(["Body text", "Box title | Box title", "More"]);
+  });
+
+  it("files a box under its section, and keeps a heading inside the box to that box", () => {
+    const box = styled("Heading1", "Sidebar") + para("in box");
+    const body = styled("Heading1", "1 Limits") + `<w:p>${run("host")}${wordBox(box)}</w:p>` + para("after");
+    expect(readBody(body).lines).toEqual([
+      "1 Limits | 1 Limits",
+      "1 Limits | host",
+      "Sidebar | Sidebar",
+      "Sidebar | in box",
+      "1 Limits | after",
+    ]);
   });
 });
 
