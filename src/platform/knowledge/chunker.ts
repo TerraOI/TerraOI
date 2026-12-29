@@ -1,6 +1,6 @@
 import { type DataClass, maxDataClass } from "@/contracts/data-class";
 
-import { isTableRange } from "./artifact-mapper";
+import { cellsAsRows, isTableRange } from "./artifact-mapper";
 import { pathHeading } from "./docx-extract";
 
 /**
@@ -330,7 +330,7 @@ export async function chunkExtractedText(input: ChunkerInput): Promise<Chunk[]> 
   const markdown = input.markdown ?? false;
   const blocks: Block[] = [];
   if (input.pages && input.pages.length > 0) {
-    for (const page of input.pages) blocks.push(...blocksOfPage(page.text, locatorOf(page), markdown));
+    for (const page of cellsAsRows(input.pages, maxChars)) blocks.push(...blocksOfPage(page.text, locatorOf(page), markdown));
   } else if (typeof input.text === "string" && input.text.trim() !== "") {
     blocks.push(...blocksOfPage(input.text, {}, markdown));
   } else {
@@ -406,8 +406,8 @@ function packBlocks(blocks: readonly Block[], maxChars: number, dataClass: DataC
     }
     const blockText = block.lines.join("\n");
     // A chunk never straddles a page or a section, so its stored locator is the locator of every
-    // line in it. A cell change does not flush (XLSX chunk sizing is T-403/T-212 tuning); a chunk
-    // whose blocks disagree on the table simply carries no table key. A row range is never mixed.
+    // line in it. Cells arrive as rows (`cellsAsRows`), and a row range is never mixed. Single cells may
+    // share a chunk; one whose blocks disagree on the table simply carries no table key.
     if (draft && draft.table !== block.loc.table && (isTableRange(draft.table) || isTableRange(block.loc.table))) flush();
     if (draft && (draft.page !== block.loc.page || draft.section !== block.loc.section)) flush();
     if (draft && draft.size + blockText.length + 1 > maxChars) flush();
