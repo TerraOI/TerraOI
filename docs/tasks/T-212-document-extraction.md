@@ -19,8 +19,10 @@ Plan refs: §7.1 (M1 file types), §7.2 steps 2–3 and "extraction executors", 
 - **Superscripts, symbols and equations** ([#1120](https://github.com/TerraOI/TerraOI/issues/1120), 2026-12-29):
   a superscript of only digits and signs is stored in Unicode (`10⁶`, `m²`), in Word and Excel, with neighboring
   superscript runs joined first. No step that stores, compares or shows a quote may use NFKC or NFKD, which turn
-  `10⁶` into `106`. Superscript letters and all subscripts stay as they are. A Word symbol with a known meaning is
-  stored as that character, any other as U+FFFD with the note `symbol_unreadable`. An equation is never stored as
+  `10⁶` into `106`. Superscript letters and all subscripts stay as they are. A Word symbol with a known meaning
+  (the Symbol font, and the boxes, check marks and arrows of Wingdings) is stored as that character, any other as
+  U+FFFD with the note `symbol_unreadable`. The same holds for a private-use character typed as text, by the font
+  its run names. An equation is never stored as
   plain text; it leaves the note `equation_dropped`. Both notes show on the review card. A document read before
   this keeps its old text until it is uploaded again.
 - **PDF word gaps and lines** ([#649](https://github.com/TerraOI/TerraOI/issues/649)): in a `TJ` array an offset

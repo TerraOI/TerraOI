@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { SYMBOL_FONT, symbolCharacter } from "./symbol-font";
+import { SYMBOL_FONT, WINGDINGS, symbolCharacter } from "./symbol-font";
 
 /**
  * Code in the Symbol font and the Unicode character it shows, read from Unicode's own file
@@ -37,11 +37,42 @@ describe("symbolCharacter (#1120)", () => {
 
   it.each([
     ["a code left out of the table", "Symbol", "F0E6"],
-    ["another symbol font", "Wingdings", "F0FC"],
+    ["a Wingdings code left out of the table", "Wingdings", "F04A"],
+    ["another symbol font", "Wingdings 2", "F052"],
     ["a font that is not named", undefined, "F0B1"],
     ["no code", "Symbol", undefined],
     ["a code that is not one of the font's", "Symbol", "20AC"],
   ])("does not guess %s", (_, font, char) => {
     expect(symbolCharacter(font, char)).toBeNull();
+  });
+});
+
+/** What each code draws, checked by eye in Microsoft's Wingdings font (wingding.ttf). */
+const DRAWN: readonly (readonly [string, string])[] = [
+  [" ", "20"],
+  ["☐", "6F 70 71 72 A8"],
+  ["☒", "78 FD"],
+  ["☑", "FE"],
+  ["✓", "FC"],
+  ["✗", "FB"],
+  ["←", "DF E7 EF"],
+  ["→", "E0 E8 F0"],
+  ["↑", "E1 E9 F1"],
+  ["↓", "E2 EA F2"],
+  ["↖", "E3 EB F5"],
+  ["↗", "E4 EC F6"],
+  ["↙", "E5 ED F7"],
+  ["↘", "E6 EE F8"],
+  ["↔", "F3"],
+  ["↕", "F4"],
+];
+
+describe("symbolCharacter: Wingdings (#1120)", () => {
+  it.each(DRAWN)("reads %s", (character, codes) => {
+    for (const code of codes.split(" ")) expect(symbolCharacter("Wingdings", `F0${code}`), code).toBe(character);
+  });
+
+  it("holds no entry that is not in the list above", () => {
+    expect(WINGDINGS.size).toBe(DRAWN.flatMap(([, codes]) => codes.split(" ")).length);
   });
 });

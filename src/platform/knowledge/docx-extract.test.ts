@@ -862,12 +862,58 @@ describe("extractDocx: Insert > Symbol (#1120)", () => {
   });
 
   it("marks any other symbol, with a note", () => {
-    expect(read(sym("F0FC", "Wingdings"), run(" Check battery"))).toEqual({ lines: ["\uFFFD Check battery"], notes: ["symbol_unreadable"] });
+    expect(read(sym("F04A", "Wingdings"), run(" Check battery"))).toEqual({ lines: ["\uFFFD Check battery"], notes: ["symbol_unreadable"] });
+  });
+
+  it("tells a ticked box from an empty one", () => {
+    expect(read(sym("F0FE", "Wingdings"), run(" Battery "), sym("F0A8", "Wingdings"), run(" Props"))).toEqual({ lines: ["☑ Battery ☐ Props"], notes: [] });
   });
 
   it("raises a minus sign from the font with the digits after it", () => {
     const raised = `<w:rPr><w:vertAlign w:val="superscript"/></w:rPr>`;
     expect(read(run("10"), sym("F02D", "Symbol", raised), `<w:r>${raised}<w:t>9</w:t></w:r>`)).toEqual({ lines: ["10⁻⁹"], notes: [] });
+  });
+});
+
+describe("extractDocx: symbol characters stored as text (#1120)", () => {
+  const fonts = (font: string) => `<w:rFonts w:ascii="${font}" w:hAnsi="${font}"/>`;
+  const typed = (text: string, rPr = "") => `<w:r><w:rPr>${rPr}</w:rPr><w:t xml:space="preserve">${text}</w:t></w:r>`;
+  const read = (...runs: string[]) => readBody(`<w:p>${runs.join("")}</w:p>`);
+  const unreadable = (line: string) => ({ lines: [line], notes: ["symbol_unreadable"] });
+
+  it.each(["\uF0B1", "&#xF0B1;", "&#61617;"])("reads %j by the run's font", (character) => {
+    expect(read(typed(`50 ${character} 5 mm`, fonts("Symbol")))).toEqual({ lines: ["50 ± 5 mm"], notes: [] });
+  });
+
+  it("reads a box of Wingdings, and an ampersand of Symbol once", () => {
+    expect(read(typed("\uF0FE", fonts("Wingdings")), run(" Battery"))).toEqual({ lines: ["☑ Battery"], notes: [] });
+    expect(read(typed("R\uF026amp;D", fonts("Symbol")))).toEqual({ lines: ["R&amp;D"], notes: [] });
+  });
+
+  it("takes the font for special characters, and the one for basic letters without it", () => {
+    expect(read(typed("\uF0B1", `<w:rFonts w:ascii="Arial" w:hAnsi="Symbol"/>`), typed("\uF0B3", `<w:rFonts w:ascii="Symbol"/>`))).toEqual({ lines: ["±≥"], notes: [] });
+  });
+
+  it("marks one it cannot read, with a note", () => {
+    expect(read(run("50 \uF0B1 5 mm"))).toEqual(unreadable("50 \uFFFD 5 mm"));
+    expect(read(typed("50 \uF0B1 5 mm", fonts("Arial")))).toEqual(unreadable("50 \uFFFD 5 mm"));
+    expect(read(typed("\uE000\uF8FF\u{F0000}\u{10FFFD}&#xE001;", fonts("Symbol")))).toEqual(unreadable("\uFFFD".repeat(5)));
+  });
+
+  it("uses the run's own font, not an older one, the paragraph mark's or the run's before it", () => {
+    const old = `<w:rPrChange w:id="1"><w:rPr>${fonts("Symbol")}</w:rPr></w:rPrChange>`;
+    expect(read(typed("\uF0B1", old))).toEqual(unreadable("\uFFFD"));
+    expect(read(`<w:pPr><w:rPr>${fonts("Symbol")}</w:rPr></w:pPr>`, run("\uF0B1"))).toEqual(unreadable("\uFFFD"));
+    expect(read(typed("a", fonts("Symbol")), run("\uF0B1"))).toEqual(unreadable("a\uFFFD"));
+  });
+
+  it("raises a minus sign of the font with the digits after it", () => {
+    const raised = `<w:vertAlign w:val="superscript"/>`;
+    expect(read(run("10"), typed("\uF02D", fonts("Symbol") + raised), typed("9", raised))).toEqual({ lines: ["10⁻⁹"], notes: [] });
+  });
+
+  it("leaves all other text as it is", () => {
+    expect(read(typed("5 ± 1 &amp;#xF0B1; &#65; 中 😀", fonts("Symbol")))).toEqual({ lines: ["5 ± 1 &#xF0B1; A 中 😀"], notes: [] });
   });
 });
 

@@ -184,8 +184,31 @@ interface RunState {
   depth: number;
   superscript: boolean;
   oldFormat: boolean;
-  /** A `w:sym` whose meaning is not known was read. */
+  /** The font the run itself names. One that comes from a style is not looked up. */
+  font: string | undefined;
+  /** A symbol whose meaning is not known was read. */
   unreadableSymbol: boolean;
+}
+
+/** A symbol as text that is still encoded, as the text runs beside it are. One that is not known is noted in `run`. */
+function symbolText(font: string | undefined, char: string | undefined, run: RunState): string {
+  const character = symbolCharacter(font, char);
+  run.unreadableSymbol ||= character === null;
+  return (character ?? "\uFFFD").replace("&", "&amp;");
+}
+
+const PRIVATE_USE = /^\p{Co}$/u;
+const REFERENCE_OR_PRIVATE_USE = /&#(?:[xX][\da-fA-F]{1,6}|\d{1,7});|\p{Co}/gu;
+
+/**
+ * A text run's text with its private-use characters read by the run's font. Word also stores a symbol so:
+ * U+F0B1 in a run set in Symbol shows `±` (#1120). Without that font the character means nothing.
+ */
+function readPrivateUse(text: string, run: RunState): string {
+  return text.replace(REFERENCE_OR_PRIVATE_USE, (found) => {
+    const character = decodeXmlText(found);
+    return PRIVATE_USE.test(character) ? symbolText(run.font, character.codePointAt(0)?.toString(16), run) : found;
+  });
 }
 
 /**
@@ -196,7 +219,7 @@ interface RunState {
  * `1020 m`. It is a plain hyphen here. (`<w:softHyphen/>` shows nothing, and stays nothing.)
  * A `<w:sym/>` is a character of a symbol font; one without a known meaning is U+FFFD, and noted in `run`.
  * Runs nest (a ruby's runs sit inside an outer run), so run depth is counted, never below 0.
- * Also notes in `run` whether the run is set as superscript: `w:rPr` comes before the run's text. What
+ * Also notes in `run` its font, and whether it is set as superscript: `w:rPr` comes before the run's text. What
  * `w:rPrChange` holds is how the run was before a tracked change.
  * Linear: each tag's `>` is searched for once and the scan resumes after it.
  */
@@ -213,12 +236,17 @@ function runWhitespace(xml: string, from: number, to: number, run: RunState, pie
     if (isTag("</w:r")) {
       run.depth = Math.max(0, run.depth - 1);
       run.superscript = false;
+      run.font = undefined;
     } else if (isTag("<w:r")) {
       run.depth += xml.charAt(tagEnd - 1) !== "/" ? 1 : 0;
       run.superscript = false;
+      run.font = undefined;
     } else if (isTag("<w:rPrChange")) run.oldFormat = xml.charAt(tagEnd - 1) !== "/";
     else if (isTag("</w:rPrChange")) run.oldFormat = false;
-    else if (run.depth > 0 && !run.oldFormat && isTag("<w:vertAlign")) {
+    else if (run.depth > 0 && !run.oldFormat && isTag("<w:rFonts")) {
+      const tag = xml.slice(tagStart, tagEnd + 1);
+      run.font = attr(tag, "w:hAnsi") ?? attr(tag, "w:ascii");
+    } else if (run.depth > 0 && !run.oldFormat && isTag("<w:vertAlign")) {
       run.superscript = attr(xml.slice(tagStart, tagEnd + 1), "w:val") === "superscript";
     }
     else if (run.depth > 0 && (isTag("<w:tab") || isTag("<w:ptab"))) add("\t");
@@ -226,10 +254,7 @@ function runWhitespace(xml: string, from: number, to: number, run: RunState, pie
     else if (run.depth > 0 && isTag("<w:noBreakHyphen")) add("-", run.superscript);
     else if (run.depth > 0 && isTag("<w:sym")) {
       const tag = xml.slice(tagStart, tagEnd + 1);
-      const character = symbolCharacter(attr(tag, "w:font"), attr(tag, "w:char"));
-      run.unreadableSymbol ||= character === null;
-      // Still encoded here, as the text runs beside it are.
-      add((character ?? "\uFFFD").replace("&", "&amp;"), run.superscript);
+      add(symbolText(attr(tag, "w:font"), attr(tag, "w:char"), run), run.superscript);
     }
     at = tagEnd + 1;
   }
@@ -237,12 +262,12 @@ function runWhitespace(xml: string, from: number, to: number, run: RunState, pie
 
 /** A paragraph's text: its text runs, and its runs' tabs and breaks, in document order. */
 function paragraphText(pXml: string, notes: Set<string>): string {
-  const state: RunState = { depth: 0, superscript: false, oldFormat: false, unreadableSymbol: false };
+  const state: RunState = { depth: 0, superscript: false, oldFormat: false, font: undefined, unreadableSymbol: false };
   const pieces: TextPiece[] = [];
   let from = 0;
   for (const run of textRuns(pXml)) {
     runWhitespace(pXml, from, run.start, state, pieces);
-    pieces.push({ text: run.text, superscript: state.superscript });
+    pieces.push({ text: readPrivateUse(run.text, state), superscript: state.superscript });
     from = run.end;
   }
   runWhitespace(pXml, from, pXml.length, state, pieces);
