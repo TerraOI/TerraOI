@@ -66,6 +66,9 @@ let storageServer: Server;
 const signCalls: SeenRequest[] = [];
 const objectCalls: SeenRequest[] = [];
 let signStatus = 200;
+let signErrorBody: string | undefined;
+/** How Supabase Storage answers for a file that is gone, with HTTP 400. */
+const OBJECT_GONE = JSON.stringify({ statusCode: "404", code: "NoSuchKey", error: "not_found", message: "Object not found" });
 let objectStatus = 200;
 /** The file the upload checks saw, so the one whose hash is on the version. */
 const CHECKED_BODY = "%PDF-1.4 synthetic scanned page stream";
@@ -91,7 +94,7 @@ beforeAll(async () => {
         res.end(
           signStatus === 200
             ? JSON.stringify({ signedURL: `object/sign/syn-bucket/${OBJECT_REF}?token=${SIGN_TOKEN}` })
-            : JSON.stringify({ error: "refused: this body names an origin and an object key" }),
+            : (signErrorBody ?? JSON.stringify({ error: "refused: this body names an origin and an object key" })),
         );
       });
       return;
@@ -142,6 +145,7 @@ beforeEach(() => {
   signCalls.length = 0;
   objectCalls.length = 0;
   signStatus = 200;
+  signErrorBody = undefined;
   objectStatus = 200;
   objectBody = CHECKED_BODY;
   declaredLength = undefined;
@@ -536,6 +540,17 @@ describe("workers/ocr-pull.ts — the cloud executor (#135, ADR-0011)", () => {
     objectBody = "x".repeat(8192);
     const outcome = await runCloudWorkerIteration(depsOf({ jobApi, maxObjectBytes: 1024 }));
     expect(outcome).toEqual({ action: "aborted", reason: "unsupported_document" });
+    expect(jobApi.artifactRows).toHaveLength(0);
+  });
+
+  it.each([
+    ["when it signs the URL", () => { signStatus = 400; signErrorBody = OBJECT_GONE; }],
+    ["when it serves the file", () => { objectStatus = 400; objectBody = OBJECT_GONE; }],
+  ])("ends the job when Storage says %s that the file is gone", async (_when, arrange) => {
+    const jobApi = new FakeJobApi();
+    arrange();
+    expect(await runCloudWorkerIteration(depsOf({ jobApi }))).toEqual({ action: "aborted", reason: "object_missing" });
+    expect(jobApi.jobs[0]!.lastError).toBe("object_missing");
     expect(jobApi.artifactRows).toHaveLength(0);
   });
 

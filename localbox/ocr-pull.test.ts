@@ -629,6 +629,17 @@ describe("localbox/ocr-pull.ts — the tenant box (plan §13, F32, ADR-0011)", (
 // A connection reset, or the AbortSignal timeout firing, after the headers have arrived surfaces as
 // a rejected `reader.read()`. That is the same network failure as a refused connect, and it must be
 // the same typed answer: a throw here kills the box daemon.
+describe("createBoxByteReader — a file that is gone", () => {
+  it.each([
+    ["NoSuchKey", { status: "missing" }],
+    ["NoSuchBucket", { status: "unavailable", reason: "http_error" }],
+  ])("reads Storage's HTTP 400 with %s", async (code, expected) => {
+    const fetchImpl = async () => new Response(JSON.stringify({ statusCode: "404", code }), { status: 400 });
+    const reader = createBoxByteReader({ fetchImpl });
+    await expect(reader("https://storage.example.test/signed?token=t", 10_000)).resolves.toEqual(expected);
+  });
+});
+
 describe("createBoxByteReader — a body that fails mid-stream", () => {
   function bodyFailingAfterFirstChunk(error: Error): ReadableStream<Uint8Array> {
     let pulls = 0;

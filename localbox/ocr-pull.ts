@@ -3,6 +3,7 @@ import type { IngestionStage, JobExecutor } from "@/contracts/ingestion-job";
 import type { DataClass } from "@/contracts/data-class";
 import type { FetchImpl } from "@/platform/gateway/adapters";
 import { MAX_UPLOAD_BYTES, sha256Hex } from "@/platform/knowledge/object-validator";
+import { saysObjectMissing } from "@/platform/knowledge/storage-answer";
 
 /**
  * The tenant box's OCR worker (plan §13 "OCR/parsing worker", F32; #134, #135, ADR-0011 Decision 5).
@@ -368,13 +369,8 @@ export function createBoxByteReader(options: { fetchImpl?: FetchImpl; timeoutMs?
     } catch {
       return { status: "unavailable", reason: "network" };
     }
-    if (response.status === 404) {
-      void response.body?.cancel().catch(() => undefined);
-      return { status: "missing" };
-    }
     if (!response.ok) {
-      void response.body?.cancel().catch(() => undefined);
-      return { status: "unavailable", reason: "http_error" };
+      return (await saysObjectMissing(response)) ? { status: "missing" } : { status: "unavailable", reason: "http_error" };
     }
     const declared = Number(response.headers.get("content-length"));
     if (Number.isFinite(declared) && declared > maxBytes) {
