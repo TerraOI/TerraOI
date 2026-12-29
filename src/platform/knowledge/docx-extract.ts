@@ -47,10 +47,12 @@ const WORD = /\w/;
 const NAME_END = /[ \t\r\n/>]/;
 
 /**
- * Every `<w:p>` element of `xml`, as the regex `/<w:p[\s>][\s\S]*?<\/w:p>/g` would match them, left
- * to right. Linear: that regex re-scanned the rest of the part from every unclosed `<w:p>`, so 180 KB
- * of them took most of a second. A `</w:p>` is searched for once per paragraph; when there is none,
- * no later paragraph can close either.
+ * Every `<w:p>` element of `xml`, as the regex `/<w:p(?:\s[^>]*)?\/>|<w:p[\s>][\s\S]*?<\/w:p>/g` would
+ * match them, left to right. The first branch is an empty paragraph written as one tag: read as an
+ * open one, it swallowed the next paragraph with the cell border between them. Linear: that regex
+ * re-scanned the rest of the part from every unclosed `<w:p>`, so 180 KB of them took most of a
+ * second. A `</w:p>` is searched for once per paragraph; when there is none, no later paragraph can
+ * close either. Every `<w:p` before the next `>` shares that `>`, so the scan resumes after it.
  */
 export function paragraphs(xml: string): string[] {
   return paragraphSpans(xml).map(([start, end]) => xml.slice(start, end));
@@ -59,18 +61,27 @@ export function paragraphs(xml: string): string[] {
 function paragraphSpans(xml: string): [number, number][] {
   const found: [number, number][] = [];
   let from = 0;
+  let canClose = true;
   for (;;) {
     const start = xml.indexOf("<w:p", from);
     if (start < 0) return found;
     const next = xml.charAt(start + 4);
-    if (next !== ">" && !SPACE.test(next)) {
+    const isEmptyTag = xml.startsWith("/>", start + 4);
+    if (next !== ">" && !isEmptyTag && !SPACE.test(next)) {
       from = start + 1;
       continue;
     }
-    const close = xml.indexOf("</w:p>", start + 5);
-    if (close < 0) return found;
-    found.push([start, close + 6]);
-    from = close + 6;
+    const tagEnd = xml.indexOf(">", start + 4);
+    if (tagEnd < 0) return found;
+    if (xml.charAt(tagEnd - 1) === "/") {
+      found.push([start, tagEnd + 1]);
+      from = tagEnd + 1;
+      continue;
+    }
+    const close: number = canClose ? xml.indexOf("</w:p>", start + 5) : -1;
+    canClose = close >= 0;
+    if (canClose) found.push([start, close + 6]);
+    from = canClose ? close + 6 : tagEnd + 1;
   }
 }
 
