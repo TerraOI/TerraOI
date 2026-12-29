@@ -55,6 +55,9 @@ import {
 export const UNAVAILABLE_MESSAGE =
   "The assistant could not answer this question right now. Please try again shortly.";
 
+/** How long one budget-ledger call may take. A ledger that hangs must not hold the employee's stream open. */
+export const LEDGER_TIMEOUT_MS = 5_000;
+
 export interface MeterPort {
   /** F19 reservation before the call. Throwing means the authority is unavailable → fail closed. */
   reserve(input: {
@@ -565,9 +568,10 @@ export async function callModelGateway<T>(
       input.passTag ?? "",
     );
     let reservationId: string;
+    let gaveUp = false;
     try {
       // §12.3: reserve before the call, per chain attempt.
-      const reservation = await deps.meter.reserve({
+      const asked = deps.meter.reserve({
         organisationId: input.context.organisationId,
         runId: input.runId,
         attemptId,
@@ -576,12 +580,24 @@ export async function callModelGateway<T>(
         maxInputUnits,
         maxOutputUnits: input.maxOutputUnits,
       });
+      // Best effort for an answer that comes too late: nothing was sent for it. If the Worker ends
+      // first, the ledger settles the row as stale (#605).
+      asked.then((late) => (gaveUp ? giveBack(deps, attemptId, late.reservationId) : undefined)).catch(() => undefined);
+      const reservation = await settleWithin(asked, Math.min(LEDGER_TIMEOUT_MS, deadlineAtMs - clock()));
       reservationId = reservation.reservationId;
     } catch (error) {
+      gaveUp = true;
       // §12.3: "Fail closed if reservation authority is unavailable." Nothing is called. A ledger
       // refusal is kept apart from an outage so the run audit can record it (#810 E2).
       finishFree(0);
       return fail(isBudgetRefusal(error) ? "budget_refused" : "budget_authority_unavailable");
+    }
+
+    // The ledger used up the stage. A call with no time left would only blame a healthy provider, for
+    // every tenant, and leave the units booked.
+    if (clock() >= deadlineAtMs) {
+      finishFree(0);
+      return fail((await giveBack(deps, attemptId, reservationId)) ? "deadline" : "budget_authority_unavailable");
     }
 
     const laterProviderRemains = decision.eligible.some(
@@ -774,21 +790,32 @@ async function reconcile(
       reportedInputUnits: usage.inputUnits,
     });
   }
+  const closed = await closeReservation(deps, {
+    attemptId: attempt.attemptId,
+    reservationId,
+    outcome: outcomeKind,
+    ...(usage === undefined
+      ? {}
+      : {
+          usedInputUnits: usage.inputUnits,
+          usedOutputUnits: usage.outputUnits,
+        }),
+  });
+  if (closed) attempt.reconciled = outcomeKind;
+  return closed;
+}
+
+/** Releases a reservation for which nothing was sent. */
+function giveBack(deps: GatewayDeps, attemptId: string, reservationId: string): Promise<boolean> {
+  return closeReservation(deps, { attemptId, reservationId, outcome: "released" });
+}
+
+/** False when the ledger refused, failed or did not answer in time. The deadline does not shorten this. */
+async function closeReservation(deps: GatewayDeps, close: Parameters<MeterPort["reconcile"]>[0]): Promise<boolean> {
   try {
-    await deps.meter.reconcile({
-      attemptId: attempt.attemptId,
-      reservationId,
-      outcome: outcomeKind,
-      ...(usage === undefined
-        ? {}
-        : {
-            usedInputUnits: usage.inputUnits,
-            usedOutputUnits: usage.outputUnits,
-          }),
-    });
+    await settleWithin(deps.meter.reconcile(close), LEDGER_TIMEOUT_MS);
+    return true;
   } catch {
     return false;
   }
-  attempt.reconciled = outcomeKind;
-  return true;
 }
