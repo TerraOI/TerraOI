@@ -1,7 +1,8 @@
 import { MAX_DECOMPRESSED_BYTES } from "./object-validator";
 import { entryText, isOfficeTextPart, readZipEntries, type ZipEntry } from "./ooxml-zip";
+import { joinPieces, raise, type TextPiece } from "./superscript";
 import { attr, decodeXmlText, elements, elementTexts, NAME_END, PREFIX, START_TAG, withoutElements } from "./xml-text";
-import { displayNumber, readNumberFormats, type XlsxNumberFormats } from "./xlsx-number-format";
+import { displayNumber, isSuperscript, readNumberFormats, type XlsxNumberFormats } from "./xlsx-number-format";
 
 /**
  * Bounded XLSX extraction with sheet/row/column + header context (T-212). Formulas are never
@@ -61,6 +62,7 @@ export interface XlsxExtractResult {
 const REL_ID_ATTR = /\s[A-Za-z_][\w.-]*:id\s*=\s*(?:"([^"]*)"|'([^']*)')/;
 const WORKSHEET_PART = /^xl\/worksheets\/sheet(\d+)\.xml$/i;
 const CELL_START_TAG = new RegExp(`^<${PREFIX}c${NAME_END}[^>]*>`);
+const RICH_RUN = new RegExp(`<${PREFIX}r${NAME_END}`);
 const FORMULA = new RegExp(`<${PREFIX}f${NAME_END}`);
 const CACHED_VALUE = new RegExp(`<${PREFIX}v>([^<]*)<\\/\\1v>`);
 
@@ -90,7 +92,14 @@ function decodeXString(text: string): string {
 /** A shared or inline string item: every `<t>` run (any prefix), decoded and joined, phonetic runs excluded. */
 function stringItemText(xml: string, onUnclosed: () => void, onCdataCap: () => void): string {
   // Phonetic guide text (`<rPh>`, e.g. furigana) is a reading aid, not the cell's value.
-  return decodeXString(Array.from(elementTexts(withoutElements(xml, "rPh"), "t", onUnclosed, onCdataCap)).join(""));
+  const item = withoutElements(xml, "rPh");
+  const read = (part: string) => Array.from(elementTexts(part, "t", onUnclosed, onCdataCap)).join("");
+  const firstRun = item.includes("vertAlign") ? item.search(RICH_RUN) : -1;
+  if (firstRun < 0) return decodeXString(read(item));
+  // Rich text: each run has its own format. Text that is in no run comes before them.
+  const pieces: TextPiece[] = [{ text: read(item.slice(0, firstRun)), superscript: false }];
+  for (const run of elements(item, "r", onUnclosed)) pieces.push({ text: read(run), superscript: isSuperscript(run) });
+  return decodeXString(joinPieces(pieces));
 }
 
 /** The text of the shared string a cell's `<v>` points at; `undefined` when it was not found. */
@@ -433,6 +442,7 @@ function readSheetCells(
         notes.push("formula_error_cell");
         continue;
       }
+      const isNumber = t === "" || t === "n";
       let value = "";
       const vMatch = CACHED_VALUE.exec(cXml);
       if (vMatch) {
@@ -445,7 +455,7 @@ function readSheetCells(
             continue;
           }
           value = text;
-        } else if (t === "" || t === "n") {
+        } else if (isNumber) {
           // A number's evidence text is what Excel shows: a date, time or percent, not the raw serial.
           value = displayNumber(decodeXmlText(raw), Number(attr(startTag, "s") ?? "0"), formats, notes);
         } else {
@@ -458,6 +468,10 @@ function readSheetCells(
       }
 
       if (value.length === 0) continue;
+      // A whole cell set as superscript. A number shown as a date, time or percent is not one.
+      if (formats.superscriptXfs.has(Number(attr(startTag, "s") ?? "0")) && !(isNumber && value !== vMatch?.[2])) {
+        value = raise(value);
+      }
       if (cells.length >= maxCells) return "cell_cap_reached";
 
       const hidden = rowHidden || hiddenCols.has(columnNumber(parts.col));
