@@ -43,6 +43,8 @@ export const MAX_TOTAL_PATH_CHARS = 10_000_000;
 // `\s` and `\w` exactly as the replaced regexes read them (no `u` flag).
 const SPACE = /\s/;
 const WORD = /\w/;
+/** The text of an equation (Office Math). It is not read: on one line, a fraction can state another value (#1120). */
+const EQUATION_TEXT = /<m:t[\s>]/;
 // A tag name ends at XML whitespace, `/` or `>`, so `<w:rPr>` is not a run and `<w:tabs>` not a tab.
 const NAME_END = /[ \t\r\n/>]/;
 
@@ -447,6 +449,7 @@ export function documentBlocks(
   let pathChars = 0;
   for (const { xml, textBox } of lifted?.segments ?? [{ xml: documentXml, textBox: false }]) {
     // A box sits in its host's section, but a heading inside it must not relabel the text after it.
+    if (EQUATION_TEXT.test(xml)) notes.add("equation_dropped");
     const section: Section = textBox ? { open: [...body.open], path: body.path } : body;
     let from = 0;
     for (const [start, end] of paragraphSpans(xml)) {
