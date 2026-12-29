@@ -905,6 +905,8 @@ describe("extractDocx: symbol characters stored as text (#1120)", () => {
     expect(read(typed("\uF0B1", old))).toEqual(unreadable("\uFFFD"));
     expect(read(`<w:pPr><w:rPr>${fonts("Symbol")}</w:rPr></w:pPr>`, run("\uF0B1"))).toEqual(unreadable("\uFFFD"));
     expect(read(typed("a", fonts("Symbol")), run("\uF0B1"))).toEqual(unreadable("a\uFFFD"));
+    // After a run inside a run, whose font ends with it.
+    expect(read(`<w:r>${typed("a", fonts("Symbol"))}<w:t>\uF0B1</w:t></w:r>`)).toEqual(unreadable("a\uFFFD"));
   });
 
   it("raises a minus sign of the font with the digits after it", () => {
