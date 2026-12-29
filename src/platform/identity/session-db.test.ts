@@ -1,7 +1,8 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { createSessionStore, createUserSessionRevoker, type SessionSql } from "./session-db";
 import type { StoredSession } from "./session-store";
+import { SIGNIN_CALL_TIMEOUT_MS } from "./tenancy-data-api";
 
 const KEY = "Qh7X3m1pL0aZ8sW2kD5vN9tY4bC6rE0uI1oP3qS7wX2";
 const HOST = "company1.terraoi.app";
@@ -238,5 +239,64 @@ describe("createUserSessionRevoker — revoke_user_sessions_v1 over SESSION_DB",
     const revoke = createUserSessionRevoker({ openSql: () => sql })!;
     await expect(revoke({ userId: USER, host: HOST, now: NOW })).rejects.toThrow(/P0002/);
     expect(closed).toBe(1);
+  });
+});
+
+describe("a session database that connects and then never answers", () => {
+  beforeEach(() => void vi.useFakeTimers());
+  afterEach(() => void vi.useRealTimers());
+
+  function silentSql() {
+    const { sql } = recordingSql(() => new Promise<never>(() => undefined));
+    const end = vi.fn(async () => undefined);
+    sql.end = end;
+    return { sql, end };
+  }
+
+  it.each([
+    ["find", (sql: SessionSql) => createSessionStore({ openSql: () => sql })!.find({ sessionKey: KEY, host: HOST, now: NOW })],
+    ["insert", (sql: SessionSql) => createSessionStore({ openSql: () => sql })!.insert({ sessionKey: KEY, session: session() })],
+    ["revoke", (sql: SessionSql) => createSessionStore({ openSql: () => sql })!.revoke(KEY, NOW)],
+    [
+      "replaceTokens",
+      (sql: SessionSql) => {
+        const { keyVersion, accessCiphertext, refreshCiphertext, tokenExpiresAt } = session();
+        return createSessionStore({ openSql: () => sql })!.replaceTokens(
+          KEY,
+          { keyVersion, accessCiphertext, refreshCiphertext, tokenExpiresAt },
+          NOW,
+        );
+      },
+    ],
+    [
+      "revoke_user_sessions_v1",
+      (sql: SessionSql) => createUserSessionRevoker({ openSql: () => sql })!({ userId: USER, host: HOST, now: NOW }),
+    ],
+  ])("%s fails at the limit and drops the connection without waiting for the query", async (_name, call) => {
+    const { sql, end } = silentSql();
+    let outcome = "waiting";
+    void call(sql).then(
+      () => (outcome = "answered"),
+      (error: Error) => (outcome = error.message),
+    );
+    await vi.advanceTimersByTimeAsync(SIGNIN_CALL_TIMEOUT_MS - 1);
+    expect(outcome).toBe("waiting");
+    expect(end).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(outcome).toBe("session database call timed out");
+    expect(end.mock.calls).toEqual([[{ timeout: 0 }]]);
+  });
+
+  it("a slow answer inside the limit is still used, and leaves no timer behind", async () => {
+    const { sql } = recordingSql(
+      () => new Promise((resolve) => setTimeout(() => resolve([{ ran: true }]), SIGNIN_CALL_TIMEOUT_MS - 1)),
+    );
+    const end = vi.fn(async () => undefined);
+    sql.end = end;
+    const ran = createUserSessionRevoker({ openSql: () => sql })!({ userId: USER, host: HOST, now: NOW });
+    await vi.advanceTimersByTimeAsync(SIGNIN_CALL_TIMEOUT_MS - 1);
+    expect(await ran).toBe(true);
+    expect(end.mock.calls).toEqual([[{ timeout: 5 }]]);
+    expect(vi.getTimerCount()).toBe(0);
   });
 });
