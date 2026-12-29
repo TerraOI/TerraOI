@@ -3,6 +3,7 @@ import { z } from "zod";
 
 import type { SessionStore, SessionTokenReplacement, StoredSession } from "./session-store";
 import { SESSION_KEY_SHAPE } from "./session-store";
+import { SIGNIN_CALL_TIMEOUT_MS } from "./tenancy-data-api";
 
 /**
  * Hyperdrive-backed `SessionStore` (#75 option 1, ADR-0003 amendment).
@@ -68,18 +69,32 @@ function resolveOpener(deps: SessionDbDeps): (() => SessionSql) | null {
   return binding ? () => openFromBinding(binding) : null;
 }
 
-/** One short-lived client per operation, closed whatever the operation's outcome. */
+/**
+ * One short-lived client per operation, closed whatever the operation's outcome. The driver limits only
+ * the connecting, so the operation gets the limit of the other sign-in calls. One that fails at the limit
+ * may still have been committed, like any lost reply.
+ */
 function sqlRunner(openSql: () => SessionSql) {
   return async function withSql<T>(run: (sql: SessionSql) => Promise<T>): Promise<T> {
     const sql = openSql();
+    let closeSeconds = 5;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<never>((_resolve, reject) => {
+      timer = setTimeout(() => {
+        // The query will not answer, so closing must not wait for it.
+        closeSeconds = 0;
+        reject(new Error("session database call timed out"));
+      }, SIGNIN_CALL_TIMEOUT_MS);
+    });
     try {
-      return await run(sql);
+      return await Promise.race([run(sql), late]);
     } finally {
+      clearTimeout(timer);
       // A close failure must not replace the result: insert_session_v1 may already have committed,
       // and reporting that as a failure would leave a session row the caller never hands out.
       // The error text is not logged (it can carry connection detail).
       try {
-        await sql.end({ timeout: 5 });
+        await sql.end({ timeout: closeSeconds });
       } catch {
         console.error("session store client close failed", { step: "end" });
       }
