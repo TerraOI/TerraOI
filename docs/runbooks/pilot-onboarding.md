@@ -81,7 +81,7 @@ The owner sets the brand, with the same credential as steps 2 and 2b (owner deci
      --reason <owner-set> --requested-by <owner-set>
    ```
 
-   It refuses any brand that the app would refuse and names every problem it finds. Otherwise it shows each value, and each file's size and SHA-256.
+   It refuses any brand that the app's pages or emails would refuse and names every problem it finds. Otherwise it shows each value, and each file's size and SHA-256.
 3. Compare what it shows with what the client approved.
 4. Set `CONTROL_PLANE_DB` and `SUPABASE_DB_CA_FILE` as for step 2, and run the same command with `--apply`. It prints the new brand version. If the database refuses, the earlier brand is unchanged.
 5. Once the tenant is active (step 2b), open its sign-in page and check the name, the colors and the logo. If the page shows TerraOI's own brand, the app did not accept the tenant's: stop, and file it against T-103.

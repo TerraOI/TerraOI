@@ -174,6 +174,26 @@ describe("CaseEdit (#674)", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ["Question", 4000, "Shorten the question to at most 4,000 characters."],
+    ["Answer point 1", 2000, "Shorten answer point 1 to at most 2,000 characters."],
+    ["Claim 1", 2000, "Shorten claim 1 to at most 2,000 characters."],
+  ])("keeps a text over the limit and says so: %s", (label, limit, message) => {
+    show({ answerPoints: ["Point."], forbiddenClaims: ["Claim."] });
+    const box = screen.getByLabelText<HTMLTextAreaElement>(label);
+    expect(box.hasAttribute("maxlength")).toBe(false);
+    type(label, "x".repeat(limit + 1));
+    save();
+    expect(screen.getByRole("alert").textContent).toBe(message);
+    expect(document.activeElement).toBe(box);
+    expect(box.value).toHaveLength(limit + 1);
+    expect(fetchMock).not.toHaveBeenCalled();
+    answer({ ok: true });
+    type(label, "x".repeat(limit));
+    save();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
   it("needs an answer point", () => {
     show({ answerPoints: ["Two passes."] });
     click("Remove answer point 1");

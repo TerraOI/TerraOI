@@ -1,6 +1,8 @@
 import type { ClaimType, RefusalKey } from "@/contracts/answer";
 import type { CaseType, ExpectedAnswerStatus } from "@/contracts/eval-case";
 
+import { MAX_ENTRY_CHARS, MAX_QUESTION_CHARS } from "./edit-limits";
+
 /** The case as the edit page read it. Null: the stored case does not say, which only a pilot case may. */
 export interface CaseEditItem {
   id: string;
@@ -83,7 +85,13 @@ export type EditField =
 /** The first thing to correct before the edit can be sent, or null. */
 export function editProblem(item: CaseEditItem, draft: CaseDraft): { field: EditField; message: string } | null {
   const blank = (text: string) => text.trim() === "";
+  const long = (text: string) => text.length > MAX_ENTRY_CHARS;
+  // Said here, not by the box: a browser cuts a longer paste to fit and says nothing.
+  const shorten = (what: string, limit: number) => `Shorten ${what} to at most ${limit.toLocaleString("en-US")} characters.`;
   if (blank(draft.question)) return { field: "question", message: "Write the question." };
+  if (draft.question.length > MAX_QUESTION_CHARS) {
+    return { field: "question", message: shorten("the question", MAX_QUESTION_CHARS) };
+  }
   if (draft.answerPoints.length === 0 && !(item.pilot && item.answerPoints === null)) {
     return { field: "points-add", message: "Give at least one answer point." };
   }
@@ -91,8 +99,14 @@ export function editProblem(item: CaseEditItem, draft: CaseDraft): { field: Edit
   if (point >= 0) {
     return { field: `points-${point}`, message: `Answer point ${point + 1} is empty. Write it or remove it.` };
   }
+  const longPoint = draft.answerPoints.findIndex(long);
+  if (longPoint >= 0) {
+    return { field: `points-${longPoint}`, message: shorten(`answer point ${longPoint + 1}`, MAX_ENTRY_CHARS) };
+  }
   const claim = draft.forbiddenClaims.findIndex(blank);
   if (claim >= 0) return { field: `claims-${claim}`, message: `Claim ${claim + 1} is empty. Write it or remove it.` };
+  const longClaim = draft.forbiddenClaims.findIndex(long);
+  if (longClaim >= 0) return { field: `claims-${longClaim}`, message: shorten(`claim ${longClaim + 1}`, MAX_ENTRY_CHARS) };
   if (draft.claimTypes.length === 0 && !(item.pilot && item.claimTypes === null)) {
     return { field: "claim-types", message: "Choose at least one claim type." };
   }

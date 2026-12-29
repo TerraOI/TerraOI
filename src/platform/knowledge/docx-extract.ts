@@ -1,4 +1,4 @@
-import { isInMergedCell, paragraphNumbers, type NumberingParts } from "./docx-numbering";
+import { isInMergedCell, paragraphNumbers, parseStyles, styleOutline, type NumberingParts, type Styles } from "./docx-numbering";
 import { MAX_DECOMPRESSED_BYTES } from "./object-validator";
 import { entryText, isOfficeTextPart, readZipEntries } from "./ooxml-zip";
 import { joinPieces, type TextPiece } from "./superscript";
@@ -45,14 +45,18 @@ export const MAX_TOTAL_PATH_CHARS = 10_000_000;
 // `\s` and `\w` exactly as the replaced regexes read them (no `u` flag).
 const SPACE = /\s/;
 const WORD = /\w/;
+/** The text of an equation (Office Math). It is not read: on one line, a fraction can state another value (#1120). */
+const EQUATION_TEXT = /<m:t[\s>]/;
 // A tag name ends at XML whitespace, `/` or `>`, so `<w:rPr>` is not a run and `<w:tabs>` not a tab.
 const NAME_END = /[ \t\r\n/>]/;
 
 /**
- * Every `<w:p>` element of `xml`, as the regex `/<w:p[\s>][\s\S]*?<\/w:p>/g` would match them, left
- * to right. Linear: that regex re-scanned the rest of the part from every unclosed `<w:p>`, so 180 KB
- * of them took most of a second. A `</w:p>` is searched for once per paragraph; when there is none,
- * no later paragraph can close either.
+ * Every `<w:p>` element of `xml`, as the regex `/<w:p(?:\s[^>]*)?\/>|<w:p[\s>][\s\S]*?<\/w:p>/g` would
+ * match them, left to right. The first branch is an empty paragraph written as one tag: read as an
+ * open one, it swallowed the next paragraph with the cell border between them. Linear: that regex
+ * re-scanned the rest of the part from every unclosed `<w:p>`, so 180 KB of them took most of a
+ * second. A `</w:p>` is searched for once per paragraph; when there is none, no later paragraph can
+ * close either. Every `<w:p` before the next `>` shares that `>`, so the scan resumes after it.
  */
 export function paragraphs(xml: string): string[] {
   return paragraphSpans(xml).map(([start, end]) => xml.slice(start, end));
@@ -61,18 +65,27 @@ export function paragraphs(xml: string): string[] {
 function paragraphSpans(xml: string): [number, number][] {
   const found: [number, number][] = [];
   let from = 0;
+  let canClose = true;
   for (;;) {
     const start = xml.indexOf("<w:p", from);
     if (start < 0) return found;
     const next = xml.charAt(start + 4);
-    if (next !== ">" && !SPACE.test(next)) {
+    const isEmptyTag = xml.startsWith("/>", start + 4);
+    if (next !== ">" && !isEmptyTag && !SPACE.test(next)) {
       from = start + 1;
       continue;
     }
-    const close = xml.indexOf("</w:p>", start + 5);
-    if (close < 0) return found;
-    found.push([start, close + 6]);
-    from = close + 6;
+    const tagEnd = xml.indexOf(">", start + 4);
+    if (tagEnd < 0) return found;
+    if (xml.charAt(tagEnd - 1) === "/") {
+      found.push([start, tagEnd + 1]);
+      from = tagEnd + 1;
+      continue;
+    }
+    const close: number = canClose ? xml.indexOf("</w:p>", start + 5) : -1;
+    canClose = close >= 0;
+    if (canClose) found.push([start, close + 6]);
+    from = canClose ? close + 6 : tagEnd + 1;
   }
 }
 
@@ -244,14 +257,17 @@ function paragraphText(pXml: string, notes: Set<string>): string {
 }
 
 /**
- * A paragraph's heading level, 1 to 9, or null for body text. A `w:outlineLvl` wins over the style:
- * 0 to 8 are levels 1 to 9, and 9 is body text (ECMA-376 Part 1 §17.3.1.20). Any other value is
- * undefined there and ignored. `Heading0` and `Heading10` are not Word's heading styles.
+ * A paragraph's heading level, 1 to 9, or null for body text. Its own `w:outlineLvl` wins, then the
+ * nearest one of its style and that style's bases: 0 to 8 are levels 1 to 9, and 9 is body text
+ * (ECMA-376 Part 1 §17.3.1.20). Any other value is undefined there and ignored. Without one, the
+ * style's id decides; `Heading0` and `Heading10` are not Word's heading styles.
  */
-function headingLevel(pXml: string): number | null {
-  const outline = Number(outlineLvlVal(pXml) ?? Number.NaN);
+function headingLevel(pXml: string, styles: Styles | null): number | null {
+  const style = pStyleVal(pXml);
+  const own = Number(outlineLvlVal(pXml) ?? Number.NaN);
+  const outline = own <= 9 ? own : (styleOutline(styles, style) ?? Number.NaN);
   if (outline === 9) return null;
-  const level = outline < 9 ? outline + 1 : Number(/^heading\s*(\d+)$/i.exec(pStyleVal(pXml) ?? "")?.[1]);
+  const level = outline < 9 ? outline + 1 : Number(/^heading\s*(\d+)$/i.exec(style ?? "")?.[1]);
   return level >= 1 && level <= 9 ? level : null;
 }
 
@@ -404,6 +420,37 @@ function liftTextBoxes(xml: string): { segments: Segment[]; differs: boolean } |
   return { segments, differs };
 }
 
+/**
+ * `xml` without the text that Track Changes moved away. Word keeps it at its old place too, in
+ * `w:moveFrom` (ECMA-376 Part 1 §17.13.5.22), and it is read at its new place, in `w:moveTo`. Unlike
+ * deleted text (`w:delText`), it is in ordinary text runs. The empty `<w:moveFrom/>` that marks a
+ * paragraph stays: the numbering reads it. A move that does not close is left in, so that broken
+ * markup drops no text. Linear: one pass over the tags.
+ */
+function withoutMovedText(xml: string): string {
+  const tag = /<(\/?)w:moveFrom(?=[\s/>])/g;
+  let out = "";
+  let kept = 0;
+  let depth = 0;
+  let start = 0;
+  for (let m = tag.exec(xml); m !== null; m = tag.exec(xml)) {
+    const tagEnd = xml.indexOf(">", tag.lastIndex);
+    if (tagEnd < 0) break;
+    tag.lastIndex = tagEnd + 1;
+    if (m[1] !== "/") {
+      if (xml.charAt(tagEnd - 1) === "/") continue;
+      if (depth === 0) start = m.index;
+      depth += 1;
+    } else if (depth > 0) {
+      depth -= 1;
+      if (depth > 0) continue;
+      out += xml.slice(kept, start);
+      kept = tagEnd + 1;
+    }
+  }
+  return out + xml.slice(kept);
+}
+
 function hasText(xml: string): boolean {
   return textRuns(xml).some((run) => /\S/.test(run.text));
 }
@@ -418,21 +465,24 @@ interface Section {
 
 /** The blocks of `word/document.xml`. Synchronous, so a test can run it under a time limit. */
 export function documentBlocks(
-  documentXml: string,
+  xmlAsSaved: string,
   parts: NumberingParts = { numbering: null, styles: null },
 ): DocumentBlocks {
   const blocks: DocxBlock[] = [];
   const notes = new Set<string>();
+  const documentXml = withoutMovedText(xmlAsSaved);
   const lifted = liftTextBoxes(documentXml);
   if (lifted === null) notes.add("unbalanced_text_box_markup");
   if (lifted?.differs === true) notes.add("alternate_content_text_differs");
 
   const body: Section = { open: [], path: "" };
-  const numberOf = paragraphNumbers(parts);
+  const styles = parts.styles === null ? null : parseStyles(parts.styles);
+  const numberOf = paragraphNumbers(parts, styles);
   let bodyInMergedCell = false;
   let pathChars = 0;
   for (const { xml, textBox } of lifted?.segments ?? [{ xml: documentXml, textBox: false }]) {
     // A box sits in its host's section, but a heading inside it must not relabel the text after it.
+    if (EQUATION_TEXT.test(xml)) notes.add("equation_dropped");
     const section: Section = textBox ? { open: [...body.open], path: body.path } : body;
     let from = 0;
     for (const [start, end] of paragraphSpans(xml)) {
@@ -451,7 +501,7 @@ export function documentBlocks(
       if (typed.length === 0) continue;
       if (number === null) notes.add("numbering_unresolved");
       const text = (number ?? "") + typed;
-      const level = headingLevel(p);
+      const level = headingLevel(p, styles);
       if (level !== null) {
         // By level, not by depth: after a skipped level (1, 3, 3) the second 3 replaces the first.
         while ((section.open.at(-1)?.level ?? 0) >= level) section.open.pop();

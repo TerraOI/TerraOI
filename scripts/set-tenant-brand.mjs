@@ -5,7 +5,8 @@
 // will send. With --apply it makes one call to `toi_control.set_tenant_brand_v1` (ADR-0012), which checks the
 // brand again, writes it and records the change in one transaction.
 //
-// The rules are the app's own code (`src/platform/branding/`, `src/contracts/tenant-brand.ts`), not a copy.
+// The rules are the app's own code (`src/platform/branding/`, `src/platform/notifications/email.ts`,
+// `src/contracts/tenant-brand.ts`), not a copy.
 // The database refuses a few more things, such as "<" in a name. The connection string is never printed.
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -21,6 +22,7 @@ const { TenantBrand } = requireAppModule("contracts/tenant-brand.ts");
 const { parseTenantBrand } = requireAppModule("platform/branding/tenant-brand.ts");
 const { ACCENT_CONTRAST_MIN_RATIO, CONTRAST_MIN_RATIO, assetFactProblem, parseHexColor, svgBytesLookScripted } =
   requireAppModule("platform/branding/brand-rules.ts");
+const { brandTextIsSendable, replyToIsSendable, senderDisplayNameIsSendable } = requireAppModule("platform/notifications/email.ts");
 
 const USAGE = [
   "usage: node scripts/set-tenant-brand.mjs \\",
@@ -97,6 +99,24 @@ const REASONS = {
 /** The app's check needs some tenant host. No rule for a brand depends on which one. */
 const ANY_TENANT_HOST = "tenant.terraoi.app";
 
+/**
+ * What the app's emails refuse although its pages accept it. With such a brand every email goes out as TerraOI.
+ * The app allows a link to the tenant's own host in these texts. This refuses that too: `supportUrl` is for links.
+ */
+function emailProblems(brand) {
+  const problems = [];
+  if (!senderDisplayNameIsSendable(brand.emailSenderName)) {
+    problems.push('emailSenderName: emails cannot use a sender name with < > " \\ @ ; or :');
+  }
+  for (const field of ["displayName", "emailSenderName", "supportLabel"]) {
+    if (!brandTextIsSendable(brand[field], ANY_TENANT_HOST)) {
+      problems.push(`${field}: emails cannot use a text with a web address or a control character in it`);
+    }
+  }
+  if (brand.emailReplyTo && !replyToIsSendable(brand.emailReplyTo)) problems.push("emailReplyTo: emails cannot use this address");
+  return problems;
+}
+
 /** Reads and checks a brand file and the files it names. Gives what to send, or every problem found. */
 export function readBrandFile(file) {
   const refuse = (...problems) => ({ ok: false, problems });
@@ -142,6 +162,7 @@ export function readBrandFile(file) {
   const source = Object.fromEntries(Object.entries(brand).filter(([key]) => key !== "legalName"));
   const checked = parseTenantBrand(ANY_TENANT_HOST, { ...source, ...facts, showPoweredBy: brand.mode === "powered" });
   if (!checked.ok) problems.push(...new Set(checked.reasons.map((reason) => REASONS[reason] ?? `the app refuses it: ${reason}`)));
+  problems.push(...emailProblems(brand));
   if (problems.length > 0) return refuse(...problems);
 
   if (logo) brand.logoName = logo;
@@ -187,6 +208,7 @@ function show({ request, brand, assets, log }) {
   for (const { name, contentType, bytes } of assets) {
     log(`file: ${name}, ${contentType}, ${bytes.length} bytes, SHA-256 ${createHash("sha256").update(bytes).digest("hex")}`);
   }
+  if (brand.logoName && !brand.logoName.endsWith(".png")) log("note: emails will not show the logo, because it is not a PNG file.");
 }
 
 export async function run({ argv, env, connect = connectWithPostgres, log = console.log }) {
