@@ -131,35 +131,46 @@ export function FormRenderer({
       setDraft(stored);
       setDraftIsCurrent(edits.current === editsAtSend);
     };
-    try {
-      const payload: Record<string, unknown> = {
-        action,
-        csrfToken,
-        templateId: template.id,
-        templateVersion: template.version,
-        values: checked.values,
-        ...(draft === null ? {} : { draft }),
-        ...(supersedesSubmissionId !== undefined ? { supersedesSubmissionId } : {}),
-      };
-
+    /** Null when the answer is not JSON. */
+    const send = async (step: "draft" | "submit", named: DraftRef | null): Promise<ActionResponse | null> => {
       const response = await fetch("/forms/submit", {
         method: "POST",
         headers: { "content-type": "application/json", accept: "application/json" },
-        body: JSON.stringify(payload),
+        body: JSON.stringify({
+          action: step,
+          csrfToken,
+          templateId: template.id,
+          templateVersion: template.version,
+          values: checked.values,
+          ...(named === null ? {} : { draft: named }),
+          ...(supersedesSubmissionId !== undefined ? { supersedesSubmissionId } : {}),
+        }),
       });
+      const answer = (await response.json().catch(() => null)) as ActionResponse | null;
+      return answer === null ? null : { ...answer, ok: response.ok && answer.ok };
+    };
+    try {
+      // A first submit saves its draft before it submits. If the answer to the submit is then lost, the
+      // retry names that draft and is refused, where a submit without one would capture a second record.
+      const saveFirst = action === "submit" && draft === null;
+      let body = await send(saveFirst ? "draft" : action, draft);
+      let savedFirst: DraftRef | undefined;
+      if (saveFirst && body?.ok && body.state === "draft" && body.submissionId !== undefined && body.revision !== undefined) {
+        savedFirst = { submissionId: body.submissionId, revision: body.revision };
+        setDraft(savedFirst);
+        body = await send("submit", savedFirst);
+      }
 
-      let body: ActionResponse;
-      try {
-        body = (await response.json()) as ActionResponse;
-      } catch {
+      if (body === null) {
         setErrorMessage("The service returned an unreadable response. Please try again.");
         return;
       }
 
-      if (!response.ok || !body.ok) {
+      if (!body.ok) {
         setErrorMessage(body.message ?? "Could not save this form. Please try again.");
         setFieldErrors(body.fieldErrors ?? {});
-        if (body.draft !== undefined) adopt(body.draft);
+        const left = body.draft ?? savedFirst;
+        if (left !== undefined) adopt(left);
         return;
       }
 
