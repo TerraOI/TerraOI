@@ -159,14 +159,16 @@ describe("EvidencePicker, reading a document", () => {
     answer(doc({ passages: [passage(6)], nextIndex: null }));
     click("Next passages");
     await waitFor(() => expect(sent(2)).toEqual({ action: "open", sourceVersionId: VERSION, start: { fromIndex: 6 } }));
-    await waitFor(() => expect(screen.getByRole("button", { name: "Next passages" }).getAttribute("aria-disabled")).toBe("true"));
+    await waitFor(() => expect(screen.queryByText("Reading…")).toBeNull());
+    expect(screen.getByRole("button", { name: "Next passages" }).getAttribute("aria-disabled")).toBe("true");
     click("Next passages");
     expect(fetchMock).toHaveBeenCalledTimes(3);
 
     answer(doc());
     click("Previous passages");
     await waitFor(() => expect(sent(3)).toEqual({ action: "open", sourceVersionId: VERSION, start: { chunkId: id(4) } }));
-    await waitFor(() => expect(screen.getByRole("button", { name: "Previous passages" }).getAttribute("aria-disabled")).toBe("true"));
+    await waitFor(() => expect(screen.queryByText("Reading…")).toBeNull());
+    expect(screen.getByRole("button", { name: "Previous passages" }).getAttribute("aria-disabled")).toBe("true");
 
     answer(doc());
     click("Start of the document");

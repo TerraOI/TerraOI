@@ -230,11 +230,10 @@ describe("what the panel shows before an answer exists", () => {
     askFor(view.container, QUESTION);
 
     // No response means the browser cannot know whether the question arrived.
-    const message = (await screen.findByRole("status")).textContent ?? "";
-    expect(message).not.toMatch(/still being kept/);
-    expect(message).toBe(
+    await waitFor(() => expect(screen.getByRole("status").textContent).toBe(
       'The connection stopped before the assistant confirmed your question. Reload this page and open the newest entry under "Your conversations": if your question is not there, ask it again.',
-    );
+    ));
+    expect(screen.getByRole("status").textContent).not.toMatch(/still being kept/);
   });
 
   it("the same failure in a conversation opened from history points at the reloaded page itself", async () => {

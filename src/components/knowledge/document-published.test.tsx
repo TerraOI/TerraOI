@@ -134,7 +134,7 @@ describe("revoking a published document (#865)", () => {
     expect(screen.queryAllByRole("button")).toEqual([]);
     expect(screen.queryByRole("combobox")).toBeNull();
     expect(screen.getByRole("heading", { level: 2 }).textContent).toBe("synthetic.pdf");
-    expect(document.activeElement).toBe(done);
+    await waitFor(() => expect(document.activeElement).toBe(done));
   });
 
   it.each([
