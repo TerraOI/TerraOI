@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { createTenantContext } from "@/contracts/tenant-context";
 import type { ConfigSql } from "@/platform/gateway/health-config-db";
@@ -10,6 +10,7 @@ import type { ConfigSql } from "@/platform/gateway/health-config-db";
 import {
   createExpertReleaseReaderFromSql,
   EXPERT_RELEASE_READ_FAILED,
+  EXPERT_RELEASE_READ_TIMEOUT_MS,
   EXPERT_RELEASE_ROW_MALFORMED,
 } from "./expert-release-db";
 import type { ListedAuthorizedExpert } from "./list-authorized-experts";
@@ -420,6 +421,34 @@ describe("createExpertReleaseReaderFromSql (T-117 PR-3b, FAQ-0021)", () => {
       } finally {
         errors.mockRestore();
       }
+    });
+  });
+
+  describe("a CONFIG_DB that connects and then never answers", () => {
+    beforeEach(() => void vi.useFakeTimers());
+    afterEach(() => void vi.useRealTimers());
+
+    it("fails the read at the limit and drops the connection without waiting for the query", async () => {
+      const rec = readerFor(() => new Promise<never>(() => undefined));
+      const end = vi.fn(async () => undefined);
+      rec.sql.end = end;
+      let outcome: unknown = "waiting";
+      void rec.reader(company1Context(), GRANT).catch((error: unknown) => (outcome = error));
+      await vi.advanceTimersByTimeAsync(EXPERT_RELEASE_READ_TIMEOUT_MS - 1);
+      expect(outcome).toBe("waiting");
+      await vi.advanceTimersByTimeAsync(1);
+      expect(outcome).toEqual(new Error(EXPERT_RELEASE_READ_FAILED));
+      expect(end.mock.calls).toEqual([[{ timeout: 0 }]]);
+    });
+
+    it("still uses a slow answer inside the limit, and leaves no timer behind", async () => {
+      const slow = EXPERT_RELEASE_READ_TIMEOUT_MS - 1;
+      const rec = readerFor(() => new Promise((resolve) => setTimeout(() => resolve([loadedRow()]), slow)));
+      const read = rec.reader(company1Context(), GRANT);
+      await vi.advanceTimersByTimeAsync(slow);
+      expect((await read).ok).toBe(true);
+      expect(rec.opens.ends).toBe(1);
+      expect(vi.getTimerCount()).toBe(0);
     });
   });
 });
