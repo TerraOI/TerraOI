@@ -80,9 +80,10 @@ export const MAX_LEASE_SECONDS = 1800;
 
 /**
  * Bodies above this are refused before parsing. `complete_parse_job_v1` caps an artifact set at
- * 2,000,000 characters (`:16-18`); 2.5× leaves room for JSON keys and multi-byte text.
+ * 2,000,000 characters (`:16-18`). Chinese or Japanese text is 3 bytes a character, so 6 MB, and the
+ * rest is room for JSON keys and locators.
  */
-export const MAX_BODY_BYTES = 5_000_000;
+export const MAX_BODY_BYTES = 10_000_000;
 
 function leaseSecondsOk(value: number | null): value is number {
   return (

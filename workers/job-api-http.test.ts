@@ -393,6 +393,39 @@ describe("job-api-http — box-facing /api/jobs surface (T-211 PR-3a)", () => {
     }
   });
 
+  it("accepts the longest result the database allows, in a script of three bytes per character", async () => {
+    let stored = 0;
+    // complete_parse_job_v1: 2,000,000 characters in one set, 100,000 in one artifact.
+    const artifacts = Array.from({ length: 20 }, (_, artifactIndex) => ({
+      artifactIndex,
+      bodyText: "検".repeat(100_000),
+      locator: { page: artifactIndex + 1 },
+    }));
+    const response = await handleJobComplete(
+      post(
+        "/api/jobs/complete",
+        {
+          jobId: JOB,
+          leaseToken: "t",
+          fence: 1,
+          sourceVersionId: JOB,
+          stage: "extract",
+          indexGeneration: 1,
+          artifacts,
+        },
+        `Bearer ${TOKEN}`,
+      ),
+      fakeApi({
+        complete: async (args) => {
+          stored = args.artifacts.length;
+          return { outcome: "refused" };
+        },
+      }),
+    );
+    expect(response.status).toBe(200);
+    expect(stored).toBe(20);
+  });
+
   it("refuses an oversized body with 413 before parsing it", async () => {
     const response = await handleJobComplete(
       new Request("https://company1.terraoi.app/api/jobs/complete", {
