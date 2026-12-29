@@ -20,6 +20,7 @@ import {
 import type { DraftRef, FormDraft, FormsRpcClient, FormsRpcFailure, FormsRpcFailureKind } from "./forms-rpc";
 import {
   extractFormFields,
+  MAX_SUBMISSION_JSON_CHARS,
   pickDeclaredFormValues,
   validateFormValues,
   type FormFieldSpec,
@@ -34,7 +35,12 @@ import {
  * `p_organisation_id` or `userId` is rejected before touching any port.
  */
 
-export const MAX_FORM_BODY_BYTES = 128 * 1024;
+/**
+ * A request body bigger than a form can need, checked before it is parsed. Derived from the limit on the
+ * values so every form the platform accepts fits, whatever its script: a UTF-16 unit of the JSON is at most
+ * 3 UTF-8 bytes (Chinese and Japanese are), and 1 KiB holds the token, the ids and the keys.
+ */
+export const MAX_FORM_BODY_BYTES = MAX_SUBMISSION_JSON_CHARS * 3 + 1024;
 
 export interface FormsPorts {
   now(): number;

@@ -5,14 +5,16 @@ import { brokenOff } from "@/platform/identity/request-fixtures";
 import { issueSession } from "@/platform/identity/session";
 import { createTokenCipher, type SessionStore, type StoredSession } from "@/platform/identity/session-store";
 
+import { createFormsRpcClient } from "./forms-rpc";
 import {
   buildFormDetailView,
   buildFormsListView,
   handleFormAction,
+  MAX_FORM_BODY_BYTES,
   type FormsPorts,
 } from "./forms-service";
 import { SEEDED_FORM_TEMPLATE_ROWS } from "./seeded-template-fixtures";
-import { mapFormTemplateRow } from "./template-schema";
+import { mapFormTemplateRow, MAX_SUBMISSION_JSON_CHARS } from "./template-schema";
 
 const COMPANY1_ORG = "11111111-1111-4111-8111-111111111111";
 const USER_ID = "00000000-0000-4000-8000-0000000000a1";
@@ -499,6 +501,78 @@ describe("handleFormAction (POST /forms/submit)", () => {
     });
     expect(forgedOrg.status).toBe(400);
     expect(saveDraft).not.toHaveBeenCalled();
+  });
+
+  describe("the request size limit", () => {
+    const LONG_TEMPLATE = {
+      ...UAV_TEMPLATE,
+      jsonSchema: {
+        type: "object",
+        additionalProperties: false,
+        required: ["notes"],
+        properties: { notes: { type: "string", maxLength: 100_000 } },
+      },
+      uiHints: {},
+    };
+    const post = async (action: "draft" | "submit", notes: string, saveDraft?: FormsPorts["formsRpc"]["saveDraft"]) => {
+      const fixture = await setupFixture();
+      if (saveDraft !== undefined) fixture.saveDraft.mockImplementation(saveDraft);
+      fixture.getTemplate.mockResolvedValue({ ok: true, template: LONG_TEMPLATE });
+      const response = await handleFormAction({
+        request: new Request("https://company1.terraoi.app/forms/submit", {
+          method: "POST",
+          headers: {
+            origin: "https://company1.terraoi.app",
+            "content-type": "application/json",
+            cookie: fixture.cookieHeader,
+          },
+          body: JSON.stringify({
+            action,
+            csrfToken: fixture.csrfToken,
+            templateId: UAV_TEMPLATE_ID,
+            templateVersion: "v1",
+            values: { notes },
+          }),
+        }),
+        ports: fixture.ports,
+      });
+      return { response, ...fixture };
+    };
+    /** The longest text whose values still fit: `{"notes":""}` takes the other characters. */
+    const LONGEST = MAX_SUBMISSION_JSON_CHARS - JSON.stringify({ notes: "" }).length;
+
+    it.each([
+      ["Chinese", "风".repeat(LONGEST)],
+      ["emoji", "🚁".repeat(LONGEST / 2)],
+      ["Latin", "a".repeat(LONGEST)],
+      ["line breaks", "\n".repeat(LONGEST / 2 - 1) + "a"],
+    ])("takes the longest form the platform accepts, in %s", async (_name, notes) => {
+      const draft = await post("draft", notes);
+      expect(draft.response.status).toBe(201);
+      expect(draft.saveDraft).toHaveBeenCalledWith(expect.objectContaining({ values: { notes } }));
+      const submit = await post("submit", notes);
+      expect(submit.response.status).toBe(200);
+      expect(submit.saveAndSubmit).toHaveBeenCalledTimes(1);
+    });
+
+    it("tells a form that is one character too long what is wrong, and stores nothing", async () => {
+      const fetchImpl = vi.fn();
+      const client = createFormsRpcClient({
+        postgrestBaseUrl: "https://db.example/rest/v1",
+        publishableKey: "sb_publishable_test",
+        fetchImpl,
+      });
+      const { response } = await post("draft", "风".repeat(LONGEST + 1), client.saveDraft);
+      expect(response.status).toBe(422);
+      expect(await response.json()).toMatchObject({ message: "The submission is larger than the platform accepts." });
+      expect(fetchImpl).not.toHaveBeenCalled();
+    });
+
+    it("still refuses a body no form can need, before it is parsed", async () => {
+      const { response, getTemplate } = await post("draft", "a".repeat(MAX_FORM_BODY_BYTES));
+      expect(response.status).toBe(413);
+      expect(getTemplate).not.toHaveBeenCalled();
+    });
   });
 
   it("answers 400 invalid_request to a body that breaks off, and calls no form RPC (#470)", async () => {
