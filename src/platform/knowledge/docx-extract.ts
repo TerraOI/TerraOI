@@ -2,6 +2,7 @@ import { isInMergedCell, paragraphNumbers, type NumberingParts } from "./docx-nu
 import { MAX_DECOMPRESSED_BYTES } from "./object-validator";
 import { entryText, isOfficeTextPart, readZipEntries } from "./ooxml-zip";
 import { joinPieces, type TextPiece } from "./superscript";
+import { symbolCharacter } from "./symbol-font";
 import { attr, decodeXmlText } from "./xml-text";
 
 /**
@@ -170,6 +171,8 @@ interface RunState {
   depth: number;
   superscript: boolean;
   oldFormat: boolean;
+  /** A `w:sym` whose meaning is not known was read. */
+  unreadableSymbol: boolean;
 }
 
 /**
@@ -178,6 +181,7 @@ interface RunState {
  * run (`<w:r>`), ECMA-376 Part 1 §17.3.3. A `<w:tab>` tab stop in `<w:pPr><w:tabs>` is not.
  * A run's `<w:noBreakHyphen/>` is a character written the same way: dropped, `10-20 m` read
  * `1020 m`. It is a plain hyphen here. (`<w:softHyphen/>` shows nothing, and stays nothing.)
+ * A `<w:sym/>` is a character of a symbol font; one without a known meaning is U+FFFD, and noted in `run`.
  * Runs nest (a ruby's runs sit inside an outer run), so run depth is counted, never below 0.
  * Also notes in `run` whether the run is set as superscript: `w:rPr` comes before the run's text. What
  * `w:rPrChange` holds is how the run was before a tracked change.
@@ -207,13 +211,20 @@ function runWhitespace(xml: string, from: number, to: number, run: RunState, pie
     else if (run.depth > 0 && (isTag("<w:tab") || isTag("<w:ptab"))) add("\t");
     else if (run.depth > 0 && (isTag("<w:br") || isTag("<w:cr"))) add("\n");
     else if (run.depth > 0 && isTag("<w:noBreakHyphen")) add("-", run.superscript);
+    else if (run.depth > 0 && isTag("<w:sym")) {
+      const tag = xml.slice(tagStart, tagEnd + 1);
+      const character = symbolCharacter(attr(tag, "w:font"), attr(tag, "w:char"));
+      run.unreadableSymbol ||= character === null;
+      // Still encoded here, as the text runs beside it are.
+      add((character ?? "\uFFFD").replace("&", "&amp;"), run.superscript);
+    }
     at = tagEnd + 1;
   }
 }
 
 /** A paragraph's text: its text runs, and its runs' tabs and breaks, in document order. */
-function paragraphText(pXml: string): string {
-  const state: RunState = { depth: 0, superscript: false, oldFormat: false };
+function paragraphText(pXml: string, notes: Set<string>): string {
+  const state: RunState = { depth: 0, superscript: false, oldFormat: false, unreadableSymbol: false };
   const pieces: TextPiece[] = [];
   let from = 0;
   for (const run of textRuns(pXml)) {
@@ -222,6 +233,7 @@ function paragraphText(pXml: string): string {
     from = run.end;
   }
   runWhitespace(pXml, from, pXml.length, state, pieces);
+  if (state.unreadableSymbol) notes.add("symbol_unreadable");
   const raw = joinPieces(pieces, decodeXmlText);
   // One left-to-right pass decodes each reference once, so `&amp;#60;` and `&#x26;#60;` both
   // stay the literal text `&#60;`. Tabs and breaks then collapse to a single space, as all whitespace.
@@ -429,7 +441,7 @@ export function documentBlocks(
       if (!textBox) bodyInMergedCell = isInMergedCell(gap, bodyInMergedCell);
       from = end;
       const p = xml.slice(start, end);
-      const typed = paragraphText(p);
+      const typed = paragraphText(p, notes);
       // Asked for an empty paragraph too: Word counts it. Boxes that were not lifted out can be anywhere.
       const number = numberOf(p, {
         empty: typed.length === 0,
