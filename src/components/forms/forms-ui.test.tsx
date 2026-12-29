@@ -517,6 +517,67 @@ describe("FormRenderer", () => {
   });
 });
 
+describe("FormRenderer: a number field whose text is not a number", () => {
+  const logTemplate = {
+    ...uavTemplate,
+    jsonSchema: {
+      type: "object",
+      required: ["site"],
+      properties: { site: { type: "string", maxLength: 50 }, depth_m: { type: "number" }, blows: { type: "integer" } },
+    },
+    uiHints: { site: { order: 1 }, depth_m: { order: 2 }, blows: { order: 3 } },
+  } as typeof uavTemplate;
+
+  const named = (name: string) => document.querySelector(`[name="${name}"]`) as HTMLInputElement;
+  /** What a browser reports for "12-5" in a number field: an empty value and `badInput`. jsdom does not. */
+  const setBadInput = (name: string, badInput: boolean) =>
+    Object.defineProperty(named(name), "validity", { configurable: true, value: { badInput } });
+
+  function open() {
+    const fetchMock = vi.fn<(url: string, init: RequestInit) => Promise<Response>>(async () =>
+      new Response(JSON.stringify({ ok: true, state: "draft", submissionId: SUBMISSION_ID, revision: 1 }), { status: 201 }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    render(<FormRenderer template={logTemplate} fields={extractFormFields(logTemplate)} csrfToken="csrf-123" />);
+    return fetchMock;
+  }
+
+  it.each(["Save draft", "Submit form"])("%s sends nothing and marks the field, although it may be empty", async (button) => {
+    const fetchMock = open();
+    fireEvent.change(named("site"), { target: { value: "BH-1" } });
+    setBadInput("depth_m", true);
+    setBadInput("blows", true);
+    fireEvent.click(screen.getByRole("button", { name: button }));
+
+    expect(await screen.findByText("Enter a valid number.")).toBeTruthy();
+    expect(screen.getByText("Enter a whole number.")).toBeTruthy();
+    expect(screen.getByRole("alert").textContent).toContain("Check the highlighted fields");
+    expect(named("depth_m").getAttribute("aria-invalid")).toBe("true");
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("names it together with the other problems", async () => {
+    open();
+    setBadInput("depth_m", true);
+    fireEvent.click(screen.getByRole("button", { name: "Submit form" }));
+    expect(await screen.findByText("This field is required.")).toBeTruthy();
+    expect(screen.getByText("Enter a valid number.")).toBeTruthy();
+  });
+
+  it("saves once the number is corrected, and still allows an empty optional field", async () => {
+    const fetchMock = open();
+    fireEvent.change(named("site"), { target: { value: "BH-1" } });
+    setBadInput("depth_m", true);
+    fireEvent.click(screen.getByRole("button", { name: "Save draft" }));
+    await screen.findByText("Enter a valid number.");
+    setBadInput("depth_m", false);
+    fireEvent.change(named("depth_m"), { target: { value: "12.5" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save draft" }));
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    expect(JSON.parse(String(fetchMock.mock.calls[0]![1].body)).values).toEqual({ site: "BH-1", depth_m: 12.5 });
+  });
+});
+
 describe("FormRenderer field ids (#659 item 2)", () => {
   // Property names are not constrained (template-schema `extractFormFields`, the SQL guard): a name
   // with a space split `aria-describedby`, and `a` with help collided with a field named `a-help`.

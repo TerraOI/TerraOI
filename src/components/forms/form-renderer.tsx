@@ -36,6 +36,20 @@ function fieldLabel(name: string): string {
   return spaced.length === 0 ? name : spaced.charAt(0).toUpperCase() + spaced.slice(1);
 }
 
+/**
+ * Number fields whose text is not a number, such as "12-5". The browser shows that text but reports the
+ * value as empty, so without this check an optional field would be saved without it and nobody told.
+ */
+function unreadableNumbers(form: HTMLFormElement | null, fields: readonly FormFieldSpec[]): Record<string, string> {
+  const errors: Record<string, string> = {};
+  for (const input of form?.querySelectorAll<HTMLInputElement>('input[type="number"]') ?? []) {
+    if (!input.validity.badInput) continue;
+    const kind = fields.find((field) => field.name === input.name)?.kind;
+    errors[input.name] = kind === "integer" ? "Enter a whole number." : "Enter a valid number.";
+  }
+  return errors;
+}
+
 export function FormRenderer({
   template,
   fields,
@@ -98,9 +112,15 @@ export function FormRenderer({
     setErrorMessage(null);
     const coerced = parseFormSubmissionEntries(template, rawValues);
     const checked = validateFormValues(template, template.version, coerced);
+    const unreadable = unreadableNumbers(root.current, fields);
     if (!checked.ok) {
       setErrorMessage(checked.message);
-      setFieldErrors(checked.code === "validation" ? checked.fieldErrors : {});
+      setFieldErrors(checked.code === "validation" ? { ...checked.fieldErrors, ...unreadable } : {});
+      return;
+    }
+    if (Object.keys(unreadable).length > 0) {
+      setErrorMessage("Check the highlighted fields and try again.");
+      setFieldErrors(unreadable);
       return;
     }
 
