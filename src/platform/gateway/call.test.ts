@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 
 import { ProgressEvent, type TierChangeReason } from "@/contracts/chat";
@@ -34,6 +34,7 @@ import {
 import { CircuitBook } from "./circuit";
 import {
   callModelGateway,
+  LEDGER_TIMEOUT_MS,
   toRunAttemptAudits,
   UNAVAILABLE_MESSAGE,
   type GatewayCallInput,
@@ -1695,5 +1696,81 @@ describe("the input estimate covers text that is not English prose (issue #637 r
     ])("nothing is logged for %s", async (_name, outcome) => {
       expect(await linesFor(outcome)).toEqual([]);
     });
+  });
+});
+
+describe("a budget ledger that is slow or never answers (§12.3, §8.3)", () => {
+  const good = () => answered(JSON.stringify({ answer: "Hold the trigger." }), "open-weights-alpha");
+  const never = () => new Promise<never>(() => undefined);
+  const after = <T>(ms: number, value: T) => new Promise<T>((resolve) => setTimeout(() => resolve(value), ms));
+
+  beforeEach(() => void vi.useFakeTimers({ now: T0 }));
+  afterEach(() => void vi.useRealTimers());
+
+  /** What the call gave after `ms`, or `"waiting"`. */
+  async function resultAfter<T>(call: Promise<T>, ms: number): Promise<T | "waiting"> {
+    let result: T | "waiting" = "waiting";
+    void call.then((value) => (result = value));
+    await vi.advanceTimersByTimeAsync(ms);
+    return result;
+  }
+
+  it("a reservation that is never answered ends the call, and nothing is sent", async () => {
+    const h = harness({ local_box: [good()], workers_ai: [good()] });
+    h.meter.reserve = never;
+    const result = await resultAfter(callModelGateway(baseInput(), h.deps), LEDGER_TIMEOUT_MS);
+    expect(result).toMatchObject({ ok: false, reason: "budget_authority_unavailable", attempts: [] });
+    for (const adapter of h.adapters) expect(adapter.calls).toHaveLength(0);
+  });
+
+  it("the stage deadline ends the wait when it comes first", async () => {
+    const h = harness({ local_box: [good()] });
+    h.meter.reserve = never;
+    const result = await resultAfter(callModelGateway(baseInput({ stageDeadlineMs: 1_000 }), h.deps), 1_000);
+    expect(result).toMatchObject({ ok: false, reason: "budget_authority_unavailable" });
+  });
+
+  it("a reservation that arrives after that is given back", async () => {
+    const h = harness({ local_box: [good()] });
+    h.meter.reserve = () => after(LEDGER_TIMEOUT_MS + 500, { reservationId: "late" });
+    const reconcile = vi.spyOn(h.meter, "reconcile");
+    await resultAfter(callModelGateway(baseInput(), h.deps), LEDGER_TIMEOUT_MS);
+    expect(reconcile).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(500);
+    expect(reconcile.mock.calls).toEqual([[{ attemptId: `${RUN_ID}:1:compose`, reservationId: "late", outcome: "released" }]]);
+    expect(adapterFor(h, "local_box").calls).toHaveLength(0);
+  });
+
+  it("a reservation that uses up the stage is given back: the provider is neither called nor blamed", async () => {
+    let now = T0;
+    const book = new CircuitBook({ openAfterFailures: 1, cooldownMs: 30_000 });
+    const freeAllowances = createFreeAllowanceBook({ allowances: { local_box: 5_000 } });
+    const h = harness({ local_box: [failed("timeout", true)] }, { book, freeAllowances });
+    const reserve = h.meter.reserve;
+    h.meter.reserve = async (input) => {
+      now += 30_000;
+      return reserve(input);
+    };
+    const result = await callModelGateway(baseInput({ chain: ["local_box"] }), { ...h.deps, clock: () => now });
+    expect(result).toMatchObject({ ok: false, reason: "deadline", attempts: [] });
+    expect(adapterFor(h, "local_box").calls).toHaveLength(0);
+    expect(book.availability("local_box", now)).toBe("available");
+    expect(h.meter.events.at(-1)).toBe(`reconcile:released:${RUN_ID}:1:compose`);
+    expect(freeAllowances.remaining("local_box")).toBe(5_000);
+  });
+
+  it("a reconcile that is never answered ends the call, and the unmetered answer is not returned", async () => {
+    const h = harness({ local_box: [good()], workers_ai: [good()] });
+    h.meter.reconcile = never;
+    const result = await resultAfter(callModelGateway(baseInput(), h.deps), LEDGER_TIMEOUT_MS);
+    expect(result).toMatchObject({ ok: false, reason: "budget_authority_unavailable" });
+    expect(adapterFor(h, "workers_ai").calls).toHaveLength(0);
+  });
+
+  it("a ledger that is only slow changes nothing", async () => {
+    const h = harness({ local_box: [good()] });
+    h.meter.reserve = () => after(LEDGER_TIMEOUT_MS - 1, { reservationId: "slow" });
+    const result = await resultAfter(callModelGateway(baseInput(), h.deps), LEDGER_TIMEOUT_MS);
+    expect(result).toMatchObject({ ok: true, text: JSON.stringify({ answer: "Hold the trigger." }) });
   });
 });

@@ -88,6 +88,10 @@ allowance) are metered in units so exhaustion is predicted rather than discovere
 A free provider without the units for a call is skipped; it is marked out of quota only when the
 allowance itself is short, not when calls still in flight hold the missing units.
 
+Each call to the ledger may take 5 seconds, and a reservation never outlasts the stage deadline. After that
+the call ends `budget_authority_unavailable` and no provider is asked. A reservation that arrives late, or that
+uses up the stage, is given back, and the provider is not blamed for it.
+
 A provider that answers 429 is out of quota for a window, never for good
 ([#533](https://github.com/TerraOI/TerraOI/issues/533)): its `Retry-After`, at most one hour, or the
 configured `cooldownMs` when it names none. A reached Claude spend limit, whether a 429 or one of the
