@@ -1,11 +1,11 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildInquiryDeps } from "./adapters";
 import { handlePilotInquiry } from "./handle-pilot-inquiry";
 
 // submit() opens `postgres(...)` directly; the fake stands in for one short-lived client.
 const fakePg = vi.hoisted(() => ({
   query: async (): Promise<unknown[]> => [],
-  end: async (): Promise<void> => undefined,
+  end: (async () => undefined) as (options?: { timeout?: number }) => Promise<void>,
   queries: [] as string[],
 }));
 vi.mock("postgres", () => ({
@@ -15,7 +15,7 @@ vi.mock("postgres", () => ({
         fakePg.queries.push(strings.join("$"));
         return fakePg.query();
       },
-      { end: () => fakePg.end() },
+      { end: (options?: { timeout?: number }) => fakePg.end(options) },
     ),
 }));
 
@@ -178,6 +178,46 @@ describe("buildInquiryDeps", () => {
         "submit_pilot_inquiry_v1: invalid email",
       );
       expect(JSON.stringify(errors.mock.calls)).not.toContain("socket closed");
+    });
+  });
+
+  describe("submit when the database connects and then never answers", () => {
+    const binding = { INQUIRY_DB: { connectionString: "synthetic-inquiry-db" } };
+    beforeEach(() => void vi.useFakeTimers());
+    afterEach(() => void vi.useRealTimers());
+
+    it("ends as the generic 503 after 10 seconds and drops the connection without waiting for the query", async () => {
+      fakePg.query = () => new Promise<never>(() => undefined);
+      const end = vi.fn(async () => undefined);
+      fakePg.end = end;
+      const errors = vi.spyOn(console, "error").mockImplementation(() => undefined);
+      let status: number | "waiting" = "waiting";
+      void handlePilotInquiry(
+        new Request("https://terraoi.app/api/pilot-inquiry", {
+          method: "POST",
+          headers: { origin: "https://terraoi.app", "content-type": "application/json", "cf-connecting-ip": "203.0.113.7" },
+          body: JSON.stringify({ ...inquiry, role: undefined, message: undefined, privacyAcknowledged: true, turnstileToken: "t" }),
+        }),
+        { ...buildInquiryDeps(binding), verifyTurnstile: async () => true, allowRequest: async () => true, hashIp: async () => "a".repeat(64) },
+      ).then((res) => (status = res.status));
+      await vi.waitFor(() => expect(fakePg.queries).toHaveLength(1), { interval: 1 });
+      await vi.advanceTimersByTimeAsync(9_900);
+      expect(status).toBe("waiting");
+      await vi.advanceTimersByTimeAsync(100);
+      expect(status).toBe(503);
+      expect(end.mock.calls).toEqual([[{ timeout: 0 }]]);
+      expect(errors.mock.calls).toEqual([["pilot-inquiry failed", { step: "submit", name: "TimeoutError", code: null }]]);
+    });
+
+    it("a slow save inside the limit still succeeds, and leaves no timer behind", async () => {
+      fakePg.query = () => new Promise((resolve) => setTimeout(() => resolve([]), 9_999));
+      const end = vi.fn(async () => undefined);
+      fakePg.end = end;
+      const saved = buildInquiryDeps(binding).submit(inquiry, "a".repeat(64));
+      await vi.advanceTimersByTimeAsync(9_999);
+      await expect(saved).resolves.toBeUndefined();
+      expect(end.mock.calls).toEqual([[{ timeout: 5 }]]);
+      expect(vi.getTimerCount()).toBe(0);
     });
   });
 });
