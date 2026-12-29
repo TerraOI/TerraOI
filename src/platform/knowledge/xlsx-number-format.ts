@@ -1,3 +1,4 @@
+import { formatText, withFormatText, type FormatText } from "./number-format-text";
 import { attr, decodeXmlText, elements, NAME_END, PREFIX } from "./xml-text";
 
 /**
@@ -5,7 +6,7 @@ import { attr, decodeXmlText, elements, NAME_END, PREFIX } from "./xml-text";
  * number. Dates and times become ISO-8601 (1900 or 1904 date system), percents become `12.5%` at full
  * precision. Every other format shows the number at Excel's own precision of 15 significant digits
  * (#863), not the shorter text a narrow column or `0.00` shows; a whole number is never changed, because
- * it may be a serial number. A style that cannot be resolved keeps the raw value with a visible note.
+ * it may be a serial number. Text in the format, such as a unit, is added (`number-format-text.ts`). A style that cannot be resolved keeps the raw value with a visible note.
  * Only `xl/styles.xml` `numFmts`/`fonts`/`cellXfs` and `workbookPr` are read.
  */
 
@@ -17,6 +18,8 @@ export interface XlsxNumberFormats {
   xfKinds: readonly (NumberFormatKind | null)[] | null;
   /** The `cellXfs` indexes whose font is set as superscript (#1120). */
   superscriptXfs: ReadonlySet<number>;
+  /** The fixed text of a format, per `cellXfs` index; `null` when the number cannot be shown with it (#1133). */
+  xfTexts: ReadonlyMap<number, FormatText | null>;
 }
 
 // `[^<>]*` stops at the next tag, so many unclosed ones stay one linear scan.
@@ -96,21 +99,26 @@ export function readNumberFormats(
   const prTag = firstElement(workbookXml ?? "", "workbookPr", "startTag");
   const date1904 = ["1", "true"].includes(attr(prTag, "date1904") ?? "");
   const superscriptXfs = new Set<number>();
-  if (stylesXml === null) return { date1904, xfKinds: null, superscriptXfs };
+  const xfTexts = new Map<number, FormatText | null>();
+  if (stylesXml === null) return { date1904, xfKinds: null, superscriptXfs, xfTexts };
   if (stylesXml.length > maxChars) {
     notes.push("styles_too_large");
-    return { date1904, xfKinds: null, superscriptXfs };
+    return { date1904, xfKinds: null, superscriptXfs, xfTexts };
   }
 
   // Only `<numFmts>`: a `<dxf>` (conditional format) may reuse an id for a different code.
   // Classified once per id, not once per `<xf>` that points at it.
   const custom = new Map<number, NumberFormatKind | null>();
+  const customTexts = new Map<number, FormatText | null | undefined>();
   for (const [tag] of firstElement(stylesXml, "numFmts", "close").matchAll(NUM_FMT_TAG)) {
     const id = Number(attr(tag, "numFmtId"));
     const code = attr(tag, "formatCode");
     if (!Number.isInteger(id) || code === undefined) continue;
     const decoded = decodeXmlText(code);
-    custom.set(id, decoded.length > MAX_FORMAT_CODE_CHARS ? null : formatKind(decoded));
+    const kind = decoded.length > MAX_FORMAT_CODE_CHARS ? null : formatKind(decoded);
+    custom.set(id, kind);
+    // A date or a time is written in ISO form, without the format's own separators.
+    customTexts.set(id, kind === "general" || kind === "percent" ? formatText(decoded) : undefined);
   }
 
   const raisedFonts = new Set<number>();
@@ -126,9 +134,11 @@ export function readNumberFormats(
   const xfKinds = [...firstElement(stylesXml, "cellXfs", "close").matchAll(XF_TAG)].map(([tag], index) => {
     if (raisedFonts.has(Number(attr(tag, "fontId") ?? "0"))) superscriptXfs.add(index);
     const id = Number(attr(tag, "numFmtId") ?? "0");
+    const text = customTexts.get(id);
+    if (text !== undefined) xfTexts.set(index, text);
     return custom.has(id) ? (custom.get(id) ?? null) : (BUILTIN_KINDS.get(id) ?? null);
   });
-  return { date1904, xfKinds, superscriptXfs };
+  return { date1904, xfKinds, superscriptXfs, xfTexts };
 }
 
 const pad = (n: number) => String(n).padStart(2, "0");
@@ -219,8 +229,14 @@ export function displayNumber(raw: string, styleIndex: number, formats: XlsxNumb
   }
   const n = Number(raw);
   if (raw.trim() === "" || !Number.isFinite(n)) return raw;
-  if (kind === "general") return renderGeneral(raw, n);
-  if (kind === "percent") return renderPercent(n);
+  if (kind === "general" || kind === "percent") {
+    const shown = kind === "general" ? renderGeneral(raw, n) : renderPercent(n);
+    const text = formats.xfTexts.get(styleIndex);
+    if (text === undefined) return shown;
+    const full = text === null ? null : withFormatText(shown, text);
+    if (full === null) notes.push("number_format_text_dropped");
+    return full ?? shown;
+  }
   const rendered = renderSerial(n, kind, formats.date1904, notes);
   if (rendered === null) notes.push("date_serial_out_of_range");
   return rendered ?? raw;

@@ -878,7 +878,7 @@ describe("extractXlsx: number formats from xl/styles.xml (T-212)", () => {
       ["A", "Inspected", "2023-12-31"],
       ["B", "Margin", "12.5%"],
       ["C", "Logged", "2023-12-31T12:00:00"],
-      ["D", "Payload capacity", "120"],
+      ["D", "Payload capacity", "120 kg"],
       // A shared string under a date style is text, never reformatted.
       ["E", "Note", "45291"],
     ]);
@@ -923,7 +923,7 @@ describe("extractXlsx: number formats from xl/styles.xml (T-212)", () => {
         "xl/styles.xml": styles,
       }),
     );
-    expect(result.cells.map((c) => c.value)).toEqual(["4.35", "0.05", "1234567890123456", "4.3499999999999996"]);
+    expect(result.cells.map((c) => c.value)).toEqual(["4.35", "0.05 kg", "1234567890123456", "4.3499999999999996"]);
     expect(result.notes).toContain("number_format_unresolved");
   });
 
