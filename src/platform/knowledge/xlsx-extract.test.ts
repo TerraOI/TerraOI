@@ -889,7 +889,7 @@ describe("extractXlsx: number formats from xl/styles.xml (T-212)", () => {
     expect(artifact?.locator.table).toContain("Inspected");
   });
 
-  it("formats only untyped and t=\"n\" cells: a formula string and a boolean under a date or percent style stay raw", async () => {
+  it("formats only untyped and t=\"n\" cells: a formula string or a boolean under a date or percent style is not a number", async () => {
     const typed = worksheetXml(
       `<row r="1"><c r="A1" s="1" t="str"><f>TEXT(45291,"0")</f><v>45291</v></c><c r="B1" s="2" t="b"><v>1</v></c><c r="C1" s="1" t="n"><v>45291</v></c></row>`,
     );
@@ -901,9 +901,16 @@ describe("extractXlsx: number formats from xl/styles.xml (T-212)", () => {
     );
     expect(result.cells.map((c) => [c.column, c.value])).toEqual([
       ["A", "45291"],
-      ["B", "1"],
+      ["B", "TRUE"],
       ["C", "2023-12-31"],
     ]);
+  });
+
+  it("reads a boolean as Excel shows it, not as 1 or 0, also as a formula's result", async () => {
+    const result = await extractXlsx(
+      sharedSheetZip("", `<row r="1"><c r="A1" t="b"><v>1</v></c><c r="B1" t="b"><f>A1=2</f><v>0</v></c><c r="C1"><v>1</v></c><c r="D1" t="b"><v>true</v></c></row>`),
+    );
+    expect(result.cells.map((c) => c.value)).toEqual(["TRUE", "FALSE", "1", "TRUE"]);
   });
 
   it("cites a stored binary fraction as the number Excel holds, and a serial number unchanged", async () => {

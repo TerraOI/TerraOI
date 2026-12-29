@@ -72,6 +72,8 @@ const CACHED_VALUE = new RegExp(`<${PREFIX}v>([^<]*)<\\/\\1v>`);
  * either case, in lowercase `_x`; one left-to-right pass, so `_x005F_x000D_` is the literal `_x000D_`.
  */
 const XSTRING_ESCAPE = /_x([Dd][89ABab][0-9A-Fa-f]{2})__x([Dd][C-Fc-f][0-9A-Fa-f]{2})_|_x([0-9A-Fa-f]{4})_/g;
+/** What Excel shows for a boolean cell's stored value (ECMA-376 `xsd:boolean`). Any other text is kept. */
+const BOOLEANS = new Map([["1", "TRUE"], ["true", "TRUE"], ["0", "FALSE"], ["false", "FALSE"]]);
 const LINE_FEED_NEXT = /^(?:\n|_x000[Aa]_)/;
 
 /**
@@ -461,6 +463,7 @@ function readSheetCells(
         } else {
           // A formula's text result is escaped like any other string.
           value = t === "str" ? decodeXString(decodeXmlText(raw)) : decodeXmlText(raw);
+          if (t === "b") value = BOOLEANS.get(value.trim()) ?? value;
         }
       } else {
         const isXml = elements(cXml, "is", onUnclosed).next().value;
