@@ -149,8 +149,13 @@ function ReviewCard({
 
   async function run(action: Action): Promise<void> {
     if (busy.current) return;
-    if (action === "reject" && reason.trim() === "") {
-      setFailure("Give a reason before rejecting this document.");
+    const length = reason.trim().length;
+    if (action === "reject" && (length === 0 || length > MAX_REASON)) {
+      setFailure(
+        length === 0
+          ? "Give a reason before rejecting this document."
+          : `Shorten the reason to at most ${MAX_REASON} characters.`, // A `maxLength` would cut a paste unsaid.
+      );
       field.current?.focus();
       return;
     }
@@ -320,7 +325,6 @@ function ReviewCard({
               ref={field}
               className={formStyles.input}
               rows={2}
-              maxLength={MAX_REASON}
               value={reason}
               readOnly={pending}
               aria-describedby={`${id}-hint`}

@@ -310,6 +310,22 @@ describe("DocumentReview", () => {
     ]);
   });
 
+  it("keeps a reason that is too long and says so, because a browser would cut a paste to fit", async () => {
+    show(item());
+    const reason = screen.getByLabelText<HTMLTextAreaElement>("Reason for rejecting");
+    expect(reason.hasAttribute("maxlength")).toBe(false);
+    fireEvent.change(reason, { target: { value: "x".repeat(MAX_REASON + 1) } });
+    press(/^Reject/);
+    expect(screen.getByRole("alert").textContent).toBe("Shorten the reason to at most 500 characters.");
+    expect(document.activeElement).toBe(reason);
+    expect(reason.value).toHaveLength(MAX_REASON + 1);
+    expect(fetchMock).not.toHaveBeenCalled();
+    fetchMock.mockResolvedValueOnce(ok());
+    fireEvent.change(reason, { target: { value: ` ${"x".repeat(MAX_REASON)} ` } });
+    press(/^Reject/);
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+  });
+
   it("keeps the typed reason through a failure, and sends one request for a double click", async () => {
     let answer: (r: Response) => void = () => undefined;
     fetchMock.mockReturnValueOnce(new Promise<Response>((resolve) => (answer = resolve)));

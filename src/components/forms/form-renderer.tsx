@@ -270,6 +270,8 @@ export function FormRenderer({
             );
           }
 
+          // No `maxLength` on either box: a browser cuts a longer paste to fit and says nothing. The check before
+          // each save says it instead.
           const useTextarea = field.kind === "string" && (field.maxLength === undefined || field.maxLength > 200);
           const inputType = field.kind === "string" ? "text" : "number";
 
@@ -288,7 +290,6 @@ export function FormRenderer({
                   className={styles.textarea}
                   value={typeof value === "string" ? value : ""}
                   onChange={(event) => updateField(field.name, event.target.value)}
-                  maxLength={field.maxLength}
                   placeholder={field.placeholder}
                   required={field.required}
                   aria-invalid={errorId !== undefined}
@@ -304,7 +305,6 @@ export function FormRenderer({
                   inputMode={field.kind === "integer" ? "numeric" : undefined}
                   value={typeof value === "string" ? value : ""}
                   onChange={(event) => updateField(field.name, event.target.value)}
-                  maxLength={field.kind === "string" ? field.maxLength : undefined}
                   placeholder={field.placeholder}
                   required={field.required}
                   aria-invalid={errorId !== undefined}
