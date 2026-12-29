@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { mapDocxBlocksToArtifacts, MAX_ARTIFACTS } from "./artifact-mapper";
+import { chunkExtractedText } from "./chunker";
 import { documentBlocks } from "./docx-extract";
 import { MAX_ROW_CHARS } from "./docx-table";
 
@@ -19,6 +20,13 @@ function read(body: string) {
   return result;
 }
 const texts = (body: string) => read(body).blocks.map((b) => b.text);
+
+async function chunks(body: string, maxChars?: number) {
+  const artifacts = mapDocxBlocksToArtifacts(read(body).blocks);
+  const pages = artifacts.map((a) => ({ ...a.locator, text: a.body_text }));
+  const base = { sourceVersionId: "v", parserGeneration: "g", dataClass: "public" as const };
+  return (await chunkExtractedText({ ...base, pages, ...(maxChars === undefined ? {} : { maxChars }) })).map((c) => c.text);
+}
 
 const DRONES = table(row("Drone", "Payload kg", "Max wind m/s"), row("Falcon", "2.5", "12"), row("Heron", "", "8"));
 const HEAD = "| Drone | Payload kg | Max wind m/s |\n| --- | --- | --- |";
@@ -126,5 +134,43 @@ describe("the artifacts of a Word table (#1133)", () => {
     expect(grouped.map((a) => a.locator)).toEqual([{ table: `Word table 1 rows 1-${MAX_ARTIFACTS + 1}` }, { table: "Word table 2 row 1" }, {}]);
     expect(grouped[0]?.notes).toEqual(["rows_grouped"]);
     expect(grouped[0]?.body_text.split("\n")).toHaveLength(MAX_ARTIFACTS + 1);
+  });
+});
+
+describe("the passages of a Word table (#1133)", () => {
+  it("hold its rows under the header, beside the text around it", async () => {
+    expect(await chunks(para("Limits") + DRONES + para("End"))).toEqual([`Limits\n${HEAD}\n| Falcon | 2.5 | 12 |\n| Heron |  | 8 |\nEnd`]);
+  });
+
+  it("repeat the header when the table is cut, and never cut a row", async () => {
+    const rows = [["Falcon", "2.5", "12"], ["Heron", "", "8"], ["Kite", "1.1", ""], ["Lark", "0.4", "6"]];
+    const body = table(row("Drone", "Payload kg", "Max wind m/s"), ...rows.map((cells) => row(...cells)));
+    expect(await chunks(body, 120)).toEqual([
+      `${HEAD}\n| Falcon | 2.5 | 12 |\n| Heron |  | 8 |\n| Kite | 1.1 |  |`,
+      `${HEAD}\n| Lark | 0.4 | 6 |`,
+    ]);
+  });
+
+  it("never repeat the first row of a table without a header", async () => {
+    const list = table(row("Model", "UAV-A17"), row("Mass", "7.5 kg"), row("Range", "2 km"));
+    expect(await chunks(list, 40)).toEqual(["| Model | UAV-A17 |\n| Mass | 7.5 kg |", "| Range | 2 km |"]);
+  });
+
+  it("keep a table out of the one before it, whose header is not its own", async () => {
+    expect(await chunks(DRONES + para("") + table(row("Mass", "7.5 kg")))).toEqual([
+      `${HEAD}\n| Falcon | 2.5 | 12 |\n| Heron |  | 8 |`,
+      "| Mass | 7.5 kg |",
+    ]);
+  });
+
+  it("keep the header in a document with more rows than one set may hold", async () => {
+    const rows = Array.from({ length: MAX_ARTIFACTS + 1 }, (_, i) => row(`D${i}`, "", "8"));
+    const body = table(row("Drone", "Payload kg", "Max wind m/s"), ...rows) + para("End");
+    const artifacts = mapDocxBlocksToArtifacts(read(body).blocks);
+    expect(artifacts.map((a) => a.locator)).toEqual([{ table: `Word table 1 rows 1-${MAX_ARTIFACTS + 2}` }, {}]);
+    expect(artifacts[0]?.notes).toEqual(["rows_grouped"]);
+    const found = await chunks(body);
+    expect(found.slice(0, -1).every((text) => text.startsWith(HEAD))).toBe(true);
+    expect(found.join("\n").match(/^\| D\d+ \| {2}\| 8 \|$/gm)).toHaveLength(MAX_ARTIFACTS + 1);
   });
 });

@@ -156,3 +156,25 @@ export function joinRowLocators(rows: readonly string[]): string | undefined {
 export function tableOfRows(locator: string | undefined): string | null {
   return ROW_LOCATOR.exec(locator ?? "")?.[1] ?? null;
 }
+
+/** Artifacts or blocks of the same table, one after another, as one: `Word table 3`, a row to a line. */
+export function joinTableRows<T extends { section?: string; table?: string; text: string }>(segments: readonly T[]): T[] {
+  const out: { segment: T; lines: string[] }[] = [];
+  for (const segment of segments) {
+    const table = tableOfRows(segment.table);
+    const last = out.at(-1);
+    if (table !== null && last?.segment.table === table && last.segment.section === segment.section) last.lines.push(segment.text);
+    else out.push({ segment: table === null ? segment : { ...segment, table }, lines: [segment.text] });
+  }
+  return out.map(({ segment, lines }) => (lines.length > 1 ? { ...segment, text: lines.join("\n") } : segment));
+}
+
+/** Whether a locator is a whole table's, as `joinTableRows` gives it. */
+export function isWordTable(table: string | undefined): boolean {
+  return /^Word table \d+$/.test(table ?? "");
+}
+
+/** Whether a line of a table is the one under its header. */
+export function isHeaderRule(text: string | undefined): boolean {
+  return text !== undefined && /^\|(?: --- \|)+$/.test(text);
+}

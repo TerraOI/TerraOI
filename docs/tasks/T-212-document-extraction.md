@@ -31,7 +31,7 @@ Plan refs: §7.1 (M1 file types), §7.2 steps 2–3 and "extraction executors", 
   `| Heron |  | 8 |`, with a locator such as `Word table 1 row 3`. An empty cell keeps its place, a merged cell
   takes its columns, and a cell merged into the one above stays empty (text Word hides there leaves the note
   `merged_cell_text_dropped`). The first row is a header when Word marks it as one or the table has three or
-  more columns. Still one paragraph per block: a table with one column, a heading
+  more columns; each passage then repeats it. Still one paragraph per block: a table with one column, a heading
   or a table inside it, a text box anchored in it, or a row over 8,000 characters. The #534 ruling on Excel stays.
 - **PDF word gaps and lines** ([#649](https://github.com/TerraOI/TerraOI/issues/649)): in a `TJ` array an offset
   of -200 or lower is a space. Text on a new baseline starts a line; text moved along the same baseline gets
