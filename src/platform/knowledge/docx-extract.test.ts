@@ -397,7 +397,7 @@ describe("extractDocx: run tabs and breaks separate words (T-212)", () => {
 
 /** The regexes the linear scans replace, kept here as the reference for their matching semantics. */
 function regexParagraphs(xml: string): string[] {
-  return xml.match(/<w:p[\s>][\s\S]*?<\/w:p>/g) ?? [];
+  return xml.match(/<w:p(?:\s[^>]*)?\/>|<w:p[\s>][\s\S]*?<\/w:p>/g) ?? [];
 }
 
 function regexTextRuns(xml: string): [number, number, string][] {
@@ -471,6 +471,7 @@ describe("paragraphs (T-212)", () => {
   it.each([
     ["unclosed paragraphs", "<w:p>".repeat(200_000)],
     ["unclosed paragraphs with properties", "<w:p ><w:pPr>".repeat(80_000)],
+    ["paragraph tags that share one far end", `${"<w:p ".repeat(200_000)}>`],
   ])("stays linear on %s", (_, xml) => {
     expect(timed(() => paragraphs(xml))).toEqual([]);
   });
