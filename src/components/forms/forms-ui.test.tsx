@@ -585,6 +585,18 @@ describe("FormRenderer: a number field whose text is not a number", () => {
     expect(screen.getByText("Enter a valid number.")).toBeTruthy();
   });
 
+  it.each(["Save draft", "Submit form"])("%s sends nothing when a whole number is too long to keep", async (button) => {
+    const fetchMock = open();
+    fireEvent.change(named("site"), { target: { value: "BH-1" } });
+    fireEvent.change(named("blows"), { target: { value: "12345678901234567" } });
+    fireEvent.click(screen.getByRole("button", { name: button }));
+
+    expect(await screen.findByText("This number has too many digits to be saved exactly.")).toBeTruthy();
+    expect(named("blows").value).toBe("12345678901234567");
+    expect(named("blows").getAttribute("aria-invalid")).toBe("true");
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   it("saves once the number is corrected, and still allows an empty optional field", async () => {
     const fetchMock = open();
     fireEvent.change(named("site"), { target: { value: "BH-1" } });

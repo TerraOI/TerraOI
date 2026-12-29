@@ -157,9 +157,36 @@ export function extractFormFields(template: FormTemplate): FormFieldSpec[] {
   return fields;
 }
 
+/** The digits of a whole number without the zeros at either end: "-1200" and "1.2e+3" are both "12". */
+function significantDigits(whole: string): string {
+  return whole.replace(/e.*$/, "").replace(/\D/g, "").replace(/^0+|0+$/g, "");
+}
+
+/**
+ * Whether a typed number would be stored as another whole number: a double holds about 16 digits, so
+ * `Number("12345678901234567")` is written as 12345678901234568. Rounding after the decimal point is
+ * not reported.
+ */
+function wholePartIsRounded(text: string): boolean {
+  const whole = /^[+-]?(\d+)(?:\.\d*)?$/.exec(text)?.[1];
+  const parsed = Number(text);
+  return (
+    whole !== undefined &&
+    Number.isFinite(parsed) &&
+    significantDigits(whole) !== significantDigits(String(Math.trunc(parsed)))
+  );
+}
+
+/** The refusal for a value that is not a number, given the wording for its kind. */
+function numberError(value: unknown, otherwise: string): string {
+  return typeof value === "string" && wholePartIsRounded(value.trim())
+    ? "This number has too many digits to be saved exactly."
+    : otherwise;
+}
+
 /**
  * Coerce UI string/boolean inputs into declared scalar types while keeping unknown keys and
- * unparseable numbers so `validateFormValues` reports them cleanly.
+ * numbers that are unparseable or would be rounded so `validateFormValues` reports them cleanly.
  */
 export function parseFormSubmissionEntries(
   template: FormTemplate,
@@ -188,7 +215,7 @@ export function parseFormSubmissionEntries(
           const trimmed = value.trim();
           if (trimmed.length === 0) break;
           const parsed = Number(trimmed);
-          out[key] = Number.isFinite(parsed) ? parsed : value;
+          out[key] = Number.isFinite(parsed) && !wholePartIsRounded(trimmed) ? parsed : value;
         } else if (value !== undefined) {
           out[key] = value;
         }
@@ -291,7 +318,7 @@ export function validateFormValues(
       }
       case "number": {
         if (typeof value !== "number" || !Number.isFinite(value)) {
-          fieldErrors[key] = "Enter a valid number.";
+          fieldErrors[key] = numberError(value, "Enter a valid number.");
         } else {
           validated[key] = value;
         }
@@ -299,7 +326,7 @@ export function validateFormValues(
       }
       case "integer": {
         if (typeof value !== "number" || !Number.isInteger(value)) {
-          fieldErrors[key] = "Enter a whole number.";
+          fieldErrors[key] = numberError(value, "Enter a whole number.");
         } else {
           validated[key] = value;
         }
