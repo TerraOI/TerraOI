@@ -599,6 +599,76 @@ describe("FormRenderer: a number field whose text is not a number", () => {
   });
 });
 
+describe("FormRenderer: a submit whose answer is lost", () => {
+  const FILLED = { airframe_check: "Tether checked", battery_pct: 92, weather_notes: "Wind 4 m/s" };
+  const json = (body: unknown, status: number) =>
+    new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+
+  /** Answers as `handleFormAction` does: a submit without a draft saves a new one, and a captured draft is gone. */
+  function open(submitAnswers: Array<"lost" | "unreadable" | "refused" | "sent">, props: { supersedesSubmissionId?: string } = {}) {
+    const drafts = new Map<string, unknown>();
+    const records: unknown[] = [];
+    const sent: Array<Record<string, unknown>> = [];
+    vi.stubGlobal("fetch", async (_url: string, init: RequestInit) => {
+      const body = JSON.parse(String(init.body)) as { action: string; values: unknown; draft?: { submissionId: string } };
+      sent.push(body);
+      const id = body.draft?.submissionId ?? `aa000000-0000-4000-8000-00000000010${drafts.size + records.length}`;
+      if (body.draft !== undefined && !drafts.has(id)) {
+        return json({ ok: false, code: "draft_unavailable", message: "This draft was already submitted." }, 409);
+      }
+      drafts.set(id, body.values);
+      if (body.action === "draft") return json({ ok: true, state: "draft", submissionId: id, revision: 1 }, 201);
+      const answer = submitAnswers.shift();
+      if (answer === "refused") return json({ ok: false, code: "tenancy", message: "No permission." }, 403);
+      records.push(drafts.get(id));
+      drafts.delete(id);
+      if (answer === "lost") throw new TypeError("Failed to fetch");
+      if (answer === "unreadable") return new Response("<html>", { status: 502 });
+      return json({ ok: true, state: "submitted", submissionId: id }, 200);
+    });
+    render(
+      <FormRenderer template={uavTemplate} fields={extractFormFields(uavTemplate)} csrfToken="csrf-123" initialValues={FILLED} {...props} />,
+    );
+    return { drafts, records, sent };
+  }
+  const submit = () => fireEvent.click(screen.getByRole("button", { name: "Submit form" }));
+
+  it.each(["lost", "unreadable"] as const)("captures the form once when the first answer is %s and it is sent again", async (answer) => {
+    const { records } = open([answer, "sent"]);
+    submit();
+    expect((await screen.findByRole("alert")).textContent).toContain("Please try again.");
+    // It may have been submitted, so nothing says that it is still a private draft.
+    expect(screen.getByRole("status").textContent).toBe("");
+    submit();
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("already submitted"));
+    expect(records).toEqual([FILLED]);
+  });
+
+  it("one click still submits: it saves the draft, then submits that draft with the same values", async () => {
+    const { drafts, records, sent } = open(["sent"], { supersedesSubmissionId: SUPERSEDED_ID });
+    submit();
+    expect(await screen.findByText("Form submitted")).toBeTruthy();
+    expect(sent.map(({ action, draft }) => ({ action, draft }))).toEqual([
+      { action: "draft", draft: undefined },
+      { action: "submit", draft: { submissionId: "aa000000-0000-4000-8000-000000000100", revision: 1 } },
+    ]);
+    for (const body of sent) expect(body).toMatchObject({ values: FILLED, supersedesSubmissionId: SUPERSEDED_ID });
+    expect(records).toEqual([FILLED]);
+    expect(drafts.size).toBe(0);
+  });
+
+  it("a refused submit says that the draft is saved, and the next one uses that draft", async () => {
+    const { drafts, records } = open(["refused", "sent"]);
+    submit();
+    expect((await screen.findByRole("alert")).textContent).toBe("No permission.");
+    expect(screen.getByRole("status").textContent).toContain("Draft saved");
+    submit();
+    expect(await screen.findByText("Form submitted")).toBeTruthy();
+    expect(records).toEqual([FILLED]);
+    expect(drafts.size).toBe(0);
+  });
+});
+
 describe("FormRenderer field ids (#659 item 2)", () => {
   // Property names are not constrained (template-schema `extractFormFields`, the SQL guard): a name
   // with a space split `aria-describedby`, and `a` with help collided with a field named `a-help`.

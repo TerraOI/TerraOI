@@ -9,6 +9,7 @@ Plan refs: §7.6, §6.1 (Forms group), §6.2, §16 (Forms/OCR row), §15.0 ("2�
 - **A draft is updated in place.** Its author may change the values. The template, version, author and correction link stay fixed. A submitted row never changes.
 - **Every save raises the revision by one.** Saving and submitting name the revision the author had open, and SQL checks it under the row lock. On a mismatch nothing changes, and the author sees "This draft was changed somewhere else. Open it again to see the latest version."
 - **Submitting with edits** saves them over the draft and then submits it. If the submit fails, the draft keeps the edits.
+- **A first submit saves its draft first,** as its own request, and then submits that draft by name. If the answer is lost, a retry is refused, so the form is captured once.
 - **To drop later:** `submit_form_v1` and `list_form_drafts_v1`, once no deployed app calls them.
 
 ## Goal
