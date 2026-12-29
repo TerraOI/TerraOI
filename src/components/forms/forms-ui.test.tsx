@@ -391,6 +391,27 @@ describe("FormRenderer", () => {
     expect(confirmation.getAttribute("tabindex")).toBe("-1");
   });
 
+  it("keeps text over a field's limit, sends nothing and says so, because a browser would cut a paste to fit", async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    const template = {
+      ...uavTemplate,
+      jsonSchema: { type: "object", properties: { site: { type: "string", maxLength: 50 }, notes: { type: "string", maxLength: 500 } } },
+      uiHints: {},
+    } as typeof uavTemplate;
+    render(<FormRenderer template={template} fields={extractFormFields(template)} csrfToken="csrf-123" />);
+    for (const [name, limit] of [["site", 50], ["notes", 500]] as const) {
+      const box = document.querySelector(`[name="${name}"]`) as HTMLInputElement | HTMLTextAreaElement;
+      expect(box.hasAttribute("maxlength")).toBe(false);
+      fireEvent.change(box, { target: { value: "x".repeat(limit + 1) } });
+    }
+    fireEvent.click(screen.getByRole("button", { name: "Submit form" }));
+    expect(await screen.findByText("Must be at most 50 characters.")).toBeTruthy();
+    expect(screen.getByText("Must be at most 500 characters.")).toBeTruthy();
+    expect((document.querySelector('[name="notes"]') as HTMLTextAreaElement).value).toHaveLength(501);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   it("prefills a linked correction with the submitted values and saves it as a new linked draft (#220 N2)", async () => {
     const fetchMock = vi.fn().mockResolvedValueOnce(
       new Response(JSON.stringify({ ok: true, state: "draft", submissionId: SUBMISSION_ID, revision: 1 }), {

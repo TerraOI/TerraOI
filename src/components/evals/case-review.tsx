@@ -120,19 +120,19 @@ function CaseCard({
   const errorId = useId();
   const reasonRef = useRef<HTMLInputElement>(null);
   const outcomeRef = useRef<HTMLParagraphElement>(null);
-  const reasonMissing = state.kind === "error" && state.field === "reason";
+  const reasonRefused = state.kind === "error" && state.field === "reason";
 
-  // A missing reason always takes focus. After a decision, the outcome takes it only when focus
+  // A reason that is missing or too long always takes focus. After a decision, the outcome takes it only when focus
   // has fallen to the page body, so a reviewer who moved elsewhere keeps that focus (#836, #849 B1).
   useEffect(() => {
-    if (reasonMissing) {
+    if (reasonRefused) {
       reasonRef.current?.focus();
       return;
     }
     if (state.kind !== "error" && state.kind !== "done") return;
     if (document.activeElement !== null && document.activeElement !== document.body) return;
     outcomeRef.current?.focus();
-  }, [state, reasonMissing]);
+  }, [state, reasonRefused]);
 
   async function decide(input: CaseReviewDecision) {
     setState({ kind: "pending" });
@@ -162,6 +162,14 @@ function CaseCard({
     const trimmed = reason.trim();
     if (trimmed.length === 0) {
       setState({ kind: "error", message: "Give a reason before rejecting this case.", field: "reason" });
+      return;
+    }
+    if (trimmed.length > MAX_REASON_CHARS) {
+      setState({
+        kind: "error",
+        message: `Shorten the reason to at most ${MAX_REASON_CHARS.toLocaleString("en-US")} characters.`,
+        field: "reason",
+      });
       return;
     }
     void decide({ caseId: item.id, revision: item.revision, decision: "reject", reason: trimmed });
@@ -270,9 +278,8 @@ function CaseCard({
           <input
             ref={reasonRef}
             id={reasonId}
-            aria-invalid={reasonMissing}
-            aria-describedby={reasonMissing ? `${errorId} ${hintId}` : hintId}
-            maxLength={MAX_REASON_CHARS}
+            aria-invalid={reasonRefused}
+            aria-describedby={reasonRefused ? `${errorId} ${hintId}` : hintId}
             className={styles.input}
             value={reason}
             onChange={(event) => setReason(event.target.value)}
