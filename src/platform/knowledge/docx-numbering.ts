@@ -66,6 +66,8 @@ interface ParagraphProps {
 
 interface Style extends ParagraphProps {
   basedOn?: string;
+  /** `w:outlineLvl`: 0 to 8 are heading levels 1 to 9, and 9 is body text. */
+  outline?: number;
 }
 
 export interface NumberingParts {
@@ -111,13 +113,13 @@ function paragraphProps(pXml: string): ParagraphProps {
   return props;
 }
 
-interface Styles {
+export interface Styles {
   byId: Map<string, Style>;
   /** The style of a paragraph that names none, or one that is not there. */
   normal?: string;
 }
 
-function parseStyles(xml: string): Styles | null {
+export function parseStyles(xml: string): Styles | null {
   const styles: Styles = { byId: new Map() };
   let style: Style | null = null;
   for (const [, closing, name = "", tag = ""] of xml.matchAll(TAG)) {
@@ -133,6 +135,7 @@ function parseStyles(xml: string): Styles | null {
       style = null;
     } else if (style !== null && !closing) {
       if (name === "basedOn") style.basedOn ??= val(tag);
+      else if (name === "outlineLvl") style.outline ??= /^\d$/.test(val(tag) ?? "") ? Number(val(tag)) : undefined;
       else readProp(style, name, tag);
     }
   }
@@ -151,9 +154,15 @@ function inherited(styles: Styles | null, id: string | undefined): Style & { cha
     props.numId ??= style.numId;
     props.ilvl ??= style.ilvl;
     props.hidden ??= style.hidden;
+    props.outline ??= style.outline;
     at = style.basedOn;
   }
   return props;
+}
+
+/** The outline level a paragraph takes from its style, or undefined when no style gives one. */
+export function styleOutline(styles: Styles | null, id: string | undefined): number | undefined {
+  return inherited(styles, id).outline;
 }
 
 function readLevelTag(level: Level, name: string, tag: string): void {
@@ -271,8 +280,7 @@ function hasClearOverrides(list: List, levels: readonly (Level | undefined)[]): 
  * A function that takes a document's paragraphs in order, every one of them, and gives each the text Word
  * shows before it: a number and the space after it, or "" for none. Null when it cannot be resolved.
  */
-export function paragraphNumbers(parts: NumberingParts): (pXml: string, place: ParagraphPlace) => string | null {
-  const styles = parts.styles === null ? null : parseStyles(parts.styles);
+export function paragraphNumbers(parts: NumberingParts, styles: Styles | null): (pXml: string, place: ParagraphPlace) => string | null {
   const numbering = parts.numbering === null ? null : parseNumbering(parts.numbering);
 
   const findList = (numId: number) => {
