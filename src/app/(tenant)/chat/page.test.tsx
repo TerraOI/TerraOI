@@ -261,3 +261,52 @@ describe("what the panel shows before an answer exists", () => {
     expect(document.body.textContent).not.toContain(SUMMARY);
   });
 });
+
+describe("an expert that is no longer offered", () => {
+  const OTHER = { key: "uav-expert", label: "UAV compliance and operations" };
+  const NOT_AVAILABLE = /The expert used here is not available to you now/;
+  const initial = { conversationId: "4a000000-0000-4000-8000-000000000001", expertKey: "gpr-field-officer", turns: [] };
+  const picker = () => screen.getByLabelText<HTMLSelectElement>("Expert");
+  const askButton = () => screen.getByRole<HTMLButtonElement>("button", { name: "Ask" });
+
+  it("is said, and the question goes to the expert the employee chooses instead", async () => {
+    stubFetch(() => jsonRejection(503, { message: "Not just now." }));
+    const view = render(<ChatPanel experts={[OTHER]} initial={initial} />);
+
+    expect(picker().selectedOptions[0]?.textContent).toBe("Choose an expert");
+    expect(screen.getByText(NOT_AVAILABLE)).toBeTruthy();
+    askFor(view.container, QUESTION);
+    expect(askButton().disabled).toBe(true);
+    expect(fetchCalls).toHaveLength(0);
+
+    fireEvent.change(picker(), { target: { value: OTHER.key } });
+    expect(screen.queryByText(NOT_AVAILABLE)).toBeNull();
+    askFor(view.container, QUESTION);
+    await waitFor(() => expect(fetchCalls).toHaveLength(1));
+    expect(fetchCalls[0]?.body).toMatchObject({ expertKey: OTHER.key, conversationId: initial.conversationId });
+  });
+
+  it("is noticed when the server renders the page again without it", () => {
+    const view = render(<ChatPanel experts={[...EXPERTS, OTHER]} />);
+    expect(picker().value).toBe("gpr-field-officer");
+
+    view.rerender(<ChatPanel experts={[OTHER]} />);
+
+    expect(picker().selectedOptions[0]?.textContent).toBe("Choose an expert");
+    expect(screen.getByText(NOT_AVAILABLE)).toBeTruthy();
+  });
+
+  it("sends nothing when no expert is offered at all", () => {
+    const view = render(<ChatPanel experts={[]} initial={initial} />);
+    askFor(view.container, QUESTION);
+    expect(askButton().disabled).toBe(true);
+    expect(fetchCalls).toHaveLength(0);
+  });
+
+  it("changes nothing for an expert that is offered", () => {
+    render(<ChatPanel experts={[...EXPERTS, OTHER]} initial={initial} />);
+    expect(picker().value).toBe("gpr-field-officer");
+    expect([...picker().options].map((option) => option.value)).toEqual(["gpr-field-officer", "uav-expert"]);
+    expect(screen.queryByText(NOT_AVAILABLE)).toBeNull();
+  });
+});

@@ -65,6 +65,9 @@ Protocol: [docs/contracts/chat-protocol.md](../../docs/contracts/chat-protocol.m
       `expertKey` is refused
       — 035: 57, 61, 79; `conversation-list.test.ts:67` (another person's, a malformed and an unknown id read the
       same); `forged-history.loopback.test.ts:493`, `http.test.ts:538` (403). Experts: `expert-picker.test.ts:48`, `http.test.ts:431`
+- [x] failure: an earlier conversation whose expert is no longer offered says so and asks for a choice; the question
+      goes to the expert the list shows, never to one it does not
+      — `src/app/(tenant)/chat/page.test.tsx`, "an expert that is no longer offered"
 - [x] negative: a citation whose source was revoked (T-213) or whose project membership was removed
       (T-214) is refused when opened, and the whole answer is withheld at read time, its text included
       ([#555 ruling](https://github.com/TerraOI/TerraOI/issues/555), 2026-12-23; for M1 this is what "marked for
