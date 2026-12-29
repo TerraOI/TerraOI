@@ -852,6 +852,25 @@ describe("extractDocx: superscripts (#1120)", () => {
   });
 });
 
+describe("extractDocx: Insert > Symbol (#1120)", () => {
+  const sym = (char: string, font = "Symbol", rPr = "") => `<w:r>${rPr}<w:sym w:font="${font}" w:char="${char}"/></w:r>`;
+  const read = (...runs: string[]) => readBody(`<w:p>${runs.join("")}</w:p>`);
+
+  it("reads a symbol with a known meaning as that character", () => {
+    expect(read(run("50 "), sym("F0B1"), run(" 5 mm, "), sym("F0A3"), run(" 10 m"))).toEqual({ lines: ["50 ± 5 mm, ≤ 10 m"], notes: [] });
+    expect(read(run("R"), sym("F026"), run("amp;D"))).toEqual({ lines: ["R&amp;D"], notes: [] });
+  });
+
+  it("marks any other symbol, with a note", () => {
+    expect(read(sym("F0FC", "Wingdings"), run(" Check battery"))).toEqual({ lines: ["\uFFFD Check battery"], notes: ["symbol_unreadable"] });
+  });
+
+  it("raises a minus sign from the font with the digits after it", () => {
+    const raised = `<w:rPr><w:vertAlign w:val="superscript"/></w:rPr>`;
+    expect(read(run("10"), sym("F02D", "Symbol", raised), `<w:r>${raised}<w:t>9</w:t></w:r>`)).toEqual({ lines: ["10⁻⁹"], notes: [] });
+  });
+});
+
 describe("extractDocx: headings and text boxes (T-212)", () => {
   it("does not take a box paragraph's style as its host paragraph's", () => {
     const body = `<w:p>${wordBox(styled("Heading1", "Box title"))}${run("Body text")}</w:p>${para("More")}`;
