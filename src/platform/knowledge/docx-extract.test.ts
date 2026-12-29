@@ -806,6 +806,32 @@ describe("extractDocx: headings and text boxes (T-212)", () => {
   });
 });
 
+describe("extractDocx: an equation is never read as plain text (#1120)", () => {
+  const math = (text: string) => `<m:oMath><m:r><m:t>${text}</m:t></m:r></m:oMath>`;
+  const DROPPED = ["equation_dropped"];
+
+  it("leaves a note for one between two sentences", () => {
+    expect(readBody(`<w:p>${run("The depth is ")}${math("d=1.4")}${run(" below the slab. Stop there.")}</w:p>`)).toEqual({
+      lines: ["The depth is below the slab. Stop there."],
+      notes: DROPPED,
+    });
+  });
+
+  it("leaves a note for one on its own line, in a paragraph or beside one", () => {
+    const display = `<m:oMathPara>${math("v=0.1")}</m:oMathPara>`;
+    expect(readBody(`${para("a")}<w:p>${display}</w:p>`)).toEqual({ lines: ["a"], notes: DROPPED });
+    expect(readBody(`${para("a")}${display}`)).toEqual({ lines: ["a"], notes: DROPPED });
+  });
+
+  it("leaves a note for one in a text box", () => {
+    expect(readBody(`<w:p>${wordBox(`<w:p>${run("box")}${math("x")}</w:p>`)}${run("host")}</w:p>`)).toEqual({ lines: ["host", "box"], notes: DROPPED });
+  });
+
+  it("leaves no note for equation settings without an equation", () => {
+    expect(readBody(`<w:p><m:oMathPara><m:oMathParaPr/></m:oMathPara>${run("a")}</w:p>`)).toEqual({ lines: ["a"], notes: [] });
+  });
+});
+
 describe("extractDocx: text it cannot place leaves a note (T-212)", () => {
   it("notes text after a paragraph nested directly in a paragraph, which OOXML does not allow", () => {
     const body = `<w:p>${run("a")}<w:p>${run("b")}</w:p>${run("lost")}</w:p>`;

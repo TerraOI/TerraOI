@@ -16,6 +16,13 @@ Plan refs: §7.1 (M1 file types), §7.2 steps 2–3 and "extraction executors", 
   so a heading's section path carries it. A numbered clause that is not a heading keeps the path of the heading
   above it, or none. Bullets add nothing. A number that cannot be resolved is left out, with the note
   `numbering_unresolved`, and is never guessed.
+- **Superscripts, symbols and equations** ([#1120](https://github.com/TerraOI/TerraOI/issues/1120), 2026-12-29):
+  a superscript of only digits and signs is stored in Unicode (`10⁶`, `m²`), in Word and Excel, with neighboring
+  superscript runs joined first. No step that stores, compares or shows a quote may use NFKC or NFKD, which turn
+  `10⁶` into `106`. Superscript letters and all subscripts stay as they are. A Word symbol with a known meaning is
+  stored as that character, any other as U+FFFD with the note `symbol_unreadable`. An equation is never stored as
+  plain text; it leaves the note `equation_dropped`. Both notes show on the review card. A document read before
+  this keeps its old text until it is uploaded again.
 - **PDF word gaps and lines** ([#649](https://github.com/TerraOI/TerraOI/issues/649)): in a `TJ` array an offset
   of -200 or lower is a space. Text on a new baseline starts a line; text moved along the same baseline gets
   one space. Positions that cannot be compared (after `cm`, or rotated) end the line.
