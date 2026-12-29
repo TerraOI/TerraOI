@@ -819,6 +819,39 @@ describe("extractDocx: text boxes (T-212)", () => {
   });
 });
 
+describe("extractDocx: superscripts (#1120)", () => {
+  const styledRun = (rPr: string, text: string) => `<w:r><w:rPr>${rPr}</w:rPr><w:t xml:space="preserve">${text}</w:t></w:r>`;
+  const sup = (text: string) => styledRun(`<w:b/><w:vertAlign w:val="superscript"/>`, text);
+  const line = (...runs: string[]) => readBody(`<w:p>${runs.join("")}</w:p>`).lines;
+
+  it("keeps digits and signs raised", () => {
+    expect(line(run("must exceed 10"), sup("6"), run(" ohm"))).toEqual(["must exceed 10⁶ ohm"]);
+    expect(line(run("20 m"), sup("2"), run(" and Na"), sup("+"))).toEqual(["20 m² and Na⁺"]);
+    expect(line(run("10"), sup("6 "), run("ohm"))).toEqual(["10⁶ ohm"]);
+  });
+
+  it("joins a superscript split over runs before it decides", () => {
+    expect(line(run("2 x 10"), sup("-"), sup("9"), run(" m/s"))).toEqual(["2 x 10⁻⁹ m/s"]);
+    expect(line(run("the 2"), sup("2"), sup("nd"), run(" pass"))).toEqual(["the 22nd pass"]);
+    const hyphen = `<w:r><w:rPr><w:vertAlign w:val="superscript"/></w:rPr><w:noBreakHyphen/><w:t>9</w:t></w:r>`;
+    expect(line(run("10"), hyphen)).toEqual(["10⁻⁹"]);
+    expect(line(run("10"), sup("&#x2212;9"), run(" 10"), sup("–3"))).toEqual(["10⁻⁹ 10⁻³"]);
+  });
+
+  it("leaves letters, subscripts and the next run as they are", () => {
+    expect(line(run("1"), sup("st"), run(" H"), styledRun(`<w:vertAlign w:val="subscript"/>`, "2"), run("O 5"))).toEqual(["1st H2O 5"]);
+    expect(line(run("10"), sup("6"), run("7"))).toEqual(["10⁶7"]);
+    expect(line(`<w:r><w:t>level 3</w:t><w:noBreakHyphen/></w:r>`, sup("2"))).toEqual(["level 3-²"]);
+    expect(line(run("x"), sup("&amp;#60;"))).toEqual(["x&#60;"]);
+  });
+
+  it("reads the run's own format, not an older one or the paragraph mark's", () => {
+    const old = `<w:rPrChange w:id="1"><w:rPr><w:vertAlign w:val="superscript"/></w:rPr></w:rPrChange>`;
+    expect(line(styledRun(old, "106"))).toEqual(["106"]);
+    expect(line(`<w:pPr><w:rPr><w:vertAlign w:val="superscript"/></w:rPr></w:pPr>`, run("106"))).toEqual(["106"]);
+  });
+});
+
 describe("extractDocx: headings and text boxes (T-212)", () => {
   it("does not take a box paragraph's style as its host paragraph's", () => {
     const body = `<w:p>${wordBox(styled("Heading1", "Box title"))}${run("Body text")}</w:p>${para("More")}`;

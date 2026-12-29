@@ -1,7 +1,8 @@
 import { isInMergedCell, paragraphNumbers, parseStyles, styleOutline, type NumberingParts, type Styles } from "./docx-numbering";
 import { MAX_DECOMPRESSED_BYTES } from "./object-validator";
 import { entryText, isOfficeTextPart, readZipEntries } from "./ooxml-zip";
-import { decodeXmlText } from "./xml-text";
+import { joinPieces, type TextPiece } from "./superscript";
+import { attr, decodeXmlText } from "./xml-text";
 
 /**
  * Bounded DOCX text extraction with section-path locators (T-212). Macros, remote references and
@@ -177,6 +178,13 @@ export function outlineLvlVal(pXml: string): string | undefined {
   return firstVal(pXml, "<w:outlineLvl", true);
 }
 
+/** Where a scan through a paragraph's runs is. */
+interface RunState {
+  depth: number;
+  superscript: boolean;
+  oldFormat: boolean;
+}
+
 /**
  * Whitespace Word writes as elements, not text, in the markup between two text runs: a `<w:tab/>`,
  * `<w:ptab/>` (absolute position tab), `<w:br/>` or `<w:cr/>` (carriage return) that is a child of a
@@ -184,37 +192,50 @@ export function outlineLvlVal(pXml: string): string | undefined {
  * A run's `<w:noBreakHyphen/>` is a character written the same way: dropped, `10-20 m` read
  * `1020 m`. It is a plain hyphen here. (`<w:softHyphen/>` shows nothing, and stays nothing.)
  * Runs nest (a ruby's runs sit inside an outer run), so run depth is counted, never below 0.
+ * Also notes in `run` whether the run is set as superscript: `w:rPr` comes before the run's text. What
+ * `w:rPrChange` holds is how the run was before a tracked change.
  * Linear: each tag's `>` is searched for once and the scan resumes after it.
  */
-function runWhitespace(xml: string, from: number, to: number, run: { depth: number }): string {
-  let out = "";
+function runWhitespace(xml: string, from: number, to: number, run: RunState, pieces: TextPiece[]): void {
+  const add = (text: string, superscript = false) => pieces.push({ text, superscript });
   let at = from;
   for (;;) {
     const tagStart = xml.indexOf("<", at);
-    if (tagStart < 0 || tagStart >= to) return out;
+    if (tagStart < 0 || tagStart >= to) return;
     const tagEnd = xml.indexOf(">", tagStart);
-    if (tagEnd < 0 || tagEnd >= to) return out;
+    if (tagEnd < 0 || tagEnd >= to) return;
     const isTag = (name: string) =>
       xml.startsWith(name, tagStart) && NAME_END.test(xml.charAt(tagStart + name.length));
-    if (isTag("</w:r")) run.depth = Math.max(0, run.depth - 1);
-    else if (isTag("<w:r")) run.depth += xml.charAt(tagEnd - 1) !== "/" ? 1 : 0;
-    else if (run.depth > 0 && (isTag("<w:tab") || isTag("<w:ptab"))) out += "\t";
-    else if (run.depth > 0 && (isTag("<w:br") || isTag("<w:cr"))) out += "\n";
-    else if (run.depth > 0 && isTag("<w:noBreakHyphen")) out += "-";
+    if (isTag("</w:r")) {
+      run.depth = Math.max(0, run.depth - 1);
+      run.superscript = false;
+    } else if (isTag("<w:r")) {
+      run.depth += xml.charAt(tagEnd - 1) !== "/" ? 1 : 0;
+      run.superscript = false;
+    } else if (isTag("<w:rPrChange")) run.oldFormat = xml.charAt(tagEnd - 1) !== "/";
+    else if (isTag("</w:rPrChange")) run.oldFormat = false;
+    else if (run.depth > 0 && !run.oldFormat && isTag("<w:vertAlign")) {
+      run.superscript = attr(xml.slice(tagStart, tagEnd + 1), "w:val") === "superscript";
+    }
+    else if (run.depth > 0 && (isTag("<w:tab") || isTag("<w:ptab"))) add("\t");
+    else if (run.depth > 0 && (isTag("<w:br") || isTag("<w:cr"))) add("\n");
+    else if (run.depth > 0 && isTag("<w:noBreakHyphen")) add("-", run.superscript);
     at = tagEnd + 1;
   }
 }
 
 /** A paragraph's text: its text runs, and its runs' tabs and breaks, in document order. */
 function paragraphText(pXml: string): string {
-  const runDepth = { depth: 0 };
-  let raw = "";
+  const state: RunState = { depth: 0, superscript: false, oldFormat: false };
+  const pieces: TextPiece[] = [];
   let from = 0;
   for (const run of textRuns(pXml)) {
-    raw += runWhitespace(pXml, from, run.start, runDepth) + run.text;
+    runWhitespace(pXml, from, run.start, state, pieces);
+    pieces.push({ text: run.text, superscript: state.superscript });
     from = run.end;
   }
-  raw += runWhitespace(pXml, from, pXml.length, runDepth);
+  runWhitespace(pXml, from, pXml.length, state, pieces);
+  const raw = joinPieces(pieces, decodeXmlText);
   // One left-to-right pass decodes each reference once, so `&amp;#60;` and `&#x26;#60;` both
   // stay the literal text `&#60;`. Tabs and breaks then collapse to a single space, as all whitespace.
   // A raw NUL (illegal XML, but a broken or hostile package can hold the byte) becomes U+FFFD, as

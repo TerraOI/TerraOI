@@ -1,4 +1,4 @@
-import { attr, decodeXmlText, NAME_END, PREFIX } from "./xml-text";
+import { attr, decodeXmlText, elements, NAME_END, PREFIX } from "./xml-text";
 
 /**
  * XLSX number formats (T-212): a numeric cell's evidence text is what Excel shows, not the stored
@@ -6,7 +6,7 @@ import { attr, decodeXmlText, NAME_END, PREFIX } from "./xml-text";
  * precision. Every other format shows the number at Excel's own precision of 15 significant digits
  * (#863), not the shorter text a narrow column or `0.00` shows; a whole number is never changed, because
  * it may be a serial number. A style that cannot be resolved keeps the raw value with a visible note.
- * Only `xl/styles.xml` `numFmts`/`cellXfs` and `workbookPr` are read.
+ * Only `xl/styles.xml` `numFmts`/`fonts`/`cellXfs` and `workbookPr` are read.
  */
 
 export type NumberFormatKind = "general" | "date" | "datetime" | "time" | "elapsed" | "percent";
@@ -15,6 +15,16 @@ export interface XlsxNumberFormats {
   date1904: boolean;
   /** Format kind per `cellXfs` index (`null`: unresolvable), or `null` when there is no usable styles part. */
   xfKinds: readonly (NumberFormatKind | null)[] | null;
+  /** The `cellXfs` indexes whose font is set as superscript (#1120). */
+  superscriptXfs: ReadonlySet<number>;
+}
+
+// `[^<>]*` stops at the next tag, so many unclosed ones stay one linear scan.
+const VERT_ALIGN = new RegExp(`<${PREFIX}vertAlign${NAME_END}[^<>]*>`);
+
+/** Whether a `<font>` or a rich-text `<rPr>` is set as superscript. */
+export function isSuperscript(formatXml: string): boolean {
+  return attr(VERT_ALIGN.exec(formatXml)?.[0] ?? "", "val") === "superscript";
 }
 
 /** A styles part is metadata; past this many characters it is not parsed and styled values stay raw. */
@@ -85,10 +95,11 @@ export function readNumberFormats(
 ): XlsxNumberFormats {
   const prTag = firstElement(workbookXml ?? "", "workbookPr", "startTag");
   const date1904 = ["1", "true"].includes(attr(prTag, "date1904") ?? "");
-  if (stylesXml === null) return { date1904, xfKinds: null };
+  const superscriptXfs = new Set<number>();
+  if (stylesXml === null) return { date1904, xfKinds: null, superscriptXfs };
   if (stylesXml.length > maxChars) {
     notes.push("styles_too_large");
-    return { date1904, xfKinds: null };
+    return { date1904, xfKinds: null, superscriptXfs };
   }
 
   // Only `<numFmts>`: a `<dxf>` (conditional format) may reuse an id for a different code.
@@ -102,12 +113,22 @@ export function readNumberFormats(
     custom.set(id, decoded.length > MAX_FORMAT_CODE_CHARS ? null : formatKind(decoded));
   }
 
+  const raisedFonts = new Set<number>();
+  if (stylesXml.includes("vertAlign")) {
+    let font = 0;
+    for (const fontXml of elements(firstElement(stylesXml, "fonts", "close"), "font")) {
+      if (isSuperscript(fontXml)) raisedFonts.add(font);
+      font += 1;
+    }
+  }
+
   // Only `<cellXfs>`: a cell's `s` indexes it, never `<cellStyleXfs>`.
-  const xfKinds = [...firstElement(stylesXml, "cellXfs", "close").matchAll(XF_TAG)].map(([tag]) => {
+  const xfKinds = [...firstElement(stylesXml, "cellXfs", "close").matchAll(XF_TAG)].map(([tag], index) => {
+    if (raisedFonts.has(Number(attr(tag, "fontId") ?? "0"))) superscriptXfs.add(index);
     const id = Number(attr(tag, "numFmtId") ?? "0");
     return custom.has(id) ? (custom.get(id) ?? null) : (BUILTIN_KINDS.get(id) ?? null);
   });
-  return { date1904, xfKinds };
+  return { date1904, xfKinds, superscriptXfs };
 }
 
 const pad = (n: number) => String(n).padStart(2, "0");

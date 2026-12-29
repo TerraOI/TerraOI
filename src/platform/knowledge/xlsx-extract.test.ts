@@ -820,6 +820,39 @@ describe("extractXlsx: XML text decoding and rich-text runs (T-212)", () => {
   });
 });
 
+describe("extractXlsx: superscripts (#1120)", () => {
+  const r = (text: string, align = "") => `<r>${align && `<rPr><b/><vertAlign val="${align}"/></rPr>`}<t xml:space="preserve">${text}</t></r>`;
+  const sup = (text: string) => r(text, "superscript");
+  const fonts = `<fonts count="3"><font/><font><sz val="11"/></font><font><vertAlign val="superscript"/><sz val="11"/></font></fonts>`;
+  const styles = `<styleSheet xmlns="${MAIN_NS}">${fonts}<cellXfs><xf numFmtId="0" fontId="0"/><xf numFmtId="0" fontId="2"/><xf numFmtId="14" fontId="2"/></cellXfs></styleSheet>`;
+
+  async function values(items: string, cells: string): Promise<string[]> {
+    const sheet = worksheetXml(`<row r="2">${cells}</row>`);
+    const zip = workbookZip([{ name: "S", target: "worksheets/sheet1.xml" }], { "xl/worksheets/sheet1.xml": sheet, "xl/styles.xml": styles }, items);
+    const result = await extractXlsx(zip);
+    expect(result.notes).toEqual([]);
+    return result.cells.map((c) => c.value);
+  }
+
+  it("keeps digits and signs raised in rich text, joined over runs", async () => {
+    const rich = [r("10") + sup("6") + r(" ohm"), r("10") + sup("-") + sup("9"), `<t>20 m</t>${sup("2")}`, r("1") + sup("st") + r(" H") + r("2", "subscript") + r("O")];
+    const cells = rich.map((_, i) => `<c r="${"ABCD"[i]}2" t="s"><v>${i}</v></c>`).join("");
+    expect(await values(rich.map((x) => `<si>${x}</si>`).join(""), cells)).toEqual(["10⁶ ohm", "10⁻⁹", "20 m²", "1st H2O"]);
+    expect(await values("", `<c r="A2" t="inlineStr"><is>${r("m")}${sup("3")}</is></c>`)).toEqual(["m³"]);
+  });
+
+  it("raises a whole cell set as superscript, but not a date", async () => {
+    const cells = `<c r="A2" s="1" t="s"><v>0</v></c><c r="B2" s="1" t="s"><v>1</v></c><c r="C2" s="1"><v>2</v></c><c r="D2" s="2"><v>45291</v></c><c r="E2" t="s"><v>0</v></c>`;
+    expect(await values("<si><t>-3</t></si><si><t>note 1</t></si>", cells)).toEqual(["⁻³", "note 1", "²", "2023-12-31", "-3"]);
+  });
+
+  it("stays linear on unclosed formatting", async () => {
+    const started = performance.now();
+    await values(`<si>${r("a")}${"<r><vertAlign ".repeat(100_000)}</r><t>b</t></si>`, `<c r="A2" t="s"><v>0</v></c>`).catch(() => undefined);
+    expect(performance.now() - started).toBeLessThan(2_000);
+  });
+});
+
 describe("extractXlsx: number formats from xl/styles.xml (T-212)", () => {
   // cellXfs: 0 General, 1 built-in date (14), 2 built-in percent (9), 3 custom date-time, 4 custom unit text.
   const styles = `<?xml version="1.0"?><styleSheet xmlns="${MAIN_NS}"><numFmts count="2"><numFmt numFmtId="164" formatCode="yyyy-mm-dd hh:mm"/><numFmt numFmtId="165" formatCode="0.0&quot; kg&quot;"/></numFmts><cellStyleXfs count="1"><xf numFmtId="0"/></cellStyleXfs><cellXfs count="5"><xf numFmtId="0" xfId="0"/><xf numFmtId="14" xfId="0" applyNumberFormat="1"/><xf numFmtId="9" xfId="0" applyNumberFormat="1"/><xf numFmtId="164" xfId="0" applyNumberFormat="1"/><xf numFmtId="165" xfId="0" applyNumberFormat="1"/></cellXfs></styleSheet>`;
