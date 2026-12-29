@@ -82,9 +82,10 @@ export function parseJsonc(text) {
  * required, so a half-finished or later damaged list is refused. OBJECT_URL_MINT is the app Worker's RPC binding to the extraction Worker's
  * `ObjectUrlMint` entrypoint (#228, ADR-0011), declared in both environments on main. Production: the
  * same names plus the T-404 checklist of Hyperdrive binding names the owner creates before traffic.
- * SESSION_DB, INQUIRY_DB, CONFIG_DB, JOB_DB and BUDGET_DB are all read by code on main. BUDGET_DB is the
+ * SESSION_DB, INQUIRY_DB, CONFIG_DB, JOB_DB, BUDGET_DB and RUN_AUDIT_DB are all read by code on main. BUDGET_DB is the
  * only path to the budget ledger's own role (#134, T-004): without it `createProductionMeterPort`
- * returns null and every metered call is refused. A test keeps both lists in step with what the real
+ * returns null and every metered call is refused. RUN_AUDIT_DB is the same for the run audit (#831): without
+ * it there is no gateway and chat answers nothing. A test keeps both lists in step with what the real
  * env.staging declares, and `production-lacks-staging-binding` catches a staging binding that
  * production lacks even when nobody remembered to list it here.
  *
@@ -116,9 +117,10 @@ const WORKERS = {
         "JOB_DB",
         "INQUIRY_DB",
         "BUDGET_DB",
+        "RUN_AUDIT_DB",
       ],
     },
-    stagingHyperdrive: ["SESSION_DB", "CONFIG_DB", "JOB_DB", "INQUIRY_DB", "BUDGET_DB"],
+    stagingHyperdrive: ["SESSION_DB", "CONFIG_DB", "JOB_DB", "INQUIRY_DB", "BUDGET_DB", "RUN_AUDIT_DB"],
     vars: {},
     providerSecrets: {
       TOI_LOCAL_BOX_ACCESS_CLIENT_ID: "the local box is not used",
