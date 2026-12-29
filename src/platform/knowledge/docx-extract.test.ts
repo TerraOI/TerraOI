@@ -787,25 +787,6 @@ describe("extractDocx: text boxes (T-212)", () => {
   });
 });
 
-describe("extractDocx: headings and text boxes (T-212)", () => {
-  it("does not take a box paragraph's style as its host paragraph's", () => {
-    const body = `<w:p>${wordBox(styled("Heading1", "Box title"))}${run("Body text")}</w:p>${para("More")}`;
-    expect(readBody(body).lines).toEqual(["Body text", "Box title | Box title", "More"]);
-  });
-
-  it("files a box under its section, and keeps a heading inside the box to that box", () => {
-    const box = styled("Heading1", "Sidebar") + para("in box");
-    const body = styled("Heading1", "1 Limits") + `<w:p>${run("host")}${wordBox(box)}</w:p>` + para("after");
-    expect(readBody(body).lines).toEqual([
-      "1 Limits | 1 Limits",
-      "1 Limits | host",
-      "Sidebar | Sidebar",
-      "Sidebar | in box",
-      "1 Limits | after",
-    ]);
-  });
-});
-
 describe("extractDocx: superscripts (#1120)", () => {
   const styledRun = (rPr: string, text: string) => `<w:r><w:rPr>${rPr}</w:rPr><w:t xml:space="preserve">${text}</w:t></w:r>`;
   const sup = (text: string) => styledRun(`<w:b/><w:vertAlign w:val="superscript"/>`, text);
@@ -836,6 +817,25 @@ describe("extractDocx: superscripts (#1120)", () => {
     const old = `<w:rPrChange w:id="1"><w:rPr><w:vertAlign w:val="superscript"/></w:rPr></w:rPrChange>`;
     expect(line(styledRun(old, "106"))).toEqual(["106"]);
     expect(line(`<w:pPr><w:rPr><w:vertAlign w:val="superscript"/></w:rPr></w:pPr>`, run("106"))).toEqual(["106"]);
+  });
+});
+
+describe("extractDocx: headings and text boxes (T-212)", () => {
+  it("does not take a box paragraph's style as its host paragraph's", () => {
+    const body = `<w:p>${wordBox(styled("Heading1", "Box title"))}${run("Body text")}</w:p>${para("More")}`;
+    expect(readBody(body).lines).toEqual(["Body text", "Box title | Box title", "More"]);
+  });
+
+  it("files a box under its section, and keeps a heading inside the box to that box", () => {
+    const box = styled("Heading1", "Sidebar") + para("in box");
+    const body = styled("Heading1", "1 Limits") + `<w:p>${run("host")}${wordBox(box)}</w:p>` + para("after");
+    expect(readBody(body).lines).toEqual([
+      "1 Limits | 1 Limits",
+      "1 Limits | host",
+      "Sidebar | Sidebar",
+      "Sidebar | in box",
+      "1 Limits | after",
+    ]);
   });
 });
 
