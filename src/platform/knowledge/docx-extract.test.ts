@@ -806,6 +806,34 @@ describe("extractDocx: headings and text boxes (T-212)", () => {
   });
 });
 
+describe("extractDocx: text moved with Track Changes (T-212)", () => {
+  const from = (inner: string) => `<w:moveFrom w:id="1" w:author="a">${inner}</w:moveFrom>`;
+  const to = (inner: string) => `<w:moveTo w:id="2" w:author="a">${inner}</w:moveTo>`;
+  const range = (inner: string) => `<w:moveFromRangeStart w:id="3" w:name="move1"/>${inner}<w:moveFromRangeEnd w:id="3"/>`;
+
+  it("is read at its new place only", () => {
+    const old = `<w:p><w:pPr><w:rPr><w:moveFrom w:id="4"/></w:rPr></w:pPr>${from(run("moved"))}</w:p>`;
+    expect(readBody(`${range(old)}${para("between")}<w:p>${to(run("moved"))}</w:p>`)).toEqual({ lines: ["between", "moved"], notes: [] });
+  });
+
+  it("leaves the rest of the sentence it was moved out of", () => {
+    expect(readBody(`<w:p>${run("Dig ")}${from(run("slowly "))}${run("to 1 m")}</w:p>`)).toEqual({ lines: ["Dig to 1 m"], notes: [] });
+  });
+
+  it("takes a moved text box, with a move inside it, along", () => {
+    const box = wordBox(`<w:p>${from(run("inner"))}${run("in box")}</w:p>`);
+    expect(readBody(`<w:p>${from(box)}${run("host")}</w:p>${para("after")}`)).toEqual({ lines: ["host", "after"], notes: [] });
+  });
+
+  it("drops nothing when the markup does not close", () => {
+    expect(readBody(`<w:p><w:moveFrom w:id="1">${run("kept")}</w:p>${para("after")}`)).toEqual({ lines: ["kept", "after"], notes: [] });
+  });
+
+  it("stays linear on unclosed moves", () => {
+    expect(withinTime(() => documentBlocks(para("a") + "<w:moveFrom >".repeat(200_000)))).toMatchObject({ ok: true });
+  });
+});
+
 describe("extractDocx: text it cannot place leaves a note (T-212)", () => {
   it("notes text after a paragraph nested directly in a paragraph, which OOXML does not allow", () => {
     const body = `<w:p>${run("a")}<w:p>${run("b")}</w:p>${run("lost")}</w:p>`;
