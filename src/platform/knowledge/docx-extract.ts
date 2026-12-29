@@ -382,6 +382,37 @@ function liftTextBoxes(xml: string): { segments: Segment[]; differs: boolean } |
   return { segments, differs };
 }
 
+/**
+ * `xml` without the text that Track Changes moved away. Word keeps it at its old place too, in
+ * `w:moveFrom` (ECMA-376 Part 1 §17.13.5.22), and it is read at its new place, in `w:moveTo`. Unlike
+ * deleted text (`w:delText`), it is in ordinary text runs. The empty `<w:moveFrom/>` that marks a
+ * paragraph stays: the numbering reads it. A move that does not close is left in, so that broken
+ * markup drops no text. Linear: one pass over the tags.
+ */
+function withoutMovedText(xml: string): string {
+  const tag = /<(\/?)w:moveFrom(?=[\s/>])/g;
+  let out = "";
+  let kept = 0;
+  let depth = 0;
+  let start = 0;
+  for (let m = tag.exec(xml); m !== null; m = tag.exec(xml)) {
+    const tagEnd = xml.indexOf(">", tag.lastIndex);
+    if (tagEnd < 0) break;
+    tag.lastIndex = tagEnd + 1;
+    if (m[1] !== "/") {
+      if (xml.charAt(tagEnd - 1) === "/") continue;
+      if (depth === 0) start = m.index;
+      depth += 1;
+    } else if (depth > 0) {
+      depth -= 1;
+      if (depth > 0) continue;
+      out += xml.slice(kept, start);
+      kept = tagEnd + 1;
+    }
+  }
+  return out + xml.slice(kept);
+}
+
 function hasText(xml: string): boolean {
   return textRuns(xml).some((run) => /\S/.test(run.text));
 }
@@ -396,11 +427,12 @@ interface Section {
 
 /** The blocks of `word/document.xml`. Synchronous, so a test can run it under a time limit. */
 export function documentBlocks(
-  documentXml: string,
+  xmlAsSaved: string,
   parts: NumberingParts = { numbering: null, styles: null },
 ): DocumentBlocks {
   const blocks: DocxBlock[] = [];
   const notes = new Set<string>();
+  const documentXml = withoutMovedText(xmlAsSaved);
   const lifted = liftTextBoxes(documentXml);
   if (lifted === null) notes.add("unbalanced_text_box_markup");
   if (lifted?.differs === true) notes.add("alternate_content_text_differs");
