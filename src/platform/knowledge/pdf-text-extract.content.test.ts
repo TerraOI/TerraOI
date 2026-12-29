@@ -647,6 +647,7 @@ describe("shown bytes are decoded by the encoding the document names (#650)", ()
     ["Mac Roman fi and fl as two letters", MAC, "(\\336nal \\337ight)", "final flight"],
     ["Mac Roman bytes that are white space in Latin-1", MAC, "(\\240 note \\205)", "\u2020 note \u00D6"],
     ["an escaped name", "/Encoding /WinAnsi#45ncoding", "(operator\\222s)", "operator\u2019s"],
+    ["the second hyphen of WinAnsi, a minus sign here", WIN, "(\\25520 \\260C, HX\\255300)", "-20 \u00B0C, HX-300"],
     ["a byte WinAnsi leaves undefined", WIN, "(a\\201b)", "a\uFFFDb"],
     ["a byte Mac Roman leaves undefined", MAC, "(a\\360b)", "a\uFFFDb"],
   ])("%s", async (_label, font, shown, expected) => {
@@ -654,7 +655,8 @@ describe("shown bytes are decoded by the encoding the document names (#650)", ()
   });
 
   it.each([
-    ["windows-1252", WIN, { 0x81: "\uFFFD", 0x8d: "\uFFFD", 0x8f: "\uFFFD", 0x90: "\uFFFD", 0x9d: "\uFFFD" }],
+    // PDF's WinAnsi shows a hyphen at 0xAD, where windows-1252 has the invisible soft hyphen.
+    ["windows-1252", WIN, { 0x81: "\uFFFD", 0x8d: "\uFFFD", 0x8f: "\uFFFD", 0x90: "\uFFFD", 0x9d: "\uFFFD", 0xad: "-" }],
     // PDF's Mac Roman has the currency sign where Mac OS later put the euro, and no Apple logo.
     ["macintosh", MAC, { 0xdb: "\u00A4", 0xde: "fi", 0xdf: "fl", 0xf0: "\uFFFD" }],
   ] as [string, string, Record<number, string>][])("every byte from 0x80 agrees with the platform's %s, but for those named here", async (label, font, own) => {

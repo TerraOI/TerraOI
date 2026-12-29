@@ -21,10 +21,11 @@ export function encodingOf(names: ReadonlySet<string>): SimpleEncoding | null | 
 
 /** Bytes 0x80 up. A byte the encoding leaves undefined is U+FFFD: a visible loss, one for one. */
 const HIGH_BYTES: Record<SimpleEncoding, readonly string[]> = {
-  // Code page 1252, which leaves 81, 8D, 8F, 90 and 9D undefined; 0xA0 up is Latin-1.
+  // Code page 1252, which leaves 81, 8D, 8F, 90 and 9D undefined; 0xA0 up is Latin-1, but for 0xAD: a
+  // hyphen the page shows (ISO 32000-1 Annex D.2), not Latin-1's invisible one, or `-20` reads as 20.
   WinAnsiEncoding: [
     ..."€\uFFFD‚ƒ„…†‡ˆ‰Š‹Œ\uFFFDŽ\uFFFD\uFFFD‘’“”•–—˜™š›œ\uFFFDžŸ",
-    ...Array.from({ length: 96 }, (_, i) => String.fromCharCode(0xa0 + i)),
+    ...Array.from({ length: 96 }, (_, i) => (i === 0x0d ? "-" : String.fromCharCode(0xa0 + i))),
   ],
   // Mac OS Roman, with 0xDB the currency sign, as PDF's table has it (Mac OS 8.5 made it the euro),
   // and 0xF0, Apple's logo, undefined (no Unicode character). The fi and fl ligatures are two letters.
