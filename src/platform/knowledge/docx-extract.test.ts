@@ -656,6 +656,37 @@ describe("documentBlocks: heading levels (T-212)", () => {
   });
 });
 
+describe("documentBlocks: a heading level that comes from the style (T-212)", () => {
+  const style = (id: string, pPr: string, basedOn = "") =>
+    `<w:style w:type="paragraph" w:styleId="${id}">${basedOn && `<w:basedOn w:val="${basedOn}"/>`}<w:pPr>${pPr}</w:pPr></w:style>`;
+  const level = (n: number) => `<w:outlineLvl w:val="${n}"/>`;
+  const paths = (styles: string, ...body: string[]) => {
+    const read = withinTime(() => documentBlocks(body.join(""), { numbering: null, styles: `<w:styles>${styles}</w:styles>` }));
+    return read.ok ? read.blocks.map((b) => b.sectionPath) : [read.note];
+  };
+
+  it("reads a company style based on a heading style", () => {
+    const styles = style("Heading1", level(0)) + style("Heading2", level(1)) + style("SiteHeading", "", "Heading1");
+    expect(paths(styles, styled("Heading1", "Site 1"), styled("SiteHeading", "Site 2"), styled("Heading2", "Depth"), styled("Body", "1.4 m"))).toEqual([
+      "Site 1", "Site 2", "Site 2 / Depth", "Site 2 / Depth",
+    ]);
+  });
+
+  it("reads the heading styles of a Word in another language", () => {
+    expect(paths(style("berschrift1", level(0)), styled("berschrift1", "Standort"), styled("Body", "text"))).toEqual(["Standort", "Standort"]);
+  });
+
+  it("takes the nearest level: the paragraph's, then its style's, then the base's", () => {
+    const styles = style("Heading1", level(0)) + style("Second", level(1), "Heading1") + style("TOCHeading", level(9), "Heading1");
+    expect(paths(styles, styled("Heading1", "A"), styled("Second", "B"), styled("Second", "C", "0"), styled("TOCHeading", "Contents"))).toEqual(["A", "A / B", "C", "C"]);
+  });
+
+  it("falls back on the style's id when no style gives a usable level", () => {
+    expect(paths(style("Heading1", level(12)), styled("Heading1", "A"), styled("Heading2", "B"))).toEqual(["A", "A / B"]);
+    expect(paths(style("Loop", "", "Loop"), styled("Loop", "text"))).toEqual([""]);
+  });
+});
+
 describe("extractDocx: section paths are bounded (T-212)", () => {
   const long = "h".repeat(MAX_PATH_HEADING_CHARS);
   const eightLevels = Array.from({ length: 8 }, (_, i) => styled(`Heading${i + 1}`, long)).join("");

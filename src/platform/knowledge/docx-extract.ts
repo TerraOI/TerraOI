@@ -1,4 +1,4 @@
-import { isInMergedCell, paragraphNumbers, type NumberingParts } from "./docx-numbering";
+import { isInMergedCell, paragraphNumbers, parseStyles, styleOutline, type NumberingParts, type Styles } from "./docx-numbering";
 import { MAX_DECOMPRESSED_BYTES } from "./object-validator";
 import { entryText, isOfficeTextPart, readZipEntries } from "./ooxml-zip";
 import { decodeXmlText } from "./xml-text";
@@ -222,14 +222,17 @@ function paragraphText(pXml: string): string {
 }
 
 /**
- * A paragraph's heading level, 1 to 9, or null for body text. A `w:outlineLvl` wins over the style:
- * 0 to 8 are levels 1 to 9, and 9 is body text (ECMA-376 Part 1 §17.3.1.20). Any other value is
- * undefined there and ignored. `Heading0` and `Heading10` are not Word's heading styles.
+ * A paragraph's heading level, 1 to 9, or null for body text. Its own `w:outlineLvl` wins, then the
+ * nearest one of its style and that style's bases: 0 to 8 are levels 1 to 9, and 9 is body text
+ * (ECMA-376 Part 1 §17.3.1.20). Any other value is undefined there and ignored. Without one, the
+ * style's id decides; `Heading0` and `Heading10` are not Word's heading styles.
  */
-function headingLevel(pXml: string): number | null {
-  const outline = Number(outlineLvlVal(pXml) ?? Number.NaN);
+function headingLevel(pXml: string, styles: Styles | null): number | null {
+  const style = pStyleVal(pXml);
+  const own = Number(outlineLvlVal(pXml) ?? Number.NaN);
+  const outline = own <= 9 ? own : (styleOutline(styles, style) ?? Number.NaN);
   if (outline === 9) return null;
-  const level = outline < 9 ? outline + 1 : Number(/^heading\s*(\d+)$/i.exec(pStyleVal(pXml) ?? "")?.[1]);
+  const level = outline < 9 ? outline + 1 : Number(/^heading\s*(\d+)$/i.exec(style ?? "")?.[1]);
   return level >= 1 && level <= 9 ? level : null;
 }
 
@@ -438,7 +441,8 @@ export function documentBlocks(
   if (lifted?.differs === true) notes.add("alternate_content_text_differs");
 
   const body: Section = { open: [], path: "" };
-  const numberOf = paragraphNumbers(parts);
+  const styles = parts.styles === null ? null : parseStyles(parts.styles);
+  const numberOf = paragraphNumbers(parts, styles);
   let bodyInMergedCell = false;
   let pathChars = 0;
   for (const { xml, textBox } of lifted?.segments ?? [{ xml: documentXml, textBox: false }]) {
@@ -461,7 +465,7 @@ export function documentBlocks(
       if (typed.length === 0) continue;
       if (number === null) notes.add("numbering_unresolved");
       const text = (number ?? "") + typed;
-      const level = headingLevel(p);
+      const level = headingLevel(p, styles);
       if (level !== null) {
         // By level, not by depth: after a skipped level (1, 3, 3) the second 3 replaces the first.
         while ((section.open.at(-1)?.level ?? 0) >= level) section.open.pop();
