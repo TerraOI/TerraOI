@@ -13,6 +13,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
 import { brandSourceReader, readBrandAsset } from "../src/platform/branding/brand-source.ts";
 import { loadTenantBrand } from "../src/platform/branding/load-tenant-brand.ts";
+import { emailBrandFields } from "../src/platform/notifications/email-branding.ts";
 import { CA_FILE_VAR } from "./owner-db.mjs";
 import { ASSET_NAME, readBrandFile, run } from "./set-tenant-brand.mjs";
 
@@ -139,6 +140,14 @@ describe("what it shows before it sends", () => {
     for (const said of ["company1", "pilot brand", "owner@terraoi.test"]) expect(out).toContain(said);
   });
 
+  it("says when emails will not show the logo", async () => {
+    const note = /emails will not show the logo/;
+    expect((await attempt(argv(write(FILE)))).out).toMatch(note);
+    writeFileSync(path.join(dir, "logo.png"), Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+    expect((await attempt(argv(write({ ...FILE, logo: "logo.png" })))).out).not.toMatch(note);
+    expect((await attempt(argv(write(without("logo"))))).out).not.toMatch(note);
+  });
+
   it("with --apply it shows the same first, then the new version and where to look", async () => {
     const dry = await attempt(argv(write(FILE)));
     const { out } = await attempt(argv(write(FILE), "--apply"), { answer: { ...ANSWER, config_version: "4" } });
@@ -210,6 +219,34 @@ describe("a brand the app would refuse is refused before connecting", () => {
     expect(code).toBe(2);
     expect(connected).toBe(0);
     expect(out).toMatch(reason);
+  });
+
+  // The pages would show each of these brands, but every email would go out under TerraOI's name.
+  it.each([
+    ["a sender name with a colon", { emailSenderName: "Company1: Answers" }, /emailSenderName/],
+    ["a sender name with an @", { emailSenderName: "Answers @ Company1" }, /emailSenderName/],
+    ["a web address in the support label", { supportLabel: "Help: https://support.company1.example/" }, /supportLabel.*web address/],
+    ["a web address in the name", { displayName: "Company1 //company1.example" }, /displayName.*web address/],
+  ])("%s, which the app's emails refuse", async (_what, change, reason) => {
+    const host = "company1.terraoi.app";
+    const row = { ...literal("row"), display_name: change.displayName ?? FILE.displayName,
+      email_sender_name: change.emailSenderName ?? FILE.emailSenderName, support_label: change.supportLabel ?? FILE.supportLabel };
+    const readSource = brandSourceReader({ SUPABASE_URL: "https://project.example.test", SUPABASE_ANON_KEY: "synthetic-anon-key" },
+      { fetchImpl: async () => new Response(JSON.stringify([row]), { status: 200 }) });
+    const { brand, fallback } = await loadTenantBrand({ host, readSource });
+    expect(fallback).toBeNull();
+    expect(emailBrandFields(brand, "invite", host).displayName).toBe("TerraOI");
+
+    const { code, out, connected } = await attempt(argv(write({ ...FILE, ...change }), "--apply"));
+    expect(code).toBe(2);
+    expect(connected).toBe(0);
+    expect(out).toMatch(reason);
+  });
+
+  it("a reply-to with a comma, which the app's emails refuse", async () => {
+    const { code, out } = await attempt(argv(write({ ...FILE, emailReplyTo: "help,x@company1.example" }), "--apply"));
+    expect(code).toBe(2);
+    expect(out).toMatch(/emailReplyTo: emails cannot use this address/);
   });
 
   it("names every problem at once", async () => {

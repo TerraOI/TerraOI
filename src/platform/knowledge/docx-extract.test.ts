@@ -397,7 +397,7 @@ describe("extractDocx: run tabs and breaks separate words (T-212)", () => {
 
 /** The regexes the linear scans replace, kept here as the reference for their matching semantics. */
 function regexParagraphs(xml: string): string[] {
-  return xml.match(/<w:p[\s>][\s\S]*?<\/w:p>/g) ?? [];
+  return xml.match(/<w:p(?:\s[^>]*)?\/>|<w:p[\s>][\s\S]*?<\/w:p>/g) ?? [];
 }
 
 function regexTextRuns(xml: string): [number, number, string][] {
@@ -471,6 +471,7 @@ describe("paragraphs (T-212)", () => {
   it.each([
     ["unclosed paragraphs", "<w:p>".repeat(200_000)],
     ["unclosed paragraphs with properties", "<w:p ><w:pPr>".repeat(80_000)],
+    ["paragraph tags that share one far end", `${"<w:p ".repeat(200_000)}>`],
   ])("stays linear on %s", (_, xml) => {
     expect(timed(() => paragraphs(xml))).toEqual([]);
   });
@@ -652,6 +653,37 @@ describe("documentBlocks: heading levels (T-212)", () => {
   it("ignores an outlineLvl above 9, which OOXML does not define, and keeps the style's level", () => {
     const body = styled("Heading1", "A") + styled("Heading2", "B", "999999") + styled("Clause", "C", "10");
     expect(sectionPaths(body)).toEqual(["A", "A / B", "A / B"]);
+  });
+});
+
+describe("documentBlocks: a heading level that comes from the style (T-212)", () => {
+  const style = (id: string, pPr: string, basedOn = "") =>
+    `<w:style w:type="paragraph" w:styleId="${id}">${basedOn && `<w:basedOn w:val="${basedOn}"/>`}<w:pPr>${pPr}</w:pPr></w:style>`;
+  const level = (n: number) => `<w:outlineLvl w:val="${n}"/>`;
+  const paths = (styles: string, ...body: string[]) => {
+    const read = withinTime(() => documentBlocks(body.join(""), { numbering: null, styles: `<w:styles>${styles}</w:styles>` }));
+    return read.ok ? read.blocks.map((b) => b.sectionPath) : [read.note];
+  };
+
+  it("reads a company style based on a heading style", () => {
+    const styles = style("Heading1", level(0)) + style("Heading2", level(1)) + style("SiteHeading", "", "Heading1");
+    expect(paths(styles, styled("Heading1", "Site 1"), styled("SiteHeading", "Site 2"), styled("Heading2", "Depth"), styled("Body", "1.4 m"))).toEqual([
+      "Site 1", "Site 2", "Site 2 / Depth", "Site 2 / Depth",
+    ]);
+  });
+
+  it("reads the heading styles of a Word in another language", () => {
+    expect(paths(style("berschrift1", level(0)), styled("berschrift1", "Standort"), styled("Body", "text"))).toEqual(["Standort", "Standort"]);
+  });
+
+  it("takes the nearest level: the paragraph's, then its style's, then the base's", () => {
+    const styles = style("Heading1", level(0)) + style("Second", level(1), "Heading1") + style("TOCHeading", level(9), "Heading1");
+    expect(paths(styles, styled("Heading1", "A"), styled("Second", "B"), styled("Second", "C", "0"), styled("TOCHeading", "Contents"))).toEqual(["A", "A / B", "C", "C"]);
+  });
+
+  it("falls back on the style's id when no style gives a usable level", () => {
+    expect(paths(style("Heading1", level(12)), styled("Heading1", "A"), styled("Heading2", "B"))).toEqual(["A", "A / B"]);
+    expect(paths(style("Loop", "", "Loop"), styled("Loop", "text"))).toEqual([""]);
   });
 });
 
@@ -858,6 +890,34 @@ describe("extractDocx: headings and text boxes (T-212)", () => {
   });
 });
 
+describe("extractDocx: text moved with Track Changes (T-212)", () => {
+  const from = (inner: string) => `<w:moveFrom w:id="1" w:author="a">${inner}</w:moveFrom>`;
+  const to = (inner: string) => `<w:moveTo w:id="2" w:author="a">${inner}</w:moveTo>`;
+  const range = (inner: string) => `<w:moveFromRangeStart w:id="3" w:name="move1"/>${inner}<w:moveFromRangeEnd w:id="3"/>`;
+
+  it("is read at its new place only", () => {
+    const old = `<w:p><w:pPr><w:rPr><w:moveFrom w:id="4"/></w:rPr></w:pPr>${from(run("moved"))}</w:p>`;
+    expect(readBody(`${range(old)}${para("between")}<w:p>${to(run("moved"))}</w:p>`)).toEqual({ lines: ["between", "moved"], notes: [] });
+  });
+
+  it("leaves the rest of the sentence it was moved out of", () => {
+    expect(readBody(`<w:p>${run("Dig ")}${from(run("slowly "))}${run("to 1 m")}</w:p>`)).toEqual({ lines: ["Dig to 1 m"], notes: [] });
+  });
+
+  it("takes a moved text box, with a move inside it, along", () => {
+    const box = wordBox(`<w:p>${from(run("inner"))}${run("in box")}</w:p>`);
+    expect(readBody(`<w:p>${from(box)}${run("host")}</w:p>${para("after")}`)).toEqual({ lines: ["host", "after"], notes: [] });
+  });
+
+  it("drops nothing when the markup does not close", () => {
+    expect(readBody(`<w:p><w:moveFrom w:id="1">${run("kept")}</w:p>${para("after")}`)).toEqual({ lines: ["kept", "after"], notes: [] });
+  });
+
+  it("stays linear on unclosed moves", () => {
+    expect(withinTime(() => documentBlocks(para("a") + "<w:moveFrom >".repeat(200_000)))).toMatchObject({ ok: true });
+  });
+});
+
 describe("extractDocx: text it cannot place leaves a note (T-212)", () => {
   it("notes text after a paragraph nested directly in a paragraph, which OOXML does not allow", () => {
     const body = `<w:p>${run("a")}<w:p>${run("b")}</w:p>${run("lost")}</w:p>`;
@@ -884,6 +944,32 @@ describe("extractDocx: text it cannot place leaves a note (T-212)", () => {
 
   it("leaves no note on blank runs outside a paragraph", () => {
     expect(readBody(`${run(" ")}${para("a")}${run("")}`)).toEqual({ lines: ["a"], notes: [] });
+  });
+});
+
+describe("extractDocx: an equation is never read as plain text (#1120)", () => {
+  const math = (text: string) => `<m:oMath><m:r><m:t>${text}</m:t></m:r></m:oMath>`;
+  const DROPPED = ["equation_dropped"];
+
+  it("leaves a note for one between two sentences", () => {
+    expect(readBody(`<w:p>${run("The depth is ")}${math("d=1.4")}${run(" below the slab. Stop there.")}</w:p>`)).toEqual({
+      lines: ["The depth is below the slab. Stop there."],
+      notes: DROPPED,
+    });
+  });
+
+  it("leaves a note for one on its own line, in a paragraph or beside one", () => {
+    const display = `<m:oMathPara>${math("v=0.1")}</m:oMathPara>`;
+    expect(readBody(`${para("a")}<w:p>${display}</w:p>`)).toEqual({ lines: ["a"], notes: DROPPED });
+    expect(readBody(`${para("a")}${display}`)).toEqual({ lines: ["a"], notes: DROPPED });
+  });
+
+  it("leaves a note for one in a text box", () => {
+    expect(readBody(`<w:p>${wordBox(`<w:p>${run("box")}${math("x")}</w:p>`)}${run("host")}</w:p>`)).toEqual({ lines: ["host", "box"], notes: DROPPED });
+  });
+
+  it("leaves no note for equation settings without an equation", () => {
+    expect(readBody(`<w:p><m:oMathPara><m:oMathParaPr/></m:oMathPara>${run("a")}</w:p>`)).toEqual({ lines: ["a"], notes: [] });
   });
 });
 

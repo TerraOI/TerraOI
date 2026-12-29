@@ -50,7 +50,7 @@ Owner decision (2026-12-23): a dead copy no longer blocks a new upload, and the 
 Owner decision (2026-12-25): the review card says that text is missing, or may be missing, before the approve button. Approval is not blocked. `list_knowledge_review_queue_v3` returns v2's rows with two more columns:
 
 - **`text_missing`** is `certain`, `possible` or null, by the rule of the full-text read ([ADR-0022](0022-review-full-text.md) decision 8).
-- **`content_may_be_missing`** is true when the current extract carries another note that can mean content was left out. The card then shows one general line and does not name the note. The notes are `text_outside_paragraph_dropped` and `alternate_content_text_differs` (DOCX), and `cdata_cap_reached`, `unclosed_element`, `unreadable_cell_ref`, `shared_string_missing`, `formula_error_cell`, `sheet_part_refused`, `sheet_part_missing`, `chartsheet_skipped`, `dialogsheet_skipped` and `non_worksheet_sheet_skipped` (XLSX).
+- **`content_may_be_missing`** is true when the current extract carries another note that can mean content was left out. The card then shows one general line and does not name the note. The notes are `text_outside_paragraph_dropped`, `alternate_content_text_differs` and, since 2026-12-28, `equation_dropped` and `symbol_unreadable` (DOCX; [#1120](https://github.com/TerraOI/TerraOI/issues/1120)), and `cdata_cap_reached`, `unclosed_element`, `unreadable_cell_ref`, `shared_string_missing`, `formula_error_cell`, `sheet_part_refused`, `sheet_part_missing`, `chartsheet_skipped`, `dialogsheet_skipped` and `non_worksheet_sheet_skipped` (XLSX).
 
 v2 stays, because v3 calls it and the deployed page refuses a column it does not know.
 

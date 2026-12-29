@@ -10,7 +10,6 @@ import adminStyles from "../admin/admin.module.css";
 import formStyles from "../forms/forms.module.css";
 import styles from "./case-edit.module.css";
 import { citationIsAChoice, citationOf, editProblem, editsOf, type CaseDraft, type CaseEditItem } from "./case-edits";
-import { MAX_ENTRY_CHARS, MAX_QUESTION_CHARS } from "./edit-limits";
 
 export type { CaseEditItem };
 
@@ -128,7 +127,6 @@ export function CaseEdit({ item, csrfToken }: { item: CaseEditItem; csrfToken: s
               id={`${id}-question`}
               className={formStyles.textarea}
               value={draft.question}
-              maxLength={MAX_QUESTION_CHARS}
               onChange={(event) => change({ question: event.target.value })}
             />
           </div>
@@ -301,7 +299,6 @@ function Entries({
             id={`${id}-${index}`}
             className={formStyles.textarea}
             value={text}
-            maxLength={MAX_ENTRY_CHARS}
             onChange={(event) => onChange(texts.map((other, i) => (i === index ? event.target.value : other)))}
           />
           <div className={formStyles.actions}>

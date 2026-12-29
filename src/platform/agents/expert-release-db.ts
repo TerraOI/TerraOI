@@ -39,6 +39,9 @@ import {
  * an error. This module never logs. Returns `null` when CONFIG_DB is unbound (fail closed).
  */
 
+/** How long one read may take. A chat turn waits for it before its stream opens. */
+export const EXPERT_RELEASE_READ_TIMEOUT_MS = 5_000;
+
 export const EXPERT_RELEASE_READ_FAILED = "expert release: CONFIG_DB read failed";
 export const EXPERT_RELEASE_ROW_MALFORMED = "expert release: CONFIG_DB returned a malformed release";
 
@@ -244,14 +247,24 @@ export function createReleaseCall(deps: ConfigDbDeps): ((call: (sql: ConfigSql) 
 
   async function withSql<T>(run: (sql: ConfigSql) => Promise<T>): Promise<T> {
     const sql = openSql();
+    let closeSeconds = 5;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<never>((_resolve, reject) => {
+      timer = setTimeout(() => {
+        // The query will not answer, so closing must not wait for it. This also ends the transaction.
+        closeSeconds = 0;
+        reject(new Error("timed out"));
+      }, EXPERT_RELEASE_READ_TIMEOUT_MS);
+    });
     try {
-      return await run(sql);
+      return await Promise.race([run(sql), late]);
     } finally {
+      clearTimeout(timer);
       // A close failure must not replace the result: a release that was read and committed would
       // otherwise surface as a false refusal. The error text is not logged (it can carry
       // connection detail).
       try {
-        await sql.end({ timeout: 5 });
+        await sql.end({ timeout: closeSeconds });
       } catch {
         console.error("expert release client close failed", { step: "end" });
       }

@@ -11,6 +11,7 @@ vi.mock("next/script", () => ({
   },
 }));
 
+import { handlePilotInquiry } from "@/platform/site/handle-pilot-inquiry";
 import { PilotForm } from "./pilot-form";
 
 const reset = vi.fn();
@@ -236,6 +237,44 @@ describe("PilotForm", () => {
     fill();
     await act(async () => fireEvent.click(send()));
     expect(screen.getByRole("alert").textContent).toBe("The service is temporarily unavailable. Try again later.");
+  });
+
+  it("keeps a message that is too long and says so, because a browser would cut a paste to fit", async () => {
+    const submit = vi.fn(async () => {});
+    vi.spyOn(globalThis, "fetch").mockImplementation((_url, init) => {
+      const headers = { origin: "https://terraoi.app", "content-type": "application/json" };
+      return handlePilotInquiry(new Request("https://terraoi.app/api/pilot-inquiry", { ...init, headers }), {
+        isPlatformHost: () => true,
+        requestHost: () => "terraoi.app",
+        verifyTurnstile: async () => true,
+        allowRequest: async () => true,
+        hashIp: async () => "a".repeat(64),
+        submit,
+      });
+    });
+    render(<PilotForm siteKey="site-key" />);
+    loadWidget();
+    fill();
+    const message = screen.getByLabelText<HTMLTextAreaElement>(/What would you like to do/);
+    expect(message.hasAttribute("maxlength")).toBe(false);
+    fireEvent.change(message, { target: { value: "x".repeat(2001) } });
+    await act(async () => fireEvent.click(send()));
+    expect(await screen.findByText("Keep your message to 2,000 characters.")).toBeTruthy();
+    expect(message.value).toHaveLength(2001);
+    expect(document.activeElement).toBe(message);
+    expect(submit).not.toHaveBeenCalled();
+  });
+
+  it("asks for a new verification token when the connection drops, because the server may have used this one", async () => {
+    vi.spyOn(globalThis, "fetch").mockRejectedValue(new TypeError("Failed to fetch"));
+    render(<PilotForm siteKey="site-key" />);
+    loadWidget();
+    fill();
+    await act(async () => fireEvent.click(send()));
+    expect(reset).toHaveBeenCalledTimes(1);
+    await act(async () => fireEvent.click(send()));
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("alert").textContent).toBe("Complete the verification check, then send.");
   });
 
   it("shows a retry message when the verification widget fails to load", async () => {

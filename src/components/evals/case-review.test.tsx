@@ -107,6 +107,22 @@ describe("CaseReview (T-303)", () => {
     });
   });
 
+  it("keeps a reason that is too long and says so, because a browser would cut a paste to fit", () => {
+    const onDecide = vi.fn(ok);
+    setup(onDecide);
+    const reason = screen.getByLabelText<HTMLInputElement>("Reason for rejecting");
+    expect(reason.hasAttribute("maxlength")).toBe(false);
+    fireEvent.change(reason, { target: { value: "x".repeat(2001) } });
+    fireEvent.click(screen.getByRole("button", { name: "Reject" }));
+    expect(screen.getByRole("alert").textContent).toBe("Shorten the reason to at most 2,000 characters.");
+    expect(document.activeElement).toBe(reason);
+    expect(reason.value).toHaveLength(2001);
+    expect(onDecide).not.toHaveBeenCalled();
+    fireEvent.change(reason, { target: { value: ` ${"x".repeat(2000)} ` } });
+    fireEvent.click(screen.getByRole("button", { name: "Reject" }));
+    expect(onDecide).toHaveBeenCalledTimes(1);
+  });
+
   it("disables both buttons while a decision is pending", async () => {
     let release: (value: CaseReviewOutcome) => void = () => undefined;
     const onDecide = vi.fn(

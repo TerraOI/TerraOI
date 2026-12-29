@@ -186,6 +186,7 @@ export function PilotForm({ siteKey }: { siteKey: string }) {
       setPhase("idle");
     } catch {
       setAlert(INQUIRY_COPY.unavailable);
+      resetWidget(); // the request may have arrived and used the token
       setPhase("idle");
     } finally {
       inFlight.current = false;
@@ -270,7 +271,8 @@ export function PilotForm({ siteKey }: { siteKey: string }) {
         <label htmlFor={`${id}-message`}>
           What would you like to do? <span className={styles.optional}>(optional)</span>
         </label>
-        <textarea {...field("message")} rows={4} maxLength={2000} />
+        {/* No `maxLength`: a browser cuts a longer paste to fit and says nothing. The server says it instead. */}
+        <textarea {...field("message")} rows={4} />
         {errorFor("message")}
       </div>
 

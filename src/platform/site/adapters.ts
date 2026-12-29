@@ -15,7 +15,7 @@ export type InquiryEnv = {
 };
 
 const SITEVERIFY_URL = "https://challenges.cloudflare.com/turnstile/v0/siteverify";
-// A stalled siteverify must not hold the form open: the abort throws → the handler's generic 503.
+// A stalled siteverify or database must not hold the form open: the timeout throws → the handler's generic 503.
 const DEFAULT_TIMEOUT_MS = 10_000;
 
 function toHex(buffer: ArrayBuffer): string {
@@ -65,16 +65,27 @@ export function buildInquiryDeps(env: Partial<InquiryEnv>): InquiryDeps {
       // Hyperdrive pools connections, so one short-lived client per request with no prepared
       // statements is the documented pattern.
       const sql = postgres(env.INQUIRY_DB.connectionString, { prepare: false, max: 1 });
+      let closeSeconds = 5;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const late = new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => {
+          // The query will not answer, so closing must not wait for it. The row may still be saved.
+          closeSeconds = 0;
+          reject(new DOMException("inquiry database call timed out", "TimeoutError"));
+        }, DEFAULT_TIMEOUT_MS);
+      });
       try {
-        await sql`select intake.submit_pilot_inquiry_v1(
+        const saved = sql`select intake.submit_pilot_inquiry_v1(
           ${inquiry.name}, ${inquiry.email}, ${inquiry.company}, ${inquiry.role},
           ${inquiry.services}::text[], ${inquiry.message}, ${ipHash})`;
+        await Promise.race([saved, late]);
       } finally {
+        clearTimeout(timer);
         // A close failure must not replace the result: submit_pilot_inquiry_v1 may already have
         // committed, and a reported failure invites a duplicate resubmit. The error text is not
         // logged (it can carry connection detail).
         try {
-          await sql.end({ timeout: 5 });
+          await sql.end({ timeout: closeSeconds });
         } catch {
           console.error("pilot inquiry client close failed", { step: "end" });
         }
