@@ -11,6 +11,8 @@ Plan refs: §7.1 (M1 file types), §7.2 steps 2–3 and "extraction executors", 
   text, with a range locator such as `Sheet2!A7:J7`, or a few consecutive rows if there are still too many. DOCX
   paragraphs are grouped within one section, never across two. A grouped artifact carries a note. Both
   2,000-row SQL limits stay.
+  The passages of a sheet of up to 2,000 cells are rows too (`cellsAsRows`), with their headers and a range
+  locator; its artifacts stay one per cell.
 - **Word's automatic numbers** ([#762](https://github.com/TerraOI/TerraOI/issues/762), 2026-12-24): an automatic
   number is read like a typed one. It stands in front of the paragraph's text as Word shows it (`3.2 Compass check`),
   so a heading's section path carries it. A numbered clause that is not a heading keeps the path of the heading

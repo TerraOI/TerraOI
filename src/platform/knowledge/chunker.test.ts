@@ -245,18 +245,7 @@ describe("a chunk never carries a locator its text did not come from (F12, plan 
     for (const chunk of chunks) expect(chunk).not.toHaveProperty("page");
   });
 
-  it("keeps a table locator only when every block of the chunk shares it", async () => {
-    const mixed = await chunkExtractedText({
-      ...base,
-      pages: [
-        { table: "Sheet1!B3 under header Depth", text: "1.4 m" },
-        { table: "Sheet1!B4 under header Depth", text: "1.6 m" },
-      ],
-    });
-    // A table change does not flush (cell-per-artifact sizing is T-403/T-212 tuning); it drops the key.
-    expect(mixed.map((chunk) => chunk.text)).toEqual(["1.4 m\n1.6 m"]);
-    expect(mixed[0]).not.toHaveProperty("table");
-
+  it("keeps the locator of a cell that is cited more than once", async () => {
     const uniform = await chunkExtractedText({
       ...base,
       pages: [
@@ -425,14 +414,13 @@ describe("hidden cells (#463)", () => {
   const hidden = { table: "S!A3", text: "unseen", hidden: true as const };
 
   it.each([
-    ["first", [hidden, visible, visible]],
-    ["in the middle", [visible, hidden, visible]],
-    ["last", [visible, visible, hidden]],
-  ])("marks a chunk whose hidden cell comes %s, though it carries no cell address", async (_where, pages) => {
+    ["first", [{ ...hidden, table: "S!A2" }, { ...visible, table: "S!A3" }, { ...visible, table: "S!A4" }]],
+    ["in the middle", [visible, hidden, { ...visible, table: "S!A4" }]],
+    ["last", [visible, { ...visible, table: "S!B2" }, hidden]],
+  ])("marks a chunk whose hidden cell comes %s", async (_where, pages) => {
     const chunks = await chunkExtractedText({ ...base, pages });
     expect(chunks).toHaveLength(1);
     expect(chunks[0]).toMatchObject({ hidden: true });
-    expect(chunks[0]).not.toHaveProperty("table");
   });
 
   it("does not mark the chunk before or after the one with the hidden cell", async () => {
@@ -447,5 +435,62 @@ describe("hidden cells (#463)", () => {
     const chunks = await chunkExtractedText({ ...base, maxChars: 120, pages: [{ table: "S!A3", text, hidden: true }] });
     expect(chunks.length).toBeGreaterThan(1);
     expect(chunks.every((c) => c.hidden === true)).toBe(true);
+  });
+});
+
+describe("the cells of a small sheet, one artifact each, are chunked as rows (T-212)", () => {
+  const base = { sourceVersionId: VERSION, parserGeneration: "v1", dataClass: "public" as const };
+  const cell = (ref: string, text: string, header?: string) => ({
+    table: `Fleet!${ref}${header === undefined ? "" : ` under header ${header}`}`,
+    text,
+  });
+  const drones = [
+    cell("A1", "Drone", "Drone"),
+    cell("B1", "Payload kg", "Payload kg"),
+    cell("C1", "Max wind m/s", "Max wind m/s"),
+    cell("A2", "Falcon", "Drone"),
+    cell("B2", "2.5", "Payload kg"),
+    cell("C2", "12", "Max wind m/s"),
+    cell("A3", "Heron", "Drone"),
+    // B3 is empty in the file, so it has no artifact.
+    cell("C3", "8", "Max wind m/s"),
+  ];
+  const read = async (pages: { table: string; text: string }[], maxChars?: number) =>
+    (await chunkExtractedText({ ...base, pages, ...(maxChars === undefined ? {} : { maxChars }) })).map((c) => [c.table, c.text]);
+
+  it("keeps an empty cell's place, so the next value does not stand under the wrong header", async () => {
+    expect(await read(drones)).toEqual([
+      ["Fleet!A1:C3", "| Drone | Payload kg | Max wind m/s |\n| --- | --- | --- |\n| Falcon | 2.5 | 12 |\n| Heron |  | 8 |"],
+    ]);
+  });
+
+  it("repeats the headers in every chunk, and never cuts a row", async () => {
+    const chunks = await read(drones, 60);
+    expect(chunks).toEqual([
+      ["Fleet!A1:C1", "| Drone | Payload kg | Max wind m/s |"],
+      ["Fleet!A2:C2", "| Drone | Payload kg | Max wind m/s |\n| --- | --- | --- |\n| Falcon | 2.5 | 12 |"],
+      ["Fleet!A3:C3", "| Drone | Max wind m/s |\n| --- | --- |\n| Heron | 8 |"],
+    ]);
+  });
+
+  it("keeps every header of a header row too wide for one chunk", async () => {
+    const wide = [cell("A1", "a".repeat(5000), "A"), cell("B1", "b".repeat(5000), "B"), cell("A2", "1", "A"), cell("B2", "2", "B")];
+    expect((await read(wide)).at(-1)).toEqual(["Fleet!A2:B2", "| A | B |\n| --- | --- |\n| 1 | 2 |"]);
+  });
+
+  it("does not join two sheets, and reads a sheet name that looks like a cell", async () => {
+    const other = (ref: string, text: string) => ({ table: `A!B2!${ref}`, text });
+    expect(await read([cell("A2", "Falcon"), cell("B2", "2.5"), other("A2", "Heron"), other("B2", "8")])).toEqual([
+      ["Fleet!A2:B2", "| Falcon | 2.5 |"],
+      ["A!B2!A2:B2", "| Heron | 8 |"],
+    ]);
+  });
+
+  it("keeps the locator and the lines of a cell that stands alone, however long it is", async () => {
+    expect(await read([cell("B7", "120 kg", "Payload capacity")])).toEqual([["Fleet!B7 under header Payload capacity", "120 kg"]]);
+    const steps = Array.from({ length: 900 }, (_, i) => `Step ${i} of it.`).join("\n");
+    const chunks = await read([cell("A2", steps), cell("B2", "short")]);
+    expect(chunks.slice(0, -1).map(([, text]) => text).join("\n")).toBe(steps);
+    expect(chunks.at(-1)).toEqual(["Fleet!B2", "short"]);
   });
 });

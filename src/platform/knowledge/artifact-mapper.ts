@@ -198,13 +198,13 @@ function charsOf(group: RowGroup): number {
   return groupChars(group.parts.length, group.columns.size, group.headerChars + group.valueChars);
 }
 
-/** Adds `part` when the group stays within `MAX_ROWS_CHARS`; an empty group takes any part. */
-function addPart(group: RowGroup, part: RowPart): boolean {
+/** Adds `part` when the group stays within `maxChars`; an empty group takes any part. */
+function addPart(group: RowGroup, part: RowPart, maxChars: number): boolean {
   const added = part.cells.filter((cell) => !group.columns.has(cell.column));
   const headers = group.headerChars + sum(added.map(headerChars));
   const values = group.valueChars + sum(part.cells.map(valueChars));
   const chars = groupChars(group.parts.length + 1, group.columns.size + added.length, headers + values);
-  if (group.parts.length > 0 && chars > MAX_ROWS_CHARS) return false;
+  if (group.parts.length > 0 && chars > maxChars) return false;
   group.parts.push(part);
   for (const cell of added) group.columns.add(cell.column);
   group.headerChars = headers;
@@ -238,8 +238,15 @@ function toRowParts(cells: readonly XlsxCell[]): RowPart[] {
   return parts;
 }
 
-/** Up to `maxRows` rows of one sheet per group. Row 1 stands alone: it is where the headers come from. */
-function groupRows(parts: readonly RowPart[], maxRows: number): RowGroup[] {
+/** The rows one group may hold. `joinHeader`: row 1, where the headers come from, opens a group instead of standing alone. */
+interface GroupLimits {
+  rows: number;
+  chars: number;
+  joinHeader: boolean;
+}
+
+/** Consecutive rows of one sheet, as many to a group as `limits` allow. */
+function groupRows(parts: readonly RowPart[], limits: GroupLimits): RowGroup[] {
   const groups: RowGroup[] = [];
   for (const part of parts) {
     const group = groups.at(-1);
@@ -247,16 +254,16 @@ function groupRows(parts: readonly RowPart[], maxRows: number): RowGroup[] {
     if (
       group !== undefined &&
       last !== undefined &&
-      group.parts.length < maxRows &&
+      group.parts.length < limits.rows &&
       last.sheet === part.sheet &&
-      last.row !== 1 &&
+      (last.row !== 1 || limits.joinHeader) &&
       last.row < part.row &&
-      addPart(group, part)
+      addPart(group, part, limits.chars)
     ) {
       continue;
     }
     const next: RowGroup = { parts: [], columns: new Set(), headerChars: 0, valueChars: 0 };
-    addPart(next, part);
+    addPart(next, part, limits.chars);
     groups.push(next);
   }
   return groups;
@@ -266,7 +273,7 @@ function groupRows(parts: readonly RowPart[], maxRows: number): RowGroup[] {
 function fitRowGroups(cells: readonly XlsxCell[]): RowGroup[] | null {
   const parts = toRowParts(cells);
   for (let maxRows = 1; ; ) {
-    const groups = groupRows(parts, maxRows);
+    const groups = groupRows(parts, { rows: maxRows, chars: MAX_ROWS_CHARS, joinHeader: false });
     const chars = sum(groups.map(charsOf));
     const excess = Math.max(groups.length / MAX_ARTIFACTS, chars / MAX_TOTAL_BODY_CHARS);
     if (excess <= 1) return groups;
@@ -288,7 +295,10 @@ function rowGroupArtifact(
   const first = parts[0];
   const headers = new Map<string, string>();
   let truncated = false;
-  const rows = parts.map((part) => {
+  // Row 1 with other rows below it is their header line, in full; it is not written a second time.
+  const headerRow = first?.row === 1 && parts.length > 1 ? parts[0] : undefined;
+  for (const cell of headerRow?.cells ?? []) headers.set(cell.column, cell.value.replace(CONTROL_CHARS, " "));
+  const rows = parts.filter((part) => part !== headerRow).map((part) => {
     const values = new Map<string, string>();
     for (const cell of part.cells) {
       values.set(cell.column, cutCodeUnits(cell.value, MAX_BODY_TEXT_CHARS).replace(CONTROL_CHARS, " "));
@@ -349,6 +359,61 @@ export function mapXlsxCellsToArtifacts(cells: readonly XlsxCell[], notes: reado
       confidence: null,
     };
   });
+}
+
+/** The `table` locator of one cell. Lazy, because a sheet's own name may look like a cell. */
+const CELL_LOCATOR = /^([\s\S]*?)!([A-Z]+)(\d+)(?: under header ([\s\S]*))?$/;
+
+/** What the chunker reads of an artifact that holds one cell or a range. */
+export interface TableSegment {
+  table?: string;
+  hidden?: true;
+  text: string;
+}
+
+/**
+ * The cells of a sheet with one artifact each, as rows under their headers, written like the row artifacts
+ * of a larger sheet: about `maxChars` to a group. As bare values one below the other, a value after an
+ * empty cell stood in that cell's place, and a wind limit read as a payload. A group of one cell stays the
+ * segment it was, and so does anything that is not a cell.
+ */
+export function cellsAsRows<T extends TableSegment>(segments: readonly T[], maxChars: number): (T | TableSegment)[] {
+  const out: (T | TableSegment)[] = [];
+  let cells: XlsxCell[] = [];
+  const segmentOf = new Map<XlsxCell, T>();
+  const flush = () => {
+    for (const group of groupRows(toRowParts(cells), { rows: Infinity, chars: maxChars, joinHeader: true })) {
+      const [only, second] = group.parts.flatMap((part) => part.cells);
+      const alone = only !== undefined && second === undefined ? segmentOf.get(only) : undefined;
+      if (alone !== undefined) {
+        out.push(alone);
+        continue;
+      }
+      const { locator, body_text } = rowGroupArtifact(group, 0, [], locatorHeader);
+      out.push({ ...locator, text: body_text });
+    }
+    cells = [];
+  };
+  for (const segment of segments) {
+    const [, sheet, column, row, header] = CELL_LOCATOR.exec(segment.table ?? "") ?? [];
+    if (sheet === undefined || column === undefined) {
+      flush();
+      out.push(segment);
+      continue;
+    }
+    const cell: XlsxCell = {
+      sheet,
+      column,
+      row: Number(row),
+      header: header ?? null,
+      value: segment.text,
+      ...(segment.hidden === true ? { hidden: true } : {}),
+    };
+    cells.push(cell);
+    segmentOf.set(cell, segment);
+  }
+  flush();
+  return out;
 }
 
 export function mapPdfPagesToArtifacts(
