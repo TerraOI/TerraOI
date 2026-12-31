@@ -2,6 +2,7 @@ import { type DataClass, maxDataClass } from "@/contracts/data-class";
 
 import { cellsAsRows, isTableRange } from "./artifact-mapper";
 import { pathHeading } from "./docx-extract";
+import { isHeaderRule, isWordTable, joinTableRows } from "./docx-table";
 
 /**
  * T-113 step 4 of plan §7.2: extracted text becomes stable, located chunks.
@@ -152,6 +153,8 @@ interface Block {
   title: string;
   lines: string[];
   loc: Locator;
+  /** The header lines of a Word table, when the document says which they are; else they are read from the text. */
+  headerLines?: number;
 }
 
 /** The F12 locator keys a block inherits from its segment; absent keys stay absent. */
@@ -180,6 +183,9 @@ function blocksOfPage(source: string, loc: Locator, markdown: boolean): Block[] 
   // A row range's artifact is already one unit: whole, its rows keep their header and their range (#534).
   if (isTableRange(loc.table)) return [{ kind: "table", level: 0, title: "", lines: [source], loc }];
   const lines = source.replace(/\r\n?/g, "\n").split("\n");
+  if (isWordTable(loc.table)) {
+    return [{ kind: "table", level: 0, title: "", lines, loc, headerLines: isHeaderRule(lines[1]) ? 2 : 0 }];
+  }
   const blocks: Block[] = [];
   let paragraph: string[] = [];
   const flushParagraph = (): void => {
@@ -247,7 +253,7 @@ function splitBlock(block: Block, maxChars: number): string[][] {
   }
   let header: string[] =
     block.kind === "table"
-      ? block.lines.slice(0, isTableSeparator(block.lines[1] ?? "") ? 2 : 1)
+      ? block.lines.slice(0, block.headerLines ?? (isTableSeparator(block.lines[1] ?? "") ? 2 : 1))
       : [];
   let headerSize = header.reduce((total, line) => total + line.length + 1, 0);
   // Up to half the target, a header leaves its rows at least the room it takes, so the pieces hold
@@ -308,6 +314,8 @@ interface Draft {
   table: string | undefined;
   /** Set once any block is hidden. */
   hidden: true | undefined;
+  /** The last block is a Word table: the rows of another one right after it would stand under its header. */
+  endsInTable: boolean;
   size: number;
 }
 
@@ -330,7 +338,7 @@ export async function chunkExtractedText(input: ChunkerInput): Promise<Chunk[]> 
   const markdown = input.markdown ?? false;
   const blocks: Block[] = [];
   if (input.pages && input.pages.length > 0) {
-    for (const page of cellsAsRows(input.pages, maxChars)) blocks.push(...blocksOfPage(page.text, locatorOf(page), markdown));
+    for (const page of cellsAsRows(joinTableRows(input.pages), maxChars)) blocks.push(...blocksOfPage(page.text, locatorOf(page), markdown));
   } else if (typeof input.text === "string" && input.text.trim() !== "") {
     blocks.push(...blocksOfPage(input.text, {}, markdown));
   } else {
@@ -410,6 +418,8 @@ function packBlocks(blocks: readonly Block[], maxChars: number, dataClass: DataC
     // share a chunk; one whose blocks disagree on the table simply carries no table key.
     if (draft && draft.table !== block.loc.table && (isTableRange(draft.table) || isTableRange(block.loc.table))) flush();
     if (draft && (draft.page !== block.loc.page || draft.section !== block.loc.section)) flush();
+    const isTable = isWordTable(block.loc.table);
+    if (draft?.endsInTable && isTable) flush();
     if (draft && draft.size + blockText.length + 1 > maxChars) flush();
     if (!draft) {
       draft = {
@@ -419,6 +429,7 @@ function packBlocks(blocks: readonly Block[], maxChars: number, dataClass: DataC
         section: block.loc.section,
         table: block.loc.table,
         hidden: block.loc.hidden,
+        endsInTable: false,
         size: 0,
       };
     } else {
@@ -427,6 +438,7 @@ function packBlocks(blocks: readonly Block[], maxChars: number, dataClass: DataC
     }
     draft.lines.push(blockText);
     draft.size += blockText.length + 1;
+    draft.endsInTable = isTable;
   }
   flush();
   return chunks;
