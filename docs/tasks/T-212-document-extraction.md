@@ -36,6 +36,10 @@ Plan refs: §7.1 (M1 file types), §7.2 steps 2–3 and "extraction executors", 
 - **PDF word gaps and lines** ([#649](https://github.com/TerraOI/TerraOI/issues/649)): in a `TJ` array an offset
   of -200 or lower is a space. Text on a new baseline starts a line; text moved along the same baseline gets
   one space. Positions that cannot be compared (after `cm`, or rotated) end the line.
+- **PDF superscripts** ([#1133](https://github.com/TerraOI/TerraOI/issues/1133), 2026-12-29): digits and signs
+  shown with a positive text rise (`Ts`) are stored in Unicode (`10⁶`), under the same limits as in #1120.
+  **Not solved:** a digit that is moved up with `Td` or `Tm`, as many programs write it, says nothing about what
+  moved. It still reads as `10` and `6` on two lines, with no note.
 - **PDF string bytes** ([#650](https://github.com/TerraOI/TerraOI/issues/650)): a document that names only
   `WinAnsiEncoding` or only `MacRomanEncoding` is decoded with it (a byte it leaves undefined is U+FFFD). One
   that names both, `Differences`, `MacExpertEncoding` or `Type3` goes to the local box, and so does one that

@@ -27,6 +27,7 @@ import {
   type PdfObjectSpan,
   type PdfStreamData,
 } from "./pdf-format";
+import { raise } from "./superscript";
 
 /**
  * Digital-PDF text-layer extraction (plan §7.2 step 3, F12/F32; docs/contracts/knowledge-and-jobs.md
@@ -670,6 +671,8 @@ const WORD_GAP = -200;
 const SAME_POSITION = 0.001;
 /** Graphics states (`q`) kept; past it, what `Q` restores is unknown and compares with nothing. */
 const MAX_SAVED_STATES = 512;
+/** Raised text (`Ts`) held until it ends, to see whether it is only digits and signs. A longer one is no superscript. */
+const MAX_RAISED_CHARS = 64;
 
 /**
  * Text-showing operators only: `Tj`, `TJ`, `'`, `"` yield strings. Numbers are read for where the
@@ -685,6 +688,9 @@ const MAX_SAVED_STATES = 512;
  * pixel bytes: read as content, a `(` among them opened a string that took the rest of the page.
  * Its keys and values are tokenised as usual (an indexed colour space's lookup is a string) and
  * nothing among them is shown.
+ *
+ * Digits and signs shown with a positive text rise (`Ts`) are stored as Unicode superscripts (#1133). One
+ * that is moved up with `Td` or `Tm` instead is not known to be one, and starts a line as other text does.
  *
  * No string, line or list of operands is held, since any of them may be as long as the content: the
  * operands of an operator that shows text are read a second time, straight into the page's text.
@@ -709,7 +715,8 @@ function contentText(content: string, encoding: SimpleEncoding | null, held: Uin
   /** Which `cm` matrix is in force: a number for each, not its value. */
   let ctm = 0;
   let matrices = 0;
-  const saved: { ctm: number; leading: number }[] = [];
+  let rise = 0;
+  const saved: { ctm: number; leading: number; rise: number }[] = [];
   let unsaved = 0;
   /** Since the last string: the position was set, or a word gap was read. */
   let moved = false;
@@ -726,7 +733,18 @@ function contentText(content: string, encoding: SimpleEncoding | null, held: Uin
   /** Candidate pieces in a row, up to this line. */
   let run = 0;
 
+  /** The raised text since text was last shown without a rise; `null` once it is too long to be a superscript. */
+  let raised: string | null = "";
+  const write = (piece: string, stored = piece): void => {
+    text.push(stored);
+    if (line.length < 4) line = (line + piece).replace(/\s+/g, " ").trimStart().slice(0, 4);
+  };
+  const endRaised = (): void => {
+    if (raised !== null && raised !== "") write(raised, raise(raised));
+    raised = "";
+  };
   const endLine = (assumed = false): void => {
+    endRaised();
     gap = false;
     if (last === "") return;
     // A blank line is dropped from the text, so it parts nothing.
@@ -763,11 +781,19 @@ function contentText(content: string, encoding: SimpleEncoding | null, held: Uin
         shownCtm = ctm;
         moved = false;
       }
+      if (gap || !(rise > 0)) endRaised();
       if (gap && /\S/.test(last) && !/^\s/.test(piece)) piece = ` ${piece}`;
       gap = false;
-      text.push(piece);
-      if (line.length < 4) line = (line + piece).replace(/\s+/g, " ").trimStart().slice(0, 4);
       last = piece.at(-1) as string;
+      if (rise > 0 && raised !== null && raised.length + piece.length <= MAX_RAISED_CHARS) {
+        raised += piece;
+        continue;
+      }
+      if (rise > 0) {
+        if (raised !== null) write(raised);
+        raised = null;
+      }
+      write(piece);
     }
   };
   /** Reads on from `from` to the next operator, or the end, and returns its index. Its strings are shown, or skipped. */
@@ -846,16 +872,19 @@ function contentText(content: string, encoding: SimpleEncoding | null, held: Uin
       moved = true;
     } else if (operator === "TL") {
       leading = operand(1);
+    } else if (operator === "Ts") {
+      rise = operand(1);
     } else if (operator === "cm") {
       ctm = matrices += 1;
     } else if (operator === "q") {
-      if (saved.length < MAX_SAVED_STATES) saved.push({ ctm, leading });
+      if (saved.length < MAX_SAVED_STATES) saved.push({ ctm, leading, rise });
       else unsaved += 1;
     } else if (operator === "Q") {
       const state = unsaved > 0 ? undefined : saved.pop();
       if (unsaved > 0) unsaved -= 1;
       ctm = state ? state.ctm : (matrices += 1);
       if (state) leading = state.leading;
+      rise = state?.rise ?? 0;
     } else if (operator === "Do") {
       drawsXObject = true;
     }
