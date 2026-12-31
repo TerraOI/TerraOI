@@ -176,6 +176,42 @@ describe("parseFormSubmissionEntries", () => {
     });
     expect(validateFormValues(uavTemplate, "v1", bad).ok).toBe(false);
   });
+
+  const numberTemplate = {
+    ...uavTemplate,
+    jsonSchema: { type: "object", properties: { reading: { type: "number" }, serial: { type: "integer" } } },
+    uiHints: {},
+  } as typeof uavTemplate;
+  const check = (field: string, typed: string) =>
+    validateFormValues(numberTemplate, "v1", parseFormSubmissionEntries(numberTemplate, { [field]: typed }));
+
+  it.each([
+    ["serial", "12345678901234567"],
+    ["serial", "-9007199254740993"],
+    ["serial", " 9007199254740993 "],
+    ["reading", "12345678901234567"],
+    ["reading", "12345678901234567.5"],
+  ])("refuses a whole number that would be stored as another one: %s = %s", (field, typed) => {
+    const outcome = check(field, typed);
+    if (outcome.ok || outcome.code !== "validation") throw new Error("expected a validation refusal");
+    expect(outcome.fieldErrors).toEqual({ [field]: "This number has too many digits to be saved exactly." });
+    expect(JSON.stringify(outcome)).not.toContain(typed.trim());
+  });
+
+  it.each([
+    ["serial", "9007199254740991", 9007199254740991],
+    ["serial", "10000000000000000000", 1e19],
+    ["serial", "12345678901234567000", 12345678901234567000],
+    ["reading", "100000000000000000000000", 1e23],
+    ["serial", "-0", -0],
+    ["serial", "0042", 42],
+    ["reading", "-0.5", -0.5],
+    ["reading", ".25", 0.25],
+    ["reading", "3.14159265358979323846", Math.PI],
+    ["reading", "6.022e23", 6.022e23],
+  ])("still accepts %s = %s", (field, typed, stored) => {
+    expect(check(field, typed)).toEqual({ ok: true, values: { [field]: stored } });
+  });
 });
 
 describe("renderSubmissionBodyText", () => {
