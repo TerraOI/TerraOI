@@ -122,6 +122,11 @@ export function ChatPanel({ experts, notice, initial, onAnswerDelivered, maxQues
   // reused id across tenants is refused rather than adopted.
   const conversationId = useRef<string>(initial?.conversationId ?? newId());
   const limitId = useId();
+  const expertNoteId = useId();
+  // The expert of a stored conversation, or one chosen before a refresh, may no longer be offered. A
+  // select with a value it has no option for shows its first option, which is not what would be sent.
+  const selectedExpert = experts.some((expert) => expert.key === expertKey) ? expertKey : "";
+  const chooseExpert = selectedExpert === "" && experts.length > 0;
   const length = questionLength(question);
   const tooLong = length > maxQuestionChars;
 
@@ -156,7 +161,7 @@ export function ChatPanel({ experts, notice, initial, onAnswerDelivered, maxQues
           conversationId: conversationId.current,
           clientMessageId,
           idempotencyKey,
-          expertKey,
+          expertKey: selectedExpert,
           messages: [{ id: clientMessageId, role: "user", parts: [{ type: "text", text }] }],
         }),
       });
@@ -237,9 +242,9 @@ export function ChatPanel({ experts, notice, initial, onAnswerDelivered, maxQues
     } finally {
       setBusy(false);
     }
-  }, [busy, expertKey, initial, onAnswerDelivered, question, tooLong]);
+  }, [busy, initial, onAnswerDelivered, question, selectedExpert, tooLong]);
 
-  const canAsk = useMemo(() => expertKey.length > 0 && length > 0 && !tooLong && !busy, [busy, expertKey, length, tooLong]);
+  const canAsk = useMemo(() => selectedExpert.length > 0 && length > 0 && !tooLong && !busy, [busy, length, selectedExpert, tooLong]);
 
   return (
     <section className={styles.panel} aria-label="Ask an expert">
@@ -252,7 +257,17 @@ export function ChatPanel({ experts, notice, initial, onAnswerDelivered, maxQues
       >
         <label className={styles.field}>
           <span className={styles.label}>Expert</span>
-          <select value={expertKey} onChange={(event) => setExpertKey(event.target.value)} disabled={busy}>
+          <select
+            value={selectedExpert}
+            onChange={(event) => setExpertKey(event.target.value)}
+            disabled={busy}
+            aria-describedby={chooseExpert ? expertNoteId : undefined}
+          >
+            {chooseExpert && (
+              <option value="" disabled>
+                Choose an expert
+              </option>
+            )}
             {experts.map((expert) => (
               <option key={expert.key} value={expert.key}>
                 {expert.label}
@@ -260,6 +275,11 @@ export function ChatPanel({ experts, notice, initial, onAnswerDelivered, maxQues
             ))}
           </select>
         </label>
+        {chooseExpert && (
+          <p id={expertNoteId} className={styles.notice}>
+            The expert used here is not available to you now. Choose another expert to continue.
+          </p>
+        )}
         <label className={styles.field}>
           <span className={styles.label}>Question</span>
           {/* No `maxLength`: the browser would cut a long paste without saying so (#681). */}
