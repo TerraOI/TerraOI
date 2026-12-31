@@ -41,7 +41,8 @@ Plan refs: §7.1 (M1 file types), §7.2 steps 2–3 and "extraction executors", 
   **Not solved:** a digit that is moved up with `Td` or `Tm`, as many programs write it, says nothing about what
   moved. It still reads as `10` and `6` on two lines, with no note.
 - **PDF string bytes** ([#650](https://github.com/TerraOI/TerraOI/issues/650)): a document that names only
-  `WinAnsiEncoding` or only `MacRomanEncoding` is decoded with it (a byte it leaves undefined is U+FFFD). One
+  `WinAnsiEncoding` or only `MacRomanEncoding` is decoded with it (a byte it leaves undefined is U+FFFD;
+  WinAnsi's `0xAD` is the hyphen the page shows, not a soft hyphen). One
   that names both, `Differences`, `MacExpertEncoding` or `Type3` goes to the local box, and so does one that
   names none and shows a byte outside 0x20-0x7E.
 - **PDF form text** ([#651](https://github.com/TerraOI/TerraOI/issues/651)): a document whose pages use `Do` and
