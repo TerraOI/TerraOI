@@ -1,4 +1,5 @@
 import { isInMergedCell, paragraphNumbers, parseStyles, styleOutline, type NumberingParts, type Styles } from "./docx-numbering";
+import { rowLocator, rowTables, tableRows, type TableCell, type WordTable } from "./docx-table";
 import { MAX_DECOMPRESSED_BYTES } from "./object-validator";
 import { entryText, isOfficeTextPart, readZipEntries } from "./ooxml-zip";
 import { joinPieces, type TextPiece } from "./superscript";
@@ -22,6 +23,8 @@ export interface DocxBlock {
   /** Heading / clause path, e.g. `1.2. Pre-flight`. Empty for body paragraphs under no heading. */
   sectionPath: string;
   text: string;
+  /** For a row of a table: which one, such as `Word table 3 row 2` (`docx-table.ts`). */
+  table?: string;
 }
 
 export interface DocxExtractResult {
@@ -488,6 +491,13 @@ interface Section {
   path: string;
 }
 
+/** A paragraph that was read, with the cell it is in when its table may be written as rows. */
+interface ReadParagraph {
+  text: string;
+  level: number | null;
+  cell: TableCell | undefined;
+}
+
 /** The blocks of `word/document.xml`. Synchronous, so a test can run it under a time limit. */
 export function documentBlocks(
   xmlAsSaved: string,
@@ -505,12 +515,50 @@ export function documentBlocks(
   const numberOf = paragraphNumbers(parts, styles);
   let bodyInMergedCell = false;
   let pathChars = 0;
+  let tables = 0;
+  const addParagraph = (section: Section, { text, level }: ReadParagraph): boolean => {
+    if (level !== null) {
+      // By level, not by depth: after a skipped level (1, 3, 3) the second 3 replaces the first.
+      while ((section.open.at(-1)?.level ?? 0) >= level) section.open.pop();
+      const heading = pathHeading(text);
+      if (heading.length < text.length) notes.add("section_path_truncated");
+      section.open.push({ level, text: heading });
+      section.path = section.open.map((h) => h.text).join(" / ");
+      pathChars += section.path.length;
+      if (pathChars > MAX_TOTAL_PATH_CHARS) return false;
+    }
+    blocks.push({ sectionPath: section.path, text });
+    return true;
+  };
+  /** A table whose paragraphs are all read: as rows (#1133), or as paragraphs when a heading in it opens a section. */
+  const addTable = (section: Section, table: WordTable, read: readonly ReadParagraph[]): boolean => {
+    const cells = new Map<TableCell | undefined, string[]>();
+    for (const { text, cell } of read) {
+      const texts = cells.get(cell);
+      if (texts === undefined) cells.set(cell, [text]);
+      else texts.push(text);
+    }
+    const asRows = !cells.has(undefined) && read.every(({ level }) => level === null);
+    const rows = asRows ? tableRows(table, (cell) => (cell.mergedUp ? "" : (cells.get(cell) ?? []).join(" "))) : null;
+    if (rows === null) return read.every((paragraph) => addParagraph(section, paragraph));
+    if (read.some(({ cell }) => cell?.mergedUp)) notes.add("merged_cell_text_dropped");
+    if (rows.length > 0) tables += 1;
+    for (const { row, text } of rows) blocks.push({ sectionPath: section.path, text, table: rowLocator(tables, row) });
+    return true;
+  };
   for (const { xml, textBox } of lifted?.segments ?? [{ xml: documentXml, textBox: false }]) {
     // A box sits in its host's section, but a heading inside it must not relabel the text after it.
     if (EQUATION_TEXT.test(xml)) notes.add("equation_dropped");
     const section: Section = textBox ? { open: [...body.open], path: body.path } : body;
+    const waiting = rowTables(xml);
+    let nextTable = 0;
+    let table: { is: WordTable; read: ReadParagraph[]; at: number } | null = null;
     let from = 0;
     for (const [start, end] of paragraphSpans(xml)) {
+      if (table !== null && start >= table.is.end) {
+        if (!addTable(section, table.is, table.read)) return { ok: false, note: "section_path_budget_exceeded" };
+        table = null;
+      }
       const gap = xml.slice(from, start);
       if (hasText(gap)) notes.add("text_outside_paragraph_dropped");
       if (!textBox) bodyInMergedCell = isInMergedCell(gap, bodyInMergedCell);
@@ -527,18 +575,18 @@ export function documentBlocks(
       if (number === null) notes.add("numbering_unresolved");
       const text = (number ?? "") + typed;
       const level = headingLevel(p, styles);
-      if (level !== null) {
-        // By level, not by depth: after a skipped level (1, 3, 3) the second 3 replaces the first.
-        while ((section.open.at(-1)?.level ?? 0) >= level) section.open.pop();
-        const heading = pathHeading(text);
-        if (heading.length < text.length) notes.add("section_path_truncated");
-        section.open.push({ level, text: heading });
-        section.path = section.open.map((h) => h.text).join(" / ");
-        pathChars += section.path.length;
-        if (pathChars > MAX_TOTAL_PATH_CHARS) return { ok: false, note: "section_path_budget_exceeded" };
+      while (nextTable < waiting.length && (waiting[nextTable]?.end ?? 0) <= start) nextTable += 1;
+      const inside = waiting[nextTable];
+      if (table === null && inside !== undefined && inside.start <= start) table = { is: inside, read: [], at: 0 };
+      if (table === null) {
+        if (!addParagraph(section, { text, level, cell: undefined })) return { ok: false, note: "section_path_budget_exceeded" };
+        continue;
       }
-      blocks.push({ sectionPath: section.path, text });
+      while ((table.is.cells[table.at]?.end ?? Infinity) <= start) table.at += 1;
+      const cell = table.is.cells[table.at];
+      table.read.push({ text, level, cell: cell !== undefined && cell.start <= start ? cell : undefined });
     }
+    if (table !== null && !addTable(section, table.is, table.read)) return { ok: false, note: "section_path_budget_exceeded" };
     if (hasText(xml.slice(from))) notes.add("text_outside_paragraph_dropped");
   }
   return { ok: true, blocks, notes: [...notes] };

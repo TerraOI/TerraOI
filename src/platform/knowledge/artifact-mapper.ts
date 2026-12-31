@@ -1,4 +1,5 @@
 import { pathHeading, type DocxBlock } from "./docx-extract";
+import { joinRowLocators, tableOfRows } from "./docx-table";
 import type { XlsxCell } from "./xlsx-extract";
 
 /**
@@ -68,10 +69,14 @@ export function mapDocxBlocksToArtifacts(blocks: readonly DocxBlock[], notes: re
   if (blocks.length > MAX_ARTIFACTS) return mapSectionRuns(blocks, notes);
   return blocks.map((block, i) => ({
     artifact_index: i,
-    locator: block.sectionPath.length > 0 ? { section: withoutNul(block.sectionPath) } : {},
+    locator: wordLocator(block.sectionPath, block.table),
     ...body(block.text, notes),
     confidence: null,
   }));
+}
+
+function wordLocator(sectionPath: string, table: string | undefined): MappedArtifact["locator"] {
+  return { ...(sectionPath.length > 0 ? { section: withoutNul(sectionPath) } : {}), ...(table === undefined ? {} : { table }) };
 }
 
 /** Whether a block is the heading its own path ends in, so it opens a section. */
@@ -84,29 +89,36 @@ function opensSection({ sectionPath, text }: DocxBlock): boolean {
  * Over `MAX_ARTIFACTS` blocks (#534): consecutive paragraphs of one section share an artifact, a blank
  * line between them, up to the `body_text` cap. A section never joins the next, even one with the same
  * path. More sections than `MAX_ARTIFACTS` still make too many artifacts, and the set is refused.
+ * The rows of one table share an artifact too, one row to a line, and never with the text around them.
  */
 function mapSectionRuns(blocks: readonly DocxBlock[], notes: readonly string[]): MappedArtifact[] {
-  const runs: { sectionPath: string; texts: string[]; chars: number }[] = [];
+  const runs: { sectionPath: string; texts: string[]; chars: number; rows: string[] }[] = [];
   for (const block of blocks) {
     const run = runs.at(-1);
     if (
       run !== undefined &&
       run.sectionPath === block.sectionPath &&
-      !opensSection(block) &&
+      tableOfRows(run.rows[0]) === tableOfRows(block.table) &&
+      (block.table !== undefined || !opensSection(block)) &&
       run.chars + 2 + block.text.length <= MAX_BODY_TEXT_CHARS
     ) {
       run.texts.push(block.text);
       run.chars += 2 + block.text.length;
+      if (block.table !== undefined) run.rows.push(block.table);
     } else {
-      runs.push({ sectionPath: block.sectionPath, texts: [block.text], chars: block.text.length });
+      const rows = block.table === undefined ? [] : [block.table];
+      runs.push({ sectionPath: block.sectionPath, texts: [block.text], chars: block.text.length, rows });
     }
   }
-  return runs.map(({ sectionPath, texts }, i) => ({
-    artifact_index: i,
-    locator: sectionPath.length > 0 ? { section: withoutNul(sectionPath) } : {},
-    ...body(texts.join("\n\n"), texts.length > 1 ? [...notes, PARAGRAPHS_GROUPED_NOTE] : notes),
-    confidence: null,
-  }));
+  return runs.map(({ sectionPath, texts, rows }, i) => {
+    const grouped = rows.length > 0 ? ROWS_GROUPED_NOTE : PARAGRAPHS_GROUPED_NOTE;
+    return {
+      artifact_index: i,
+      locator: wordLocator(sectionPath, joinRowLocators(rows)),
+      ...body(texts.join(rows.length > 0 ? "\n" : "\n\n"), texts.length > 1 ? [...notes, grouped] : notes),
+      confidence: null,
+    };
+  });
 }
 
 /**

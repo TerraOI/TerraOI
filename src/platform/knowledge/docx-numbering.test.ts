@@ -215,16 +215,16 @@ describe("paragraphs the reader does not see, and tables (#762)", () => {
 
   it("counts table cells in document order, but not a cell merged into the one above", () => {
     const row = (...cells: string[]) => `<w:tr>${cells.join("")}</w:tr>`;
-    expect(texts(item("a") + `<w:tbl>${row(cell(item("b")), cell(item("c")))}${row(cell(item("d")))}</w:tbl>` + item("e"))).toEqual(["1 a", "2 b", "3 c", "4 d", "5 e"]);
+    expect(texts(item("a") + `<w:tbl>${row(cell(item("b")), cell(item("c")))}${row(cell(item("d")))}</w:tbl>` + item("e"))).toEqual(["1 a", "| 2 b | 3 c |", "| 4 d |  |", "5 e"]);
     const merged = row(cell(item("a"), `<w:vMerge w:val="restart"/>`), cell(para("r"))) + row(cell(item(""), "<w:vMerge/>"), cell(item("b")));
-    expect(texts(`<w:tbl>${merged}</w:tbl>`)).toEqual(["1 a", "r", "2 b"]);
+    expect(texts(`<w:tbl>${merged}</w:tbl>`)).toEqual(["| 1 a | r |", "|  | 2 b |"]);
   });
 
   // Word writes an empty paragraph with no properties as one self-closing tag.
   it.each([`<w:p w:rsidR="00C61A2B" w:rsidRDefault="00C61A2B"/>`, "<w:p/>"])("ends the empty paragraph %s of a merged cell at its own tag", (empty) => {
     const row = (left: string, merge: string, right: string) => `<w:tr>${cell(left, merge)}${cell(item(right))}</w:tr>`;
     const rows = row(para("r"), `<w:vMerge w:val="restart"/>`, "a") + row(empty, "<w:vMerge/>", "b") + row(empty, "<w:vMerge/>", "c");
-    expect(read(`<w:tbl>${rows}</w:tbl>` + item("d"))).toMatchObject({ texts: ["r", "1 a", "2 b", "3 c", "4 d"], notes: [] });
+    expect(read(`<w:tbl>${rows}</w:tbl>` + item("d"))).toMatchObject({ texts: ["| r | 1 a |", "|  | 2 b |", "|  | 3 c |", "4 d"], notes: [] });
   });
 
   // Word's own count of these depends on the view (tracked changes shown or not, hidden text shown or not).

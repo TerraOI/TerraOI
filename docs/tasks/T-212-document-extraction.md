@@ -27,6 +27,12 @@ Plan refs: §7.1 (M1 file types), §7.2 steps 2–3 and "extraction executors", 
   its run names. An equation is never stored as
   plain text; it leaves the note `equation_dropped`. Both notes show on the review card. A document read before
   this keeps its old text until it is uploaded again.
+- **Word tables** ([#1133](https://github.com/TerraOI/TerraOI/issues/1133), 2026-12-29): one block per row,
+  `| Heron |  | 8 |`, with a locator such as `Word table 1 row 3`. An empty cell keeps its place, a merged cell
+  takes its columns, and a cell merged into the one above stays empty (text Word hides there leaves the note
+  `merged_cell_text_dropped`). The first row is a header when Word marks it as one or the table has three or
+  more columns. Still one paragraph per block: a table with one column, a heading
+  or a table inside it, a text box anchored in it, or a row over 8,000 characters. The #534 ruling on Excel stays.
 - **PDF word gaps and lines** ([#649](https://github.com/TerraOI/TerraOI/issues/649)): in a `TJ` array an offset
   of -200 or lower is a space. Text on a new baseline starts a line; text moved along the same baseline gets
   one space. Positions that cannot be compared (after `cm`, or rotated) end the line.
