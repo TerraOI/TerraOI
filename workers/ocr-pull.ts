@@ -2,6 +2,7 @@ import { IngestionJobPayload, type IngestionStage, type JobExecutor } from "@/co
 import type { DataClass } from "@/contracts/data-class";
 import { MAX_UPLOAD_BYTES, sha256Hex } from "@/platform/knowledge/object-validator";
 import type { ObjectReadResult } from "@/platform/knowledge/object-store";
+import { saysObjectMissing } from "@/platform/knowledge/storage-answer";
 import type { FetchImpl } from "@/platform/gateway/adapters";
 
 import {
@@ -276,7 +277,7 @@ export function createSignedByteReader(options: {
     const signed = await options.signer(objectRef);
     if (signed.status === "unavailable") {
       // A refusal to mint is not a missing object: `not_found` is the only Storage answer that means
-      // the bytes are gone, and that one arrives below as a 404 from the GET.
+      // the bytes are gone, and that one arrives below as a refused GET.
       if (signed.reason === "not_found") return { status: "missing" };
       return { status: "unavailable", reason: signed.reason };
     }
@@ -295,13 +296,8 @@ export function createSignedByteReader(options: {
       return { status: "unavailable", reason: "network" };
     }
 
-    if (response.status === 404) {
-      void response.body?.cancel().catch(() => undefined);
-      return { status: "missing" };
-    }
     if (!response.ok) {
-      void response.body?.cancel().catch(() => undefined);
-      return { status: "unavailable", reason: "http_error" };
+      return (await saysObjectMissing(response)) ? { status: "missing" } : { status: "unavailable", reason: "http_error" };
     }
 
     const declared = Number(response.headers.get("content-length"));

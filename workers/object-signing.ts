@@ -1,4 +1,5 @@
 import type { FetchImpl } from "@/platform/gateway/adapters";
+import { saysObjectMissing } from "@/platform/knowledge/storage-answer";
 
 /**
  * The **one** place in this repository that mints a URL for a private object
@@ -50,7 +51,7 @@ export type StorageSignFailure =
   | "key_not_allowed"
   /** Storage refused the key (401/403): the secret is wrong or was rotated. */
   | "denied"
-  /** No such object or bucket (404). */
+  /** No such object: a 404, or a 400 whose body says so (`saysObjectMissing`). */
   | "not_found"
   /** Storage answered 5xx. */
   | "server_error"
@@ -87,7 +88,6 @@ export interface SignedUrlRequest {
 
 function classifyStatus(status: number): StorageSignFailure {
   if (status === 401 || status === 403) return "denied";
-  if (status === 404) return "not_found";
   if (status >= 500) return "server_error";
   return "bad_response";
 }
@@ -165,8 +165,8 @@ export async function createSignedUrl(request: SignedUrlRequest): Promise<Signed
 
   if (!response.ok) {
     // The body is Storage's, and can name a host, a policy or an object. Classify it; keep nothing.
-    void response.body?.cancel().catch(() => undefined);
-    return { status: "unavailable", reason: classifyStatus(response.status) };
+    const missing = await saysObjectMissing(response);
+    return { status: "unavailable", reason: missing ? "not_found" : classifyStatus(response.status) };
   }
 
   let payload: unknown;

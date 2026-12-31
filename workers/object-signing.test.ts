@@ -140,6 +140,23 @@ describe("workers/object-signing.ts (ADR-0011 Decision 1, 3)", () => {
     }
   });
 
+  it("tells a missing object from other refusals that Storage sends as HTTP 400", async () => {
+    for (const [body, expected] of [
+      [{ statusCode: "404", code: "NoSuchKey", error: "not_found", message: "Object not found" }, "not_found"],
+      [{ statusCode: "404", code: "NoSuchBucket", error: "Bucket not found", message: "Bucket not found" }, "bad_response"],
+      [{ statusCode: "400", code: "InvalidJWT", error: "InvalidJWT", message: "jwt expired" }, "bad_response"],
+    ] as const) {
+      respondWith = { status: 400, body: JSON.stringify(body) };
+      const outcome = await createSignedUrl({
+        baseUrl,
+        bucket: "hidden-bucket",
+        objectRef: SYNTHETIC_KEY_NAME,
+        serviceRoleKey: SYNTHETIC_SERVICE_KEY,
+      });
+      expect(outcome, body.code).toEqual({ status: "unavailable", reason: expected });
+    }
+  });
+
   it("refuses a response that points somewhere other than the configured origin", async () => {
     seen.length = 0;
     respondWith = {
