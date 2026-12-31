@@ -104,6 +104,7 @@ create role session_worker_login  login in role toi_session_worker;
 create role job_api_login         login in role toi_job_api;
 create role gateway_config_login  login in role toi_gateway_config;
 create role budget_ledger_login   login in role toi_budget_ledger;
+create role run_audit_login       login in role toi_run_audit;
 create role inquiry_writer_login  login in role inquiry_writer;
 create role control_plane_login   login in role toi_control_plane;
 create role ops_metrics_login     login in role toi_ops_metrics;
@@ -115,9 +116,9 @@ Then set a separate generated password for each. `\password` prompts for it and 
 \password session_worker_login
 ```
 
-Repeat for the other six. Only `inquiry_writer_login` is a name the repository fixes (T-130); you may rename the others.
+Repeat for the other seven. Only `inquiry_writer_login` is a name the repository fixes (T-130); you may rename the others.
 
-**Check.** Seven rows, each login with exactly one role:
+**Check.** Eight rows, each login with exactly one role:
 
 ```sql
 select m.rolname as login, string_agg(g.rolname, ', ') as member_of
@@ -126,13 +127,13 @@ select m.rolname as login, string_agg(g.rolname, ', ') as member_of
   join pg_roles g on g.oid = a.roleid
  where m.rolname like '%\_login' and m.rolcanlogin
    and g.rolname in ('toi_session_worker','toi_job_api','toi_gateway_config','toi_budget_ledger',
-                     'inquiry_writer','toi_control_plane','toi_ops_metrics')
+                     'toi_run_audit','inquiry_writer','toi_control_plane','toi_ops_metrics')
  group by m.rolname order by 1;
 ```
 
 If `create role` is refused for lack of privilege, stop and record the error. Do not grant broader rights.
 
-**Closes** T-004 "Control-plane login" (the password stays in the password manager and is rotated after each provisioning session) and the login half of "Ops metrics reader", whose binding waits for the dashboard choice. The other five close in step 4 or 7.
+**Closes** T-004 "Control-plane login" (the password stays in the password manager and is rotated after each provisioning session) and the login half of "Ops metrics reader", whose binding waits for the dashboard choice. The other six close in step 4 or 7.
 
 ## Step 4: Hyperdrive configs and bindings
 
@@ -140,7 +141,7 @@ If `create role` is refused for lack of privilege, stop and record the error. Do
 
 **Where.** Cloudflare dashboard → **Hyperdrive → Create configuration**. Use the dashboard, not `wrangler hyperdrive create`: that command takes the password as an argument.
 
-1. Create five configs with the direct connection details from step 3 (port 5432, database `postgres`):
+1. Create six configs with the direct connection details from step 3 (port 5432, database `postgres`):
 
    | Suggested name | Login | Binding | Worker |
    |---|---|---|---|
@@ -148,6 +149,7 @@ If `create role` is refused for lack of privilege, stop and record the error. Do
    | `staging-job-db` | `job_api_login` | `JOB_DB` | app **and** extraction |
    | `staging-config-db` | `gateway_config_login` | `CONFIG_DB` | app |
    | `staging-budget-db` | `budget_ledger_login` | `BUDGET_DB` | app |
+   | `staging-run-audit-db` | `run_audit_login` | `RUN_AUDIT_DB` | app |
    | `staging-inquiry-db` | `inquiry_writer_login` | `INQUIRY_DB` | app |
 
 2. Turn query caching off on each one. Hyperdrive caches eligible reads for 60 seconds by default. Its docs exclude queries that use `STABLE` or `VOLATILE` functions, but do not say whether that covers our own functions. A cached session read could outlive a sign-out, and a cached switch read on `CONFIG_DB` could deliver an answer from an expert or provider that was just switched off (#811).
@@ -158,7 +160,7 @@ If `create role` is refused for lack of privilege, stop and record the error. Do
    pnpm exec wrangler hyperdrive get <HYPERDRIVE_ID>
    ```
 
-3. Bind them in a pull request, all five at once: the preflight refuses a partial list for the app Worker. Both files are read by the preflight, which accepts real staging ids. The owner accepted on 2026-12-22 that the ids are committed: an id is not a credential. **This repository is public**, so the ids will be too.
+3. Bind them in a pull request, all six at once: the preflight refuses a partial list for the app Worker. Both files are read by the preflight, which accepts real staging ids. The owner accepted on 2026-12-22 that the ids are committed: an id is not a credential. **This repository is public**, so the ids will be too.
 
    ```jsonc
    // wrangler.jsonc → env.staging
@@ -167,6 +169,7 @@ If `create role` is refused for lack of privilege, stop and record the error. Do
      { "binding": "JOB_DB", "id": "<STAGING_JOB_DB_HYPERDRIVE_ID>" },
      { "binding": "CONFIG_DB", "id": "<STAGING_CONFIG_DB_HYPERDRIVE_ID>" },
      { "binding": "BUDGET_DB", "id": "<STAGING_BUDGET_DB_HYPERDRIVE_ID>" },
+     { "binding": "RUN_AUDIT_DB", "id": "<STAGING_RUN_AUDIT_DB_HYPERDRIVE_ID>" },
      { "binding": "INQUIRY_DB", "id": "<STAGING_INQUIRY_DB_HYPERDRIVE_ID>" }
    ]
    // workers/wrangler.jsonc → env.staging
@@ -178,7 +181,7 @@ If `create role` is refused for lack of privilege, stop and record the error. Do
    node scripts/check-release-preflight.mjs --env staging --config workers/wrangler.jsonc
    ```
 
-   **After that merge,** ask an agent for a follow-up that moves the five names into staging's required list in `scripts/release-preflight.mjs`. Until then, deleting the whole list would still pass the preflight and deploy a Worker with no database.
+   **After that merge,** ask an agent for a follow-up that moves the six names into staging's required list in `scripts/release-preflight.mjs`. Until then, deleting the whole list would still pass the preflight and deploy a Worker with no database.
 
 **Check.** After the merge, the deploy log lists each binding. This answers `401` when `JOB_DB` is bound and `503` when it is not:
 
@@ -188,7 +191,7 @@ curl -sS -o /dev/null -w '%{http_code}\n' -X POST https://company1-staging.terra
 
 If the deploy is refused for lack of permission on Hyperdrive, the deploy token needs that permission too (not verified). For the ledger, also run the smoke in [budget-ledger-hyperdrive.md](budget-ledger-hyperdrive.md).
 
-**Closes** T-004 "Budget ledger", "Job API database path" and "Gateway configuration database path".
+**Closes** T-004 "Budget ledger", "Job API database path", "Gateway configuration database path" and the staging half of "Run audit database path".
 
 ## Step 5: app Worker identity values
 
@@ -447,7 +450,7 @@ Every name that non-test code in `src/`, `workers/` and `localbox/` reads. `scri
 | `OBJECT_URL_MINT` | App | Service binding, declared | Yes | [job-adapters.ts](../../workers/job-adapters.ts) | `/api/jobs/object-url` answers 503, so the box cannot fetch a document |
 | `CONFIG_DB` | App and extraction | Hyperdrive | Extraction: for index embeddings and the provider health check (step 9). App: not yet, no route calls it | [gateway/bundle.ts](../../src/platform/gateway/bundle.ts) | No provider is checked (`config_db_unbound`). The provider-switch and expert-release readers, which take the same binding, refuse |
 | `BUDGET_DB` | App and extraction | Hyperdrive | Extraction: for index embeddings (step 9). App: not yet, no route calls it | [ledger-sql.ts](../../src/platform/budgets/ledger-sql.ts) | No meter: every metered model call is refused |
-| `RUN_AUDIT_DB` | App | Hyperdrive, not declared | No gateway bundle until T-117 PR-6a; chat also commits its runs here when no gateway is bound (#810 E3) | [production-bundle.ts](../../src/platform/gateway/production-bundle.ts), [chat/adapters.ts](../../src/platform/chat/adapters.ts) | No gateway bundle: chat answers `unavailable` (#831). The only answer the database stores without a run-audit commit is a claim-free `unavailable` (#628) |
+| `RUN_AUDIT_DB` | App | Hyperdrive | For chat; chat also commits its runs here when no gateway is bound (#810 E3) | [production-bundle.ts](../../src/platform/gateway/production-bundle.ts), [chat/adapters.ts](../../src/platform/chat/adapters.ts) | No gateway bundle: chat answers `unavailable` (#831). The only answer the database stores without a run-audit commit is a claim-free `unavailable` (#628) |
 | `INQUIRY_DB` | App | Hyperdrive | For the pilot form | [site/adapters.ts](../../src/platform/site/adapters.ts) | The form answers a generic 503 |
 | `INQUIRY_RATE_LIMITER` | App | Rate limiter, declared | For the pilot form | [site/adapters.ts](../../src/platform/site/adapters.ts) | The form answers a generic 503 |
 | `INQUIRY_IP_HMAC_KEY` | App | Secret, not empty | For the pilot form | [site/adapters.ts](../../src/platform/site/adapters.ts) | The form answers a generic 503 |

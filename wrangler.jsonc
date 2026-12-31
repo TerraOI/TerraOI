@@ -106,8 +106,8 @@
       ],
       // Bindings the owner creates before traffic (T-004). Wrangler 4 Hyperdrive entries are
       // binding + id only (no connection-string fields in this file — AGENTS §4.6). Code on main
-      // reads all five (identity, the gateway's CONFIG_DB reads, /api/jobs/*, the pilot inquiry, the
-      // budget ledger of #134). check-release-preflight refuses production while any id below is still
+      // reads all six (identity, the gateway's CONFIG_DB reads, /api/jobs/*, the pilot inquiry, the
+      // budget ledger of #134, the run audit of #831). check-release-preflight refuses production while any id below is still
       // a placeholder. The three sign-in limiters IDENTITY_*RATE_LIMITER (#547)
       // are declared above with placeholder namespace ids the owner fills (T-004). Secrets use
       // `wrangler secret put` (SESSION_TOKEN_KEY, IDENTITY_SESSION_KEY, TURNSTILE_SECRET,
@@ -117,7 +117,8 @@
         { "binding": "CONFIG_DB", "id": "<PROD_CONFIG_DB_HYPERDRIVE_ID>" },
         { "binding": "JOB_DB", "id": "<PROD_JOB_DB_HYPERDRIVE_ID>" },
         { "binding": "INQUIRY_DB", "id": "<PROD_INQUIRY_DB_HYPERDRIVE_ID>" },
-        { "binding": "BUDGET_DB", "id": "<PROD_BUDGET_DB_HYPERDRIVE_ID>" }
+        { "binding": "BUDGET_DB", "id": "<PROD_BUDGET_DB_HYPERDRIVE_ID>" },
+        { "binding": "RUN_AUDIT_DB", "id": "<PROD_RUN_AUDIT_DB_HYPERDRIVE_ID>" }
       ],
       "vars": { "TURNSTILE_SITE_KEY": "" },
       // Deliberately empty, and the emptiness is the guard: plan §4.1 wants exact production hosts, and

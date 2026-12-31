@@ -193,6 +193,7 @@ describe("checkReleaseConfig: bindings and secret material", () => {
         { binding: "JOB_DB", id: "hd-prod-job" },
         { binding: "INQUIRY_DB", id: "hd-prod-inquiry" },
         { binding: "BUDGET_DB", id: "hd-prod-budget" },
+        { binding: "RUN_AUDIT_DB", id: "hd-prod-run-audit" },
       ],
       services: services("terraoi-web", "terraoi-extraction"),
       ratelimits: [
@@ -247,6 +248,8 @@ describe("checkReleaseConfig: bindings and secret material", () => {
     expect(requiredBindings("production")).toEqual(expect.arrayContaining(["SESSION_DB", "CONFIG_DB", "JOB_DB", "INQUIRY_DB"]));
     // #465 / #134: the budget ledger's own role is reached only over BUDGET_DB, and the meter is null without it.
     expect(requiredBindings("production")).toContain("BUDGET_DB");
+    // #831: the gateway bundle is null without the run audit, so chat refuses every question.
+    expect(requiredBindings("production")).toContain("RUN_AUDIT_DB");
     expect(requiredBindings("staging")).not.toContain("BUDGET_DB");
     // Staging Hyperdrive is still an owner step; requiring it here would fail every staging deploy.
     expect(requiredBindings("staging")).toEqual(expect.arrayContaining(["ASSETS", "WORKER_SELF_REFERENCE"]));
@@ -570,6 +573,7 @@ describe("the real wrangler.jsonc", () => {
       "placeholder-in-target: id is still <PROD_CONFIG_DB_HYPERDRIVE_ID>",
       "placeholder-in-target: id is still <PROD_INQUIRY_DB_HYPERDRIVE_ID>",
       "placeholder-in-target: id is still <PROD_JOB_DB_HYPERDRIVE_ID>",
+      "placeholder-in-target: id is still <PROD_RUN_AUDIT_DB_HYPERDRIVE_ID>",
       "placeholder-in-target: id is still <PROD_SESSION_DB_HYPERDRIVE_ID>",
       "placeholder-in-target: namespace_id is still <PROD_IDENTITY_EMAIL_RATE_LIMIT_NS>",
       "placeholder-in-target: namespace_id is still <PROD_IDENTITY_IP_RATE_LIMIT_NS>",
@@ -599,10 +603,10 @@ describe("the real wrangler.jsonc", () => {
     );
   });
 
-  // T-004 step 4: the owner binds all five in one pull request. These run on the real file with synthetic
+  // T-004 step 4: the owner binds all six in one pull request. These run on the real file with synthetic
   // ids, so that pull request is known to pass before anyone creates a resource.
   describe("with the owner's staging Hyperdrive bindings", () => {
-    const names = ["SESSION_DB", "JOB_DB", "CONFIG_DB", "BUDGET_DB", "INQUIRY_DB"];
+    const names = ["SESSION_DB", "JOB_DB", "CONFIG_DB", "BUDGET_DB", "RUN_AUDIT_DB", "INQUIRY_DB"];
     const bound = (keep) => {
       const c = structuredClone(real);
       c.env.staging.hyperdrive = keep.map((binding) => ({ binding, id: `hd-synthetic-${binding.toLowerCase()}` }));
