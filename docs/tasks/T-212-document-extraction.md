@@ -51,6 +51,12 @@ Plan refs: §7.1 (M1 file types), §7.2 steps 2–3 and "extraction executors", 
   time or percent is rounded to the 15 significant digits Excel holds, so `4.3499999999999996` is `4.35`. Never
   changed: a whole number, any number with more than 15 digits before the decimal point, a result that would
   need an exponent, and a cell whose style is unresolved. `_xHHHH_` is decoded in formula text results too.
+- **Text in a number format** ([#1133](https://github.com/TerraOI/TerraOI/issues/1133), 2026-12-29): `0.0" kg"`
+  shows 120 as `120 kg`, so that is the cell's text. Only for one number with fixed text (quoted or escaped)
+  around it; the digits stay as in #863. With more than one `0` before the decimal point a whole number is padded
+  (`SN-00042`), and a negative number has its sign first. Several sections, a condition, a scaling comma, a
+  fraction, an exponent, or padding that is not exact: the number stays bare, with the note
+  `number_format_text_dropped`, which shows on the review card. Dates keep their ISO form.
 - **Hidden cells** ([#463](https://github.com/TerraOI/TerraOI/issues/463), owner decision, 2026-12-24): a cell is
   extracted and marked when its sheet is `hidden` or `veryHidden`, or its row or column is hidden, also by a filter
   or by a size of zero. A cell stored under the text of a hidden header is marked too. The mark is `hidden: true`

@@ -273,7 +273,7 @@ describe("readNumberFormats: unresolved and bounded (T-212)", () => {
     const parsed = readNumberFormats(xml, null, []);
     const notes: string[] = [];
     expect(displayNumber("45291", 0, parsed, notes)).toBe("45291");
-    expect(displayNumber("45291", 1, parsed, notes)).toBe("45291");
+    expect(displayNumber("45291", 1, parsed, notes)).toBe("45291kg");
     expect(displayNumber("45291", 2, parsed, notes)).toBe("2023-12-31");
     expect(notes).toEqual([]);
   });
